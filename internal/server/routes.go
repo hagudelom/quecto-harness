@@ -548,7 +548,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	doc, state, _, _ := sess.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id": doc.ID, "project": doc.Project, "model": doc.Model, "title": doc.Title,
+		"id": doc.ID, "project": doc.Project, "model": doc.Model, "agent": doc.Agent, "title": doc.Title,
 		"created": doc.Created, "updated": doc.Updated, "messages": 0, "bytes": 0,
 		"state": string(state), "scratch": doc.Scratch,
 	})
@@ -612,7 +612,7 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		todos = []store.Todo{}
 	}
 	body := map[string]any{
-		"id": doc.ID, "project": doc.Project, "scratch": doc.Scratch, "model": doc.Model, "parent": doc.Parent,
+		"id": doc.ID, "project": doc.Project, "scratch": doc.Scratch, "agent": doc.Agent, "model": doc.Model, "parent": doc.Parent,
 		"launcher_gone": doc.Parent != "" && s.engine.LauncherGone(doc.Parent),
 		"updated":       doc.Updated, "mode": string(doc.Mode), "effort": string(doc.Effort), "toolset": string(doc.Toolset), "plan": doc.Plan, "draft": doc.Draft,
 		// A subagent run is reachable only from the transcript that launched
@@ -883,6 +883,27 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "mode": body.Mode})
+}
+
+// postSessionAgent gives one conversation an agent of its own. The agent
+// answering now is untouched: it is what a conversation with none of its own
+// starts on, not what every conversation is moved onto.
+func (s *Server) postSessionAgent(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Agent string `json:"agent"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := s.engine.UseAgent(sess.ID, body.Agent); err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "agent": body.Agent})
 }
 
 // putEffort sets the thinking level the session uses in place of its agent's.
@@ -1416,7 +1437,8 @@ func writeEngineError(w http.ResponseWriter, err error) {
 		errors.Is(err, agent.ErrCompacting), errors.Is(err, agent.ErrTooShort), errors.Is(err, agent.ErrNoShell),
 		errors.Is(err, config.ErrStateOverlap):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, agent.ErrNotFound):
+	// An agent id naming nothing is 404 here as it is on the agent routes.
+	case errors.Is(err, agent.ErrNotFound), errors.Is(err, agent.ErrUnknownAgent):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, config.ErrProjectGone):
 		writeError(w, http.StatusNotFound, "The project folder is gone: it may have been moved, renamed or unmounted")

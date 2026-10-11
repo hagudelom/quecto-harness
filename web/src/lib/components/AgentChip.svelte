@@ -10,6 +10,8 @@
   import type { Effort } from "../api";
   import {
     activeAgent,
+    conversationAgent,
+    setConversationAgent,
     agentReady,
     app,
     effectiveEffort,
@@ -23,15 +25,15 @@
   let open = $state(false);
   // The menu shows its two rows, or the list one of them opened in place.
   let view = $state<"menu" | "agents" | "effort">("menu");
-  const current = $derived(activeAgent());
+  const current = $derived(conversationAgent());
   // Only an enabled agent can be picked, so the menu holds those.
   const choices = $derived(app.agents.filter((a) => a.enabled));
   const effort = $derived(effectiveEffort());
   const overridden = $derived(app.sessionEffort !== "");
+  const onDefault = $derived(current?.id === app.config?.agent);
   const problem = $derived(
-    agentReady()
-      ? ""
-      : probeMessage(
+    onDefault && !agentReady()
+      ? probeMessage(
           {
             models: app.models,
             detectError: app.detectError,
@@ -40,7 +42,8 @@
             modelsKind: app.modelsKind,
           },
           (current?.key ?? "") !== "",
-        ),
+        )
+      : "",
   );
 
   function toggle() {
@@ -49,7 +52,8 @@
   }
 
   function pick(id: string) {
-    void setActiveAgent(id);
+    if (app.sessionId) void setConversationAgent(id);
+    else void setActiveAgent(id);
     open = false;
   }
 
@@ -119,6 +123,7 @@
         </button>
         <div class="popover-sep"></div>
         {#if view === "agents"}
+          <div class="popover-head">{app.sessionId ? "This conversation" : "New conversations"}</div>
           {#each choices as agent (agent.id)}
             <button class="popover-item" onclick={() => pick(agent.id)}>
               <span class="min-w-0 flex-1">
@@ -132,6 +137,10 @@
               {/if}
             </button>
           {/each}
+          {#if app.sessionId}
+            <div class="popover-head">New conversations</div>
+            <div class="popover-item">{activeAgent()?.name ?? "No agent is enabled"}</div>
+          {/if}
         {:else}
           {#each EFFORTS as value (value)}
             <button class="popover-item" onclick={() => pickEffort(value)}>
