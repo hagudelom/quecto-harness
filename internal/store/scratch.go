@@ -187,98 +187,145 @@ const (
 // behind rather than copy.
 var dependencyDirs = map[string]bool{"node_modules": true, ".venv": true, "vendor": true}
 
-// repoDirs are repository metadata, which a move never copies.
-var repoDirs = map[string]bool{".git": true, ".hg": true, ".svn": true}
+// repoNames are repository metadata, a folder or, in a linked worktree, a
+// file, which a move never copies.
+var repoNames = map[string]bool{".git": true, ".hg": true, ".svn": true}
 
 // CarryScratch copies the files in src into dst at the same relative paths.
-// A path dst already has is kept as it is. Links and special files are held
-// back, and a file whose copy fails is removed again, so dst gains only
-// whole files this copy made.
-func CarryScratch(src, dst string) Carried {
+// A path dst already has is kept as it is. Every write is made through dst
+// opened as a root, so no link in it leads a file elsewhere; each file is
+// written under a temporary name and published whole, so a copy cut off
+// leaves no partial file under the final name. An error is returned when src
+// cannot be walked at all, and nothing is counted then.
+func CarryScratch(src, dst string) (Carried, error) {
 	var c Carried
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return c, err
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return c, err
+	}
+	defer to.Close()
 	var total int64
 	entries := 0
-	filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if p == src {
+	err = fs.WalkDir(from.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if rel == "." {
 			return err
 		}
 		if err != nil {
 			c.Failed++
 			return nil
 		}
-		if entries++; entries > carryEntries || total > carryTotal {
+		if entries++; entries > carryEntries || total >= carryTotal {
 			c.Stopped = true
-			return filepath.SkipAll
+			return fs.SkipAll
 		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			c.Failed++
-			return nil
-		}
-		target := filepath.Join(dst, rel)
 		switch {
+		case repoNames[d.Name()]:
+			c.Held++
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		case d.IsDir() && dependencyDirs[d.Name()]:
 			c.Dependencies++
-			return filepath.SkipDir
-		case d.IsDir() && repoDirs[d.Name()]:
-			c.Held++
-			return filepath.SkipDir
+			return fs.SkipDir
 		case d.IsDir():
-			info, err := d.Info()
-			if err != nil {
+			if err := to.Mkdir(rel, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 				c.Failed++
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
-			if err := os.MkdirAll(target, info.Mode().Perm()|0o700); err != nil {
+			if info, err := to.Lstat(rel); err != nil || !info.IsDir() {
+				// A file or a link stands where the folder would go.
 				c.Failed++
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		case !d.Type().IsRegular():
 			c.Held++
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil {
-			c.Failed++
-			return nil
-		}
-		if info.Size() > carryFile || total+info.Size() > carryTotal {
-			c.Failed++
-			return nil
-		}
-		switch err := copyNew(p, target, info.Mode().Perm()); {
+		n, err := carryFile1(from, to, dst, rel, carryTotal-total)
+		switch {
 		case errors.Is(err, fs.ErrExist):
 			c.There++
 		case err != nil:
 			c.Failed++
 		default:
 			c.Copied++
-			total += info.Size()
+			total += n
 		}
 		return nil
 	})
-	return c
+	return c, err
 }
 
-// copyNew copies a file to a path that must not exist yet. A copy that does
-// not finish is removed, and only the file it made.
-func copyNew(src, dst string, perm fs.FileMode) error {
-	in, err := os.Open(src)
+// errTooLarge is a file past what is left of the copy limits.
+var errTooLarge = errors.New("the file is past the copy limit")
+
+// carryFile1 copies one file. The bytes are counted as they are copied, since
+// the source may grow after it was listed.
+func carryFile1(from, to *os.Root, dst, rel string, room int64) (int64, error) {
+	if _, err := to.Lstat(rel); err == nil {
+		return 0, fs.ErrExist
+	}
+	in, err := from.Open(rel)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return 0, err
 	}
-	_, err = io.Copy(out, in)
+	tmp := filepath.Join(filepath.Dir(rel), "."+filepath.Base(rel)+".carry-"+hex.EncodeToString(b))
+	info, err := in.Stat()
+	if err != nil {
+		return 0, err
+	}
+	out, err := to.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if err != nil {
+		return 0, err
+	}
+	defer to.Remove(tmp)
+	limit := min(int64(carryFile), room)
+	n, err := io.Copy(out, io.LimitReader(in, limit+1))
+	if err == nil && n > limit {
+		err = errTooLarge
+	}
+	if err == nil {
+		err = out.Sync()
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(dst)
+		return 0, err
 	}
-	return err
+	return n, publish(to, dst, tmp, rel)
+}
+
+// publish gives the finished temporary file its final name, failing when
+// that name is taken. Linking goes by path, so the result is then checked
+// through the root: the final name has to be the same file as the temporary
+// one, or the link went elsewhere and is taken back.
+func publish(to *os.Root, dst, tmp, rel string) error {
+	made, err := to.Lstat(tmp)
+	if err != nil {
+		return err
+	}
+	final := filepath.Join(dst, rel)
+	if err := os.Link(filepath.Join(dst, tmp), final); err != nil {
+		return err
+	}
+	if got, err := to.Lstat(rel); err != nil || !os.SameFile(got, made) {
+		if stray, serr := os.Lstat(final); serr == nil && os.SameFile(stray, made) {
+			os.Remove(final)
+		}
+		return errors.New("the copy did not land in the folder it was meant for")
+	}
+	return nil
 }

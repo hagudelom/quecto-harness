@@ -264,7 +264,10 @@
                       ondelete={async () => {
                         const ok = await confirm({
                           title: "Delete this session?",
-                          body: "Its transcript is removed from disk. This cannot be undone.",
+                          body:
+                            path === NO_FOLDER
+                              ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+                              : "Its transcript is removed from disk. This cannot be undone.",
                           confirmLabel: "Delete",
                         });
                         if (ok) await deleteSession(session.id);

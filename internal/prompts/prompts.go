@@ -121,7 +121,7 @@ type SystemVars struct {
 type Moved struct {
 	From, To                                  string
 	Copied, There, Failed, Held, Dependencies int
-	Stopped                                   bool
+	Stopped, Gone                             bool
 }
 
 // System renders the shared head around the body. It is the same in every

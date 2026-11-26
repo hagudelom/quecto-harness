@@ -109,7 +109,11 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 		b.recent = e.recentProjects(cfg)
 	}
 	if leftIn != "" && carried != nil {
-		b.moved = &prompts.Moved{From: leftIn, To: project, Copied: carried.Copied, There: carried.There,
+		to := carried.To
+		if to == "" {
+			to = project
+		}
+		b.moved = &prompts.Moved{From: leftIn, To: to, Gone: carried.Gone, Copied: carried.Copied, There: carried.There,
 			Failed: carried.Failed, Held: carried.Held, Dependencies: carried.Dependencies, Stopped: carried.Stopped}
 	}
 	if parent != "" {

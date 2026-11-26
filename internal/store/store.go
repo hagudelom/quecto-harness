@@ -217,7 +217,9 @@ type Session struct {
 
 // Carried counts what a move copied from a scratch folder into the new one.
 type Carried struct {
-	Copied int `json:"copied"`
+	// To is the folder the files were copied into.
+	To     string `json:"to,omitempty"`
+	Copied int    `json:"copied"`
 	// There is a file the new folder already had at that path, which was kept.
 	There int `json:"there"`
 	// Failed is a file whose copy did not finish.
@@ -229,6 +231,8 @@ type Carried struct {
 	Dependencies int `json:"dependencies"`
 	// Stopped is set when a limit cut the copy short.
 	Stopped bool `json:"stopped,omitempty"`
+	// Gone is set when the scratch folder was no longer there to copy from.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // ContextBase is the estimated token cost of the three parts of a prompt that

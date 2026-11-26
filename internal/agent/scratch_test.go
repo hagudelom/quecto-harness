@@ -199,3 +199,116 @@ func TestAMoveIsTheLaunchersAndOfTheApprovedFolder(t *testing.T) {
 		t.Error("the scratch root was taken as a project")
 	}
 }
+
+// A move approved before a restart is not made after it: the folder could be
+// another one by then. The access granted for it goes too.
+func TestAMoveCutOffByARestartIsAskedAgain(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), h.project); err != nil {
+		t.Fatal(err)
+	}
+	e := h.reopen(t)
+	r, err := e.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.applyMove(r)
+	if p, scratch := r.Where(); p != dir || !scratch {
+		t.Errorf("after a restart the conversation moved to %s", p)
+	}
+	if r.Pending != "" || len(r.Folders) != 0 {
+		t.Errorf("pending = %q, folders = %v, want both cleared", r.Pending, r.Folders)
+	}
+	if n := movedEntries(r); n != 1 {
+		t.Errorf("the transcript has %d move notes, want the one that says why", n)
+	}
+}
+
+// A second move keeps the first copy's destination, which the prompt names.
+func TestASecondMoveKeepsWhereTheFilesWent(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600)
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(s)
+	other, _ := filepath.EvalSymlinks(t.TempDir())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(other), ""); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(s)
+	if p, _ := s.Where(); p != other {
+		t.Fatalf("project = %s, want %s", p, other)
+	}
+	if s.Carried == nil || s.Carried.To != h.project {
+		t.Errorf("carried = %+v, want the files recorded as copied to %s", s.Carried, h.project)
+	}
+}
+
+// A delete leaves the folder while a session file cannot be read, since that
+// one may name it.
+func TestADeleteKeepsTheFolderWhileARecordIsUnread(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	if err := os.WriteFile(filepath.Join(h.paths.Sessions, "sess_aaaaaaaaaaaaaaaa.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := h.reopen(t)
+	if err := e.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the folder went while a record was unread: %v", err)
+	}
+}
+
+// A conversation whose record cannot be written is not handed out, and its
+// folder goes again.
+func TestAScratchConversationTheDiskRefusesIsNotMade(t *testing.T) {
+	h := scratchHarness(t)
+	if err := os.Chmod(h.paths.Sessions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(h.paths.Sessions, 0o700) })
+	if _, err := h.engine.CreateScratch(); err == nil {
+		t.Fatal("a conversation was made with no record on disk")
+	}
+	entries, _ := os.ReadDir(h.paths.Scratch)
+	if len(entries) != 0 {
+		t.Errorf("the scratch root holds %d folders, want none", len(entries))
+	}
+}
+
+// Outside full mode a folder that cannot be used is turned down before any
+// card, so the tool does not resolve it again unseen.
+func TestAFolderThatCannotBeUsedIsTurnedDown(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ask, refused := h.engine.directoryRequest(s, moveCall("/no/such/folder"), "ask")
+	if ask || refused == nil {
+		t.Errorf("ask = %v, refused = %v, want it refused without a card", ask, refused)
+	}
+	_, ask, refused = h.engine.directoryRequest(s, moveCall(h.project), "ask")
+	if !ask || refused != nil {
+		t.Errorf("a project folder: ask = %v, refused = %v", ask, refused)
+	}
+}

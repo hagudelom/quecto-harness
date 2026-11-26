@@ -84,8 +84,12 @@ type Session struct {
 	LeftIn  string
 	Carried *store.Carried
 	// pendingInfo is the folder Pending names as it was when the user approved
-	// it, so a folder put in its place is not moved to.
+	// it, so a folder put in its place is not moved to. It is not kept on
+	// disk: a move a restart cut off is asked for again.
 	pendingInfo os.FileInfo
+	// deleting is set while a delete takes the session and its runs, so none
+	// of them starts a turn meanwhile.
+	deleting bool
 
 	// steer is the message waiting for the running turn to pick it up. It is
 	// not part of the document: a message that outlives the turn it was typed

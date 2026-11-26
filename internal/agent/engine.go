@@ -496,6 +496,11 @@ func (e *Engine) deliver(s *Session, text string, attachments []store.Attachment
 // that is the only place it means anything.
 func (e *Engine) deliverFrom(s *Session, from sender, text string, attachments []store.Attachment) (Sent, error) {
 	s.mu.Lock()
+	// A session being deleted starts nothing and holds nothing for later.
+	if s.deleting {
+		s.mu.Unlock()
+		return Sent{}, ErrBusy
+	}
 	if s.state != StateIdle {
 		if err := s.queue(from, text, attachments); err != nil {
 			s.mu.Unlock()
@@ -616,7 +621,7 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 		return 0, err
 	}
 	s.mu.Lock()
-	if s.state != StateIdle {
+	if s.state != StateIdle || s.deleting {
 		s.mu.Unlock()
 		return 0, ErrBusy
 	}
@@ -776,7 +781,7 @@ func (e *Engine) Compact(id string) error {
 		return err
 	}
 	s.mu.Lock()
-	if s.state != StateIdle {
+	if s.state != StateIdle || s.deleting {
 		s.mu.Unlock()
 		return ErrBusy
 	}
@@ -913,14 +918,22 @@ func (e *Engine) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	// Every run the conversation launched goes with it, so none of them may
-	// be working either: nothing is removed while one is.
-	if err := e.allIdle(s); err != nil {
+	// Every run the conversation launched goes with it. All of them are
+	// reserved first, so none starts a turn while the others are removed,
+	// and the runs go before the conversation that names them.
+	family, err := e.family(s)
+	if err != nil {
+		return err
+	}
+	if err := reserve(family); err != nil {
 		return err
 	}
 	project, scratch := s.Where()
-	if err := e.deleteOne(s); err != nil {
-		return err
+	for i := len(family) - 1; i >= 0; i-- {
+		if err := e.deleteOne(family[i]); err != nil {
+			release(family[:i+1])
+			return err
+		}
 	}
 	if scratch && s.Parent == "" {
 		e.removeScratch(project)
@@ -928,32 +941,52 @@ func (e *Engine) Delete(id string) error {
 	return nil
 }
 
-// allIdle reports ErrBusy when the session or any run below it is working.
-func (e *Engine) allIdle(s *Session) error {
-	if s.State() != StateIdle {
-		return ErrBusy
-	}
-	for _, child := range e.store.Children(s.ID) {
-		c, err := e.Get(child.ID)
-		if err != nil {
-			continue
+// family is the session followed by every run below it, each launcher
+// before the runs it launched.
+func (e *Engine) family(s *Session) ([]*Session, error) {
+	out := []*Session{s}
+	for i := 0; i < len(out); i++ {
+		for _, child := range e.store.Children(out[i].ID) {
+			c, err := e.Get(child.ID)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, c)
 		}
-		if err := e.allIdle(c); err != nil {
-			return err
+	}
+	return out, nil
+}
+
+// reserve marks every session as being deleted, or none of them when one is
+// working or already being deleted.
+func reserve(members []*Session) error {
+	for i, m := range members {
+		m.mu.Lock()
+		busy := m.state != StateIdle || m.deleting
+		if !busy {
+			m.deleting = true
+		}
+		m.mu.Unlock()
+		if busy {
+			release(members[:i])
+			return ErrBusy
 		}
 	}
 	return nil
 }
 
-// deleteOne removes a session and the runs below it.
+// release undoes reserve for sessions a delete did not remove.
+func release(members []*Session) {
+	for _, m := range members {
+		m.mu.Lock()
+		m.deleting = false
+		m.mu.Unlock()
+	}
+}
+
+// deleteOne removes one session reserve has marked.
 func (e *Engine) deleteOne(s *Session) error {
 	id := s.ID
-	// A turn is stopped first. The session is marked gone as it goes, so one
-	// that starts between this check and the delete does not write the file
-	// back out.
-	if s.State() != StateIdle {
-		return ErrBusy
-	}
 	s.forget()
 	// A write already under way finishes before the file is removed, or it
 	// would put the file back.
@@ -963,6 +996,9 @@ func (e *Engine) deleteOne(s *Session) error {
 	e.StopProcesses(id, true)
 	doc, _, _, _ := s.Snapshot()
 	if err := e.store.Delete(id); err != nil {
+		s.mu.Lock()
+		s.gone = false
+		s.mu.Unlock()
 		return err
 	}
 	// The files an attachment left behind belong to the session, so they go
@@ -977,15 +1013,6 @@ func (e *Engine) deleteOne(s *Session) error {
 	e.mu.Lock()
 	delete(e.live, id)
 	e.mu.Unlock()
-	for _, child := range e.store.Children(id) {
-		c, err := e.Get(child.ID)
-		if err != nil {
-			continue
-		}
-		if err := e.deleteOne(c); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -1915,7 +1942,11 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 
 	policy := cfg.Mode
 	if tool == "change_directory" || tool == "request_directory" {
-		req, ask := e.directoryRequest(s, call, policy)
+		req, ask, refused := e.directoryRequest(s, call, policy)
+		if refused != nil {
+			record.Decision = "auto"
+			return perms.Decision{Kind: perms.DecideOnce, Refused: refused.Error()}, record, false
+		}
 		if !ask {
 			record.Decision = "auto"
 			if policy == config.ModeFull {
@@ -2147,10 +2178,15 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 			res, err = e.writePlan(s, args)
 		case "exit_plan_mode":
 			res, err = e.submitPlan(ctx, s, call)
-		case "change_directory":
-			res, err = e.changeDirectory(s, runner, call, d.Path)
-		case "request_directory":
-			res, err = e.requestDirectory(s, runner, call, d)
+		case "change_directory", "request_directory":
+			switch {
+			case d.Refused != "":
+				err = errors.New(d.Refused)
+			case call.Function.Name == "change_directory":
+				res, err = e.changeDirectory(s, runner, call, d.Path)
+			default:
+				res, err = e.requestDirectory(s, runner, call, d)
+			}
 		default:
 			if mcp.IsWire(call.Function.Name) {
 				res, err = runner.CallMCP(ctx, call.Function.Name, args)

@@ -96,7 +96,10 @@ func TestCarryKeepsWhatIsThere(t *testing.T) {
 	}
 	write(filepath.Join(dst, "a.txt"), "mine")
 
-	c := CarryScratch(src, dst)
+	c, err := CarryScratch(src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := Carried{Copied: 1, There: 1, Held: 2, Dependencies: 1}
 	if c != want {
 		t.Errorf("carried = %+v, want %+v", c, want)
@@ -113,7 +116,44 @@ func TestCarryKeepsWhatIsThere(t *testing.T) {
 		}
 	}
 	// A second run finds everything there and copies nothing.
-	if again := CarryScratch(src, dst); again.Copied != 0 || again.There != 2 {
+	if again, _ := CarryScratch(src, dst); again.Copied != 0 || again.There != 2 {
 		t.Errorf("the second copy = %+v", again)
+	}
+}
+
+// A link in the destination does not lead a copy out of it, a worktree's
+// .git file stays behind, and a source that is gone is an error rather than
+// an empty result.
+func TestCarryStaysInTheDestination(t *testing.T) {
+	src, dst, elsewhere := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(src, "sub", "b.txt"), []byte("b"), 0o600)
+	os.WriteFile(filepath.Join(src, ".git"), []byte("gitdir: /x"), 0o600)
+	if err := os.Symlink(elsewhere, filepath.Join(dst, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	c, err := CarryScratch(src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "b.txt")); err == nil {
+		t.Error("the copy followed a link out of the destination")
+	}
+	if c.Held != 1 || c.Failed != 1 || c.Copied != 0 {
+		t.Errorf("carried = %+v", c)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".git")); err == nil {
+		t.Error("the .git file was copied")
+	}
+	entries, _ := os.ReadDir(dst)
+	for _, e := range entries {
+		if e.Name() != "sub" {
+			t.Errorf("the destination holds %s", e.Name())
+		}
+	}
+	if _, err := CarryScratch(filepath.Join(src, "gone"), dst); err == nil {
+		t.Error("a missing source was taken as an empty one")
 	}
 }
