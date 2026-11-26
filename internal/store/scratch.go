@@ -162,6 +162,17 @@ func purge(path, id string) error {
 		r.Close()
 		return errNotTheFolder
 	}
+	// The name has to be that very folder now, not a link to it, so what is
+	// emptied is the folder under the private name and nowhere else.
+	entry, err := parent.Lstat(filepath.Base(path))
+	if err != nil {
+		r.Close()
+		return err
+	}
+	if !entry.IsDir() || !os.SameFile(entry, info) {
+		r.Close()
+		return errNotTheFolder
+	}
 	entries, err := fs.ReadDir(r.FS(), ".")
 	if err == nil {
 		for _, e := range entries {
