@@ -2772,3 +2772,27 @@ func TestRemovingAProjectNamesOneEntry(t *testing.T) {
 		t.Errorf("the project's session outlived it: %v", err)
 	}
 }
+
+// When one listed path leads through a link to another listed project, the
+// request removes the entry written as it is, and only that one.
+func TestRemovingALinkedEntryLeavesTheOther(t *testing.T) {
+	f := newFixture(t)
+	body := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"project": f.project}))
+	id, _ := body["id"].(string)
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(f.project, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cfg.Update(func(c *config.Config) { c.Projects = append(c.Projects, link) }); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": link}); w.Code != http.StatusOK {
+		t.Fatalf("remove = %d %s", w.Code, w.Body.String())
+	}
+	if !f.cfg.HasProject(f.project) {
+		t.Error("the other entry was removed")
+	}
+	if _, err := os.Stat(filepath.Join(f.cfg.Paths().Sessions, id+".json")); err != nil {
+		t.Errorf("the other project's session was deleted: %v", err)
+	}
+}

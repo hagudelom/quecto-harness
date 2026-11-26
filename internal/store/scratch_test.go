@@ -238,6 +238,11 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	left := filepath.Join(root, removedPrefix+"aaaaaaaaaaaa")
 	os.MkdirAll(filepath.Join(left, "sub"), 0o700)
 	os.WriteFile(filepath.Join(left, "sub", "a.txt"), []byte("x"), 0o600)
+	info, _ := os.Lstat(left)
+	os.WriteFile(left+".id", []byte(FileID(info)), 0o600)
+	// One with the name but no identity written down was never confirmed.
+	unconfirmed := filepath.Join(root, removedPrefix+"dddddddddddd")
+	os.Mkdir(unconfirmed, 0o700)
 	now := time.Now()
 	Sweep(root, nil, now.Add(-30*24*time.Hour), now)
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
@@ -249,7 +254,7 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	os.Mkdir(foreign, 0o700)
 	os.Mkdir(claimed, 0o700)
 	Sweep(root, []string{claimed}, now.Add(-30*24*time.Hour), now)
-	for _, d := range []string{foreign, claimed} {
+	for _, d := range []string{foreign, claimed, unconfirmed} {
 		if _, err := os.Stat(d); err != nil {
 			t.Errorf("%s was removed: %v", filepath.Base(d), err)
 		}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -334,18 +335,26 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// The request has to name one project in the list, and that entry is the
 	// one whose sessions are listed and which is removed.
+	// An exact match wins; the path's resolution counts only when it names
+	// one entry and no entry is written as the request is.
 	project := ""
-	for _, p := range s.cfg.Config().Projects {
-		if p == filepath.Clean(body.Path) {
-			project = p
-			break
-		}
-		if real, err := config.ResolveProject(body.Path); err == nil && real == p {
-			project = p
-			break
+	projects := s.cfg.Config().Projects
+	if strings.TrimSpace(body.Path) != "" {
+		if slices.Contains(projects, filepath.Clean(body.Path)) {
+			project = filepath.Clean(body.Path)
+		} else if real, err := config.ResolveProject(body.Path); err == nil {
+			var found []string
+			for _, p := range projects {
+				if p == real {
+					found = append(found, p)
+				}
+			}
+			if len(found) == 1 {
+				project = found[0]
+			}
 		}
 	}
-	if strings.TrimSpace(body.Path) == "" || project == "" {
+	if project == "" {
 		writeError(w, http.StatusNotFound, "No project at that path in the list")
 		return
 	}
@@ -371,7 +380,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cfg, err := s.cfg.RemoveProject(project)
+	cfg, err := s.cfg.RemoveProjectEntry(project)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

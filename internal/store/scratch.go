@@ -121,16 +121,40 @@ func RemoveAside(root, dir string, ok func(fs.FileInfo) bool) error {
 		}
 		return fmt.Errorf("%s is not the folder to remove", dir)
 	}
+	// The confirmed folder's identity is written beside it first, so a sweep
+	// after a restart finishes only the folder this confirmed.
+	id := FileID(info)
 	done := filepath.Join(filepath.Dir(dir), removedPrefix+randomHex())
+	if id != "" {
+		if err := os.WriteFile(done+".id", []byte(id), 0o600); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(aside, done); err != nil {
+		os.Remove(done + ".id")
 		return err
 	}
-	return os.RemoveAll(done)
+	if err := os.RemoveAll(done); err != nil {
+		return err
+	}
+	os.Remove(done + ".id")
+	return nil
 }
 
 // removedPrefix starts the name of a folder whose removal was confirmed, which
 // the sweep removes whatever it holds.
 const removedPrefix = ".removed-"
+
+// confirmed reports whether a folder named for a removal is the one whose
+// identity RemoveAside wrote beside it.
+func confirmed(dir string) bool {
+	want, err := os.ReadFile(dir + ".id")
+	if err != nil || len(want) == 0 {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && FileID(info) == string(want)
+}
 
 // removedName is the whole name RemoveAside gives a confirmed removal.
 var removedName = regexp.MustCompile(`^\.removed-[0-9a-f]{12}$`)
@@ -170,9 +194,11 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 	var removed []string
 	for _, e := range entries {
 		dir := filepath.Join(real, e.Name())
-		// A removal this harness confirmed and that was cut short is finished.
+		// A removal this harness confirmed and that was cut short is finished,
+		// when the folder is the one whose identity it wrote down.
 		if removedName.MatchString(e.Name()) && e.IsDir() && !held[dir] {
-			if os.RemoveAll(dir) == nil {
+			if confirmed(dir) && os.RemoveAll(dir) == nil {
+				os.Remove(dir + ".id")
 				removed = append(removed, dir)
 			}
 			continue

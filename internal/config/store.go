@@ -273,6 +273,20 @@ func (s *Store) AddProject(path string) (Config, error) {
 	return s.Update(func(c *Config) { c.Projects = append([]string{real}, c.Projects...) })
 }
 
+// RemoveProjectEntry removes the one entry written exactly as entry, and no
+// other entry its path may resolve to.
+func (s *Store) RemoveProjectEntry(entry string) (Config, error) {
+	return s.Update(func(c *Config) {
+		var keep []string
+		for _, p := range c.Projects {
+			if p != entry {
+				keep = append(keep, p)
+			}
+		}
+		c.Projects = keep
+	})
+}
+
 func (s *Store) RemoveProject(path string) (Config, error) {
 	real := filepath.Clean(path)
 	if r, err := ResolveProject(path); err == nil {
