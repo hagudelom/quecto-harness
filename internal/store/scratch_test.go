@@ -243,6 +243,17 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
 		t.Errorf("a confirmed removal was not finished: %v", err)
 	}
+	// A folder that only looks like one, and one a session names, stay.
+	foreign := filepath.Join(root, ".removed-notas")
+	claimed := filepath.Join(root, removedPrefix+"cccccccccccc")
+	os.Mkdir(foreign, 0o700)
+	os.Mkdir(claimed, 0o700)
+	Sweep(root, []string{claimed}, now.Add(-30*24*time.Hour), now)
+	for _, d := range []string{foreign, claimed} {
+		if _, err := os.Stat(d); err != nil {
+			t.Errorf("%s was removed: %v", filepath.Base(d), err)
+		}
+	}
 
 	file := filepath.Join(root, "scratch-2026-11-26-bbbbbb")
 	os.WriteFile(file, []byte("x"), 0o600)

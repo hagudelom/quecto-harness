@@ -132,6 +132,9 @@ func RemoveAside(root, dir string, ok func(fs.FileInfo) bool) error {
 // the sweep removes whatever it holds.
 const removedPrefix = ".removed-"
 
+// removedName is the whole name RemoveAside gives a confirmed removal.
+var removedName = regexp.MustCompile(`^\.removed-[0-9a-f]{12}$`)
+
 func randomHex() string {
 	b := make([]byte, 6)
 	rand.Read(b)
@@ -167,8 +170,8 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 	var removed []string
 	for _, e := range entries {
 		dir := filepath.Join(real, e.Name())
-		// A removal confirmed and cut short is finished.
-		if strings.HasPrefix(e.Name(), removedPrefix) && e.IsDir() {
+		// A removal this harness confirmed and that was cut short is finished.
+		if removedName.MatchString(e.Name()) && e.IsDir() && !held[dir] {
 			if os.RemoveAll(dir) == nil {
 				removed = append(removed, dir)
 			}

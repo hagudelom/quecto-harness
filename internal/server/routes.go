@@ -332,6 +332,23 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
+	// The request has to name one project in the list, and that entry is the
+	// one whose sessions are listed and which is removed.
+	project := ""
+	for _, p := range s.cfg.Config().Projects {
+		if p == filepath.Clean(body.Path) {
+			project = p
+			break
+		}
+		if real, err := config.ResolveProject(body.Path); err == nil && real == p {
+			project = p
+			break
+		}
+	}
+	if strings.TrimSpace(body.Path) == "" || project == "" {
+		writeError(w, http.StatusNotFound, "No project at that path in the list")
+		return
+	}
 	// A project that is gone has no conversations, so its sessions go with it.
 	// A running one is left alone and reported rather than killed underfoot.
 	// A session file that cannot be read may be one of them, so the project
@@ -342,7 +359,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	removed, busy := 0, 0
-	for _, sum := range s.store.List(body.Path) {
+	for _, sum := range s.store.List(project) {
 		err := s.engine.Delete(sum.ID)
 		switch {
 		case err == nil:
@@ -354,7 +371,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cfg, err := s.cfg.RemoveProject(body.Path)
+	cfg, err := s.cfg.RemoveProject(project)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
