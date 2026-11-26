@@ -2692,3 +2692,26 @@ func TestProbeSearch(t *testing.T) {
 		t.Errorf("bad address: status = %d, want 400", w.Code)
 	}
 }
+
+// The settings dialog saves and reads back which tools a server offers.
+func TestTheMCPToolChoiceIsSaved(t *testing.T) {
+	f := newFixture(t)
+	body := map[string]any{"servers": []map[string]any{{
+		"name": "notes", "transport": "http", "url": "http://127.0.0.1:1/mcp",
+		"enabled_tools": []string{}, "disabled_tools": []string{"write"},
+	}}}
+	if w := f.do(t, "PUT", "/api/mcp", body); w.Code != http.StatusOK {
+		t.Fatalf("save = %d %s", w.Code, w.Body.String())
+	}
+	got := decode(t, f.do(t, "GET", "/api/mcp", nil))
+	servers, _ := got["servers"].([]any)
+	if len(servers) != 1 {
+		t.Fatalf("servers = %v", got)
+	}
+	srv, _ := servers[0].(map[string]any)
+	enabled, isList := srv["enabled_tools"].([]any)
+	disabled, _ := srv["disabled_tools"].([]any)
+	if !isList || len(enabled) != 0 || len(disabled) != 1 || disabled[0] != "write" {
+		t.Errorf("read back enabled = %v, disabled = %v", srv["enabled_tools"], srv["disabled_tools"])
+	}
+}
