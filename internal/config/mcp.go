@@ -44,6 +44,12 @@ type FileMCPServer struct {
 	TimeoutS *int              `json:"timeout_s,omitempty"`
 	ReadOnly *bool             `json:"read_only,omitempty"`
 	Allow    []string          `json:"allow,omitempty"`
+	// EnabledTools and DisabledTools are the names Codex gives the same
+	// choice: the only tools offered, and tools never offered.
+	// EnabledTools is a pointer so that an empty list, which offers no tool,
+	// is kept apart from no list at all.
+	EnabledTools  *[]string `json:"enabled_tools,omitempty"`
+	DisabledTools []string  `json:"disabled_tools,omitempty"`
 }
 
 // transportNames maps what the type field may say to a transport. The
@@ -89,6 +95,13 @@ func resolveServer(name string, f FileMCPServer) MCPServer {
 		s.ReadOnly = *f.ReadOnly
 	}
 	s.Allow = normaliseTools(f.Allow)
+	s.DisabledTools = normaliseTools(f.DisabledTools)
+	if f.EnabledTools != nil {
+		s.EnabledTools = normaliseTools(*f.EnabledTools)
+		if s.EnabledTools == nil {
+			s.EnabledTools = []string{}
+		}
+	}
 	problem := func(p string) {
 		if s.Problem == "" {
 			s.Problem = p
@@ -140,7 +153,11 @@ func resolveServer(name string, f FileMCPServer) MCPServer {
 func FileMCPFrom(servers []MCPServer) FileMCP {
 	out := FileMCP{Servers: map[string]FileMCPServer{}}
 	for _, s := range servers {
-		f := FileMCPServer{Args: s.Args, Env: s.Env, Headers: s.Headers, Allow: s.Allow}
+		f := FileMCPServer{Args: s.Args, Env: s.Env, Headers: s.Headers, Allow: s.Allow, DisabledTools: s.DisabledTools}
+		if s.EnabledTools != nil {
+			enabled := append([]string{}, s.EnabledTools...)
+			f.EnabledTools = &enabled
+		}
 		if s.Transport != "" {
 			t := string(s.Transport)
 			f.Type = &t

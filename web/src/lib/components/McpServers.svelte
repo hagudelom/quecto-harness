@@ -85,6 +85,8 @@
       timeout_s: 0,
       read_only: false,
       allow: [],
+      enabled_tools: null,
+      disabled_tools: [],
     };
   }
 
@@ -253,6 +255,8 @@
       timeout_s: typeof value.timeout_s === "number" ? value.timeout_s : 0,
       read_only: value.read_only === true,
       allow: Array.isArray(value.allow) ? value.allow.map(String) : [],
+      enabled_tools: Array.isArray(value.enabled_tools) ? value.enabled_tools.map(String) : null,
+      disabled_tools: Array.isArray(value.disabled_tools) ? value.disabled_tools.map(String) : [],
     };
   }
 
@@ -262,6 +266,28 @@
       ? draft.allow.filter((t) => t !== tool)
       : [...draft.allow, tool].sort();
     edit({ allow });
+  }
+
+  /** Whether a turn is offered the tool. */
+  function offered(tool: string): boolean {
+    if (!draft) return false;
+    if (draft.enabled_tools && !draft.enabled_tools.includes(tool)) return false;
+    return !draft.disabled_tools.includes(tool);
+  }
+
+  function toggleOffered(tool: string) {
+    if (!draft) return;
+    if (offered(tool)) {
+      edit({
+        enabled_tools: draft.enabled_tools ? draft.enabled_tools.filter((t) => t !== tool) : null,
+        disabled_tools: draft.enabled_tools ? draft.disabled_tools : [...draft.disabled_tools, tool].sort(),
+      });
+    } else {
+      edit({
+        enabled_tools: draft.enabled_tools ? [...draft.enabled_tools, tool].sort() : null,
+        disabled_tools: draft.disabled_tools.filter((t) => t !== tool),
+      });
+    }
   }
 
   /** The tools to draw: what the last test listed, else what the server
@@ -550,6 +576,34 @@
             </label>
           </div>
 
+        </div>
+
+        <div class="field-card">
+          <div class="flex items-center justify-between gap-4">
+            <h4 class="field-head">Offered to the model</h4>
+            {#if tools.length > 0}
+              <span class="flex items-center gap-3 text-[12px] text-muted">
+                {tools.filter((t) => offered(t.name)).length} of {tools.length}
+                <button class="chip chip-plain" type="button" onclick={() => edit({ enabled_tools: null, disabled_tools: [] })}>All</button>
+                <button class="chip chip-plain" type="button" onclick={() => edit({ enabled_tools: [], disabled_tools: [] })}>None</button>
+              </span>
+            {/if}
+          </div>
+          {#if tools.length === 0}
+            <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
+          {:else}
+            <span class="text-[11.5px] text-muted">
+              Every tool offered is sent with each turn and fills the model's context. Leave on only the ones you use.
+            </span>
+            <div class="flex flex-col">
+              {#each tools as t (t.name)}
+                <label class="flex cursor-pointer items-center justify-between gap-4 py-1.5" title={t.description || t.name}>
+                  <span class="mono min-w-0 truncate text-[12px]" class:text-muted={!offered(t.name)}>{t.name}</span>
+                  <input class="switch" type="checkbox" checked={offered(t.name)} onchange={() => toggleOffered(t.name)} />
+                </label>
+              {/each}
+            </div>
+          {/if}
         </div>
 
         <div class="field-card">

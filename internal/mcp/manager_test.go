@@ -241,3 +241,21 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A server offers only its enabled tools when it names them, and never a
+// disabled one; the status still lists every tool it has.
+func TestManagerOffersTheChosenTools(t *testing.T) {
+	only := fakeServer("only")
+	only.EnabledTools = []string{"echo", "slow"}
+	only.DisabledTools = []string{"slow"}
+	none := fakeServer("none")
+	none.EnabledTools = []string{}
+	m := newTestManager(t, only, none)
+	offered, _ := m.Tools(context.Background(), "")
+	if got := wires(offered); got != "mcp__only__echo" {
+		t.Errorf("offered = %s, want only echo", got)
+	}
+	if st := stateOf(m, "only"); len(st.Tools) != 4 {
+		t.Errorf("status tools = %v, want all four", st.Tools)
+	}
+}

@@ -187,6 +187,9 @@ func (m *Manager) Tools(ctx context.Context, project string) ([]Offered, []strin
 		sorted := append([]Tool(nil), tools...)
 		sort.Slice(sorted, func(a, b int) bool { return sorted[a].Name < sorted[b].Name })
 		for _, t := range sorted {
+			if !s.Offers(t.Name) {
+				continue
+			}
 			wire, ok := WireName(s.Name, t.Name)
 			if !ok {
 				notes = append(notes, fmt.Sprintf("MCP tool %s on %s is left out: its name is too long to send", t.Name, s.Name))
