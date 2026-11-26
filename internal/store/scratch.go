@@ -94,6 +94,35 @@ func resolved(path string) string {
 	}
 }
 
+// RemoveAside removes a folder in root once it is out of the way: it is first
+// renamed to a private name in root, and only that is checked with ok and
+// removed, so a folder put under the old name meanwhile is never touched. A
+// folder ok refuses is put back if its name is free, or kept aside.
+func RemoveAside(root, dir string, ok func(fs.FileInfo) bool) error {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	aside := filepath.Join(filepath.Dir(dir), ".removing-"+hex.EncodeToString(b))
+	if filepath.Dir(dir) != filepath.Clean(resolved(root)) && filepath.Dir(dir) != filepath.Clean(root) {
+		return fmt.Errorf("%s is not in %s", dir, root)
+	}
+	if err := os.Rename(dir, aside); err != nil {
+		return err
+	}
+	info, err := os.Lstat(aside)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || !ok(info) {
+		if os.Rename(aside, dir) != nil {
+			return fmt.Errorf("%s was not the folder to remove, and is kept as %s", dir, aside)
+		}
+		return fmt.Errorf("%s is not the folder to remove", dir)
+	}
+	return os.RemoveAll(aside)
+}
+
 // Sweep limits. An empty folder no conversation holds goes after an hour, one
 // with files after a week in which nothing in it changed.
 const (
@@ -146,7 +175,8 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 		} else if latest, ok := newest(dir); !ok || now.Sub(latest) < sweepFull {
 			continue
 		}
-		if err := os.RemoveAll(dir); err == nil {
+		check := func(now fs.FileInfo) bool { return os.SameFile(now, info) }
+		if err := RemoveAside(real, dir, check); err == nil {
 			removed = append(removed, dir)
 		}
 	}

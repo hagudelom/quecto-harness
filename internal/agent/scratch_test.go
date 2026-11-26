@@ -261,8 +261,8 @@ func TestASecondMoveKeepsWhereTheFilesWent(t *testing.T) {
 	}
 }
 
-// A delete leaves the folder while a session file cannot be read, since that
-// one may name it.
+// A delete waits while a session file cannot be read, since that one may be
+// a run of the conversation or name its folder.
 func TestADeleteKeepsTheFolderWhileARecordIsUnread(t *testing.T) {
 	h := scratchHarness(t)
 	s, err := h.engine.CreateScratch()
@@ -274,8 +274,8 @@ func TestADeleteKeepsTheFolderWhileARecordIsUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := h.reopen(t)
-	if err := e.Delete(s.ID); err != nil {
-		t.Fatal(err)
+	if err := e.Delete(s.ID); err == nil {
+		t.Error("a conversation was deleted while a record that may be its run was unread")
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Errorf("the folder went while a record was unread: %v", err)

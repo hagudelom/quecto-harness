@@ -181,3 +181,51 @@ func TestCarryKeepsPermissionsAndLongNames(t *testing.T) {
 		t.Errorf("the folder's mode = %v, %v, want 0700", info.Mode().Perm(), err)
 	}
 }
+
+// A folder that is not the one meant is put back under its name, and the one
+// meant is removed.
+func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
+	os.Mkdir(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x"), 0o600)
+	if err := RemoveAside(root, dir, func(os.FileInfo) bool { return false }); err == nil {
+		t.Error("a folder the check refused was removed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil {
+		t.Errorf("the refused folder was not put back: %v", err)
+	}
+	if err := RemoveAside(root, dir, func(os.FileInfo) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("the root still holds %d entries", len(entries))
+	}
+}
+
+// A file read again after it was saved or deleted meanwhile does not come
+// back into the index.
+func TestRereadDoesNotBringBackASettledFile(t *testing.T) {
+	dir := t.TempDir()
+	id := NewID()
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Unread()) != 1 {
+		t.Fatalf("unread = %v", s.Unread())
+	}
+	if err := s.Save(&Session{ID: id, Project: "/p"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	s.Reread()
+	if s.Has(id) || len(s.Unread()) != 0 {
+		t.Errorf("has = %v, unread = %v, want the deleted session gone", s.Has(id), s.Unread())
+	}
+}

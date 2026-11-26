@@ -925,6 +925,11 @@ func (e *Engine) Delete(id string) error {
 	// A run whose file could not be read at start may read now, and has to
 	// be found to go with its conversation.
 	e.store.Reread()
+	// One still unread may be a run of this conversation, which would be left
+	// without it.
+	if unread := e.store.Unread(); len(unread) > 0 {
+		return fmt.Errorf("A session file cannot be read (%s), and it may belong to this conversation: fix its permissions or remove it, then delete again", strings.Join(unread, ", "))
+	}
 	family, err := e.reserveFamily(s)
 	if err != nil {
 		return err

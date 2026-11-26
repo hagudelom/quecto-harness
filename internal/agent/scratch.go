@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -97,17 +98,11 @@ func (e *Engine) removeScratch(dir string, made os.FileInfo, madeID string) {
 	if !store.IsScratch(e.scratch, dir) {
 		return
 	}
-	now, err := os.Lstat(dir)
-	if err != nil {
-		return
-	}
-	same := made != nil && os.SameFile(now, made)
-	if made == nil {
-		same = madeID != "" && store.FileID(now) == madeID
-	}
-	if !same {
-		log.Printf("%s is left behind: it is not the folder made for the conversation", dir)
-		return
+	same := func(now fs.FileInfo) bool {
+		if made != nil {
+			return os.SameFile(now, made)
+		}
+		return madeID != "" && store.FileID(now) == madeID
 	}
 	claims, ok := e.claims()
 	if !ok {
@@ -119,7 +114,9 @@ func (e *Engine) removeScratch(dir string, made os.FileInfo, madeID string) {
 			return
 		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// The folder is checked once it is out of the way, so one put under its
+	// name meanwhile is never the one removed.
+	if err := store.RemoveAside(e.scratch, dir, same); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("%s: %v: the folder is left behind", dir, err)
 	}
 }

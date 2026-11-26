@@ -367,6 +367,18 @@ func (s *Sessions) Claims() (claims []string, ok bool) {
 	return claims, len(s.unread) == 0
 }
 
+// Unread names the session files that could not be read, after a Reread.
+func (s *Sessions) Unread() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.unread))
+	for n := range s.unread {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Reread tries again the session files Open could not read, and indexes the
 // ones that read now.
 func (s *Sessions) Reread() {
@@ -388,10 +400,14 @@ func (s *Sessions) Reread() {
 		if err != nil || json.Unmarshal(raw, &sess) != nil || sess.ID == "" {
 			continue
 		}
+		// A save or a delete since the read settled the file, and what was
+		// read is no longer news.
 		s.mu.Lock()
-		delete(s.unread, name)
-		if _, known := s.index[sess.ID]; !known {
-			s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+		if s.unread[name] {
+			delete(s.unread, name)
+			if _, known := s.index[sess.ID]; !known {
+				s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -482,6 +498,8 @@ func (s *Sessions) save(sess *Session, sync bool) error {
 	}
 	s.mu.Lock()
 	s.index[sess.ID] = summarise(sess, int64(len(data)))
+	// What was just written supersedes a read of it that failed earlier.
+	delete(s.unread, sess.ID+".json")
 	s.mu.Unlock()
 	return nil
 }
@@ -513,6 +531,7 @@ func (s *Sessions) Delete(id string) error {
 	s.mu.Lock()
 	delete(s.index, id)
 	delete(s.locks, id)
+	delete(s.unread, id+".json")
 	s.mu.Unlock()
 	if err != nil {
 		return ErrNotFound
