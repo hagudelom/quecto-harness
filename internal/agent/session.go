@@ -98,6 +98,11 @@ type Session struct {
 	// move found them, for a copy run in the same process. A copy resumed
 	// after a restart has only the identities kept on disk.
 	leftInfo, carryInfo os.FileInfo
+	// scratchInfo is the scratch folder as CreateScratch made it.
+	scratchInfo os.FileInfo
+	// ScratchID is the scratch folder's identity when it was made, which a
+	// move out of it checks the folder it copies from against.
+	ScratchID string
 
 	// steer is the message waiting for the running turn to pick it up. It is
 	// not part of the document: a message that outlives the turn it was typed
@@ -228,6 +233,7 @@ func fromDoc(d *store.Session) *Session {
 		Todos:        append([]store.Todo(nil), d.Todos...),
 		Scratch:      d.Scratch,
 		Folders:      slices.Clone(d.Folders),
+		ScratchID:    d.ScratchID,
 		Pending:      d.Pending,
 		PendingGrant: d.PendingGrant,
 		LeftIn:       d.LeftIn,
@@ -278,7 +284,7 @@ func (s *Session) doc() *store.Session {
 		Compactions: s.Compactions, ContextBase: s.ContextBase,
 		Todos:   append([]store.Todo(nil), s.Todos...),
 		Entries: entries,
-		Scratch: s.Scratch, Folders: slices.Clone(s.Folders), Pending: s.Pending, PendingGrant: s.PendingGrant,
+		Scratch: s.Scratch, ScratchID: s.ScratchID, Folders: slices.Clone(s.Folders), Pending: s.Pending, PendingGrant: s.PendingGrant,
 		LeftIn: s.LeftIn, LeftInID: s.LeftInID, CarryTo: s.CarryTo, CarryToID: s.CarryToID, Carried: s.Carried,
 	}
 }

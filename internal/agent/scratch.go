@@ -42,8 +42,13 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
 	s := newSession(store.NewID(), dir, a.ID, a.Model, e.cfg.Config().Toolset)
-	s.Scratch = true
+	s.Scratch, s.ScratchID, s.scratchInfo = true, store.FileID(info), info
 	s.mu.Lock()
 	doc := s.doc()
 	s.mu.Unlock()
@@ -401,12 +406,10 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 			// with their identities, so a copy a restart cut off goes only
 			// from the folder left to the folder moved to.
 			s.Scratch, s.LeftIn, s.CarryTo, s.Carried = false, before.project, real, nil
-			left, _ := os.Stat(before.project)
-			s.LeftInID, s.CarryToID = "", store.FileID(info)
-			if left != nil {
-				s.LeftInID = store.FileID(left)
-			}
-			s.leftInfo, s.carryInfo = left, info
+			// The folder left is checked against what it was when it was made,
+			// not when the move happened.
+			s.LeftInID, s.CarryToID = s.ScratchID, store.FileID(info)
+			s.leftInfo, s.carryInfo = s.scratchInfo, info
 		} else {
 			s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: map[string]any{"to": real}})
 		}
@@ -434,7 +437,9 @@ func (e *Engine) carry(s *Session) bool {
 	s.mu.Lock()
 	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
 	fromSeen, toSeen := s.leftInfo, s.carryInfo
-	due := s.LeftIn != "" && s.Carried == nil
+	// A record that left a folder without naming where its files go keeps
+	// them due and the folder held, with nothing guessed and no note.
+	due := s.LeftIn != "" && s.Carried == nil && to != ""
 	s.mu.Unlock()
 	if !due {
 		return false
@@ -446,8 +451,6 @@ func (e *Engine) carry(s *Session) bool {
 		return false
 	}
 	switch src, serr := os.OpenRoot(from); {
-	case to == "":
-		c.Reason = "the folder to copy into was not recorded"
 	case errors.Is(serr, os.ErrNotExist):
 		c.Gone = true
 	case serr != nil:

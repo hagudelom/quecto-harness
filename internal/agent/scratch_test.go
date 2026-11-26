@@ -421,8 +421,63 @@ func TestACopyWithNoRecordedDestinationCopiesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.project, "a.txt")); err == nil {
 		t.Error("the file was copied to a folder the move did not name")
 	}
+	if s.Carried != nil || movedEntries(s) != 0 {
+		t.Errorf("carried = %+v with %d notes, want the copy left due and nothing said", s.Carried, movedEntries(s))
+	}
+}
+
+// A scratch folder replaced before the move is not copied from, since it is
+// checked against the folder that was made, not the one found at the move.
+func TestAReplacedScratchFolderIsNotCopied(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir + "-old") })
+	os.Mkdir(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "planted.txt"), []byte("x"), 0o600)
+	h.engine.applyMove(s)
+	if _, err := os.Stat(filepath.Join(h.project, "planted.txt")); err == nil {
+		t.Error("a file from a folder put in the scratch folder's place was copied")
+	}
 	if s.Carried == nil || s.Carried.Reason == "" {
 		t.Errorf("carried = %+v, want a reason", s.Carried)
+	}
+}
+
+// A run whose file could not be read at start, and was loaded later, goes
+// with its conversation, record and all.
+func TestADeleteTakesARunTheIndexMissed(t *testing.T) {
+	h := scratchHarness(t)
+	p := h.session(t)
+	run := newSession(store.NewID(), h.project, h.agent.ID, h.agent.Model, "")
+	run.Parent = p.ID
+	h.engine.mu.Lock()
+	h.engine.live[run.ID] = run
+	h.engine.mu.Unlock()
+	h.engine.save(run)
+	h.engine.save(p)
+	file := filepath.Join(h.paths.Sessions, run.ID+".json")
+	os.Chmod(file, 0)
+	e := h.reopen(t)
+	os.Chmod(file, 0o600)
+	if _, err := e.Get(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Delete(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the run's record outlived its conversation: %v", err)
 	}
 }
 

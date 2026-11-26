@@ -204,6 +204,8 @@ type Session struct {
 	// conversation started without one. Such a folder is not in the project
 	// list and goes when the conversation does.
 	Scratch bool `json:"scratch,omitempty"`
+	// ScratchID is the identity of that folder when it was made.
+	ScratchID string `json:"scratch_id,omitempty"`
 	// Folders are folders outside Project that this conversation was given,
 	// which its tools reach as if they were in the project.
 	Folders []string `json:"folders,omitempty"`

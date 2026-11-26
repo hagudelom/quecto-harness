@@ -1021,14 +1021,9 @@ func (e *Engine) deleteOne(s *Session) error {
 	s.mu.Unlock()
 	e.StopProcesses(id, true)
 	doc, _, _, _ := s.Snapshot()
-	// A run held only in memory has no record to remove.
-	if !e.store.Has(id) {
-		e.mu.Lock()
-		delete(e.live, id)
-		e.mu.Unlock()
-		return nil
-	}
-	if err := e.store.Delete(id); err != nil {
+	// A record already gone is not an error: what the session left beside it
+	// still goes. Any other failure keeps the session.
+	if err := e.store.Delete(id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.mu.Lock()
 		s.gone = false
 		s.mu.Unlock()
