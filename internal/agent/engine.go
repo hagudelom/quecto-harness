@@ -1511,9 +1511,7 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 			// The MCP tools stay the ones the turn started with, and the new
 			// mode's rules apply to them; a change saved meanwhile waits for
 			// the next turn.
-			offered := b.offer.MCP
-			b = e.briefFor(ctx, s, cfg)
-			b.offer.MCP = offered
+			b = e.briefWith(ctx, s, cfg, keptMCP(b.offer.MCP))
 			runner.MCPTools = mcpTable(b.offer)
 			calls = 0
 			e.estimateBase(s, a, b)
@@ -1917,6 +1915,15 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 		e.publish(s.ID, ev("error", map[string]any{"kind": "allowlist", "message": d.Note}))
 	}
 	return d, record, false
+}
+
+// keptMCP is a turn's MCP tools as briefWith keeps them: never nil, so a
+// turn that started with none does not read the servers again.
+func keptMCP(offered []mcp.Offered) []mcp.Offered {
+	if offered == nil {
+		return []mcp.Offered{}
+	}
+	return offered
 }
 
 // evaluate asks the policy about one call. An MCP call is judged as the
