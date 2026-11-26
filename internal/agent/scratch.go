@@ -212,7 +212,7 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 	runner.Folders = slices.Clone(s.Folders)
 	s.mu.Unlock()
 	e.save(s)
-	return tools.Result{Output: "Access to " + real + " is granted now. This conversation moves there when this turn ends; until then, use absolute paths under it."}, nil
+	return tools.Result{Output: "Access to " + real + " is granted now. This conversation moves there when this turn ends; until then, bash still starts in the current folder, so use absolute paths under the new one. Finish your reply: the move, and any copy of files, happens after it."}, nil
 }
 
 // requestDirectory gives the conversation an extra folder: the one named, or
@@ -251,27 +251,33 @@ func (e *Engine) requestDirectory(s *Session, runner *tools.Runner, call llm.Too
 
 // applyMove moves the conversation to the folder change_directory named, and
 // finishes copying a scratch folder's files when a move was cut off before
-// that. It runs when a turn ends and again before the next one starts.
+// that. It runs when a turn ends and again before the next one starts. Each
+// step is saved before the page is told, which then reads the session again.
 func (e *Engine) applyMove(s *Session) {
 	s.mu.Lock()
 	pending, info := s.Pending, s.pendingInfo
 	s.mu.Unlock()
+	changed := false
 	if pending != "" {
 		e.moveTo(s, pending, info)
+		changed = true
 	}
 	s.mu.Lock()
 	from, to, carry := s.LeftIn, s.Project, s.LeftIn != "" && s.Carried == nil
 	s.mu.Unlock()
-	if !carry {
-		return
+	if carry {
+		c := store.CarryScratch(from, to)
+		s.mu.Lock()
+		s.Carried = &c
+		s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: movedMeta(to, &c)})
+		s.mu.Unlock()
+		e.save(s)
+		changed = true
 	}
-	c := store.CarryScratch(from, to)
-	s.mu.Lock()
-	s.Carried = &c
-	entry := s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: movedMeta(from, to, &c)})
-	s.mu.Unlock()
-	e.save(s)
-	e.publishMessage(s, entry)
+	if changed {
+		project, _ := s.Where()
+		e.publish(s.ID, ev("moved", map[string]any{"project": project}))
+	}
 }
 
 // moveTo switches the project. The folder has to be the one the user
@@ -289,37 +295,31 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) {
 	if err == nil && !e.cfg.HasProject(real) {
 		_, err = e.cfg.AddProject(real)
 	}
-	if err != nil {
-		s.mu.Lock()
-		s.Pending, s.pendingInfo = "", nil
-		entry := s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true,
-			Meta: map[string]any{"to": pending, "error": err.Error()}})
+	s.mu.Lock()
+	defer func() {
 		s.mu.Unlock()
 		e.save(s)
-		e.publishMessage(s, entry)
+	}()
+	if err != nil {
+		s.Pending, s.pendingInfo = "", nil
+		s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true,
+			Meta: map[string]any{"to": pending, "error": err.Error()}})
 		return
 	}
-	s.mu.Lock()
 	old, scratch := s.Project, s.Scratch
 	s.Project, s.Pending, s.pendingInfo = real, "", nil
 	s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == real })
-	var entry store.Entry
-	moved := !scratch
 	if scratch {
+		// The copy and its note follow, and a restart between the two finds
+		// LeftIn without Carried and runs the copy then.
 		s.Scratch, s.LeftIn, s.Carried = false, old, nil
-	} else {
-		entry = s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: map[string]any{"to": real}})
+		return
 	}
-	s.mu.Unlock()
-	e.save(s)
-	if moved {
-		e.publishMessage(s, entry)
-	}
-	e.publish(s.ID, ev("moved", map[string]any{"project": real}))
+	s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: map[string]any{"to": real}})
 }
 
 // movedMeta is what the transcript shows of a move out of a scratch folder.
-func movedMeta(from, to string, c *store.Carried) map[string]any {
+func movedMeta(to string, c *store.Carried) map[string]any {
 	return map[string]any{
 		"to": to, "copied": c.Copied, "there": c.There, "failed": c.Failed,
 		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped,

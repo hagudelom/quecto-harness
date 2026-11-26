@@ -175,6 +175,7 @@ interface WireSummary {
   title?: string;
   updated?: string;
   parent?: string;
+  scratch?: boolean;
 }
 
 interface WireToolCall {
@@ -240,6 +241,7 @@ type WireSent =
 interface WireSnapshot {
   id?: string;
   project?: string;
+  scratch?: boolean;
   model?: string;
   title?: string;
   updated?: string;
@@ -271,6 +273,7 @@ interface WireSnapshot {
 
 interface WireEvent {
   type?: string;
+  project?: string;
   seq?: number;
   state?: string;
   text?: string;
@@ -492,6 +495,7 @@ function toSession(s: WireSummary): Session {
     updated: s.updated ?? new Date().toISOString(),
     parent: s.parent ?? "",
     children: [],
+    scratch: s.scratch === true,
   };
 }
 
@@ -571,6 +575,24 @@ function toPermission(p: WirePermission, outcome: string | null, fallback = ""):
     outcome,
     agent: p.agent ?? "",
   };
+}
+
+/** The line a move leaves in the transcript: where to, and what the copy out
+    of the folder the harness made did. */
+function movedText(meta: Record<string, unknown>): string {
+  const to = typeof meta.to === "string" ? meta.to : "";
+  if (typeof meta.error === "string") return `Not moved to ${to}: ${meta.error}`;
+  const parts = [`Moved to ${to}`];
+  const n = (key: string) => (typeof meta[key] === "number" ? (meta[key] as number) : 0);
+  if ("copied" in meta) {
+    parts.push(`copied ${n("copied")} ${n("copied") === 1 ? "file" : "files"}`);
+    if (n("there")) parts.push(`kept ${n("there")} the folder already had`);
+    if (n("failed")) parts.push(`${n("failed")} could not be copied`);
+    if (n("held")) parts.push(`left ${n("held")} links or repository folders`);
+    if (n("dependencies")) parts.push(`left ${n("dependencies")} dependency folders`);
+    if (meta.stopped === true) parts.push("stopped at the size limit");
+  }
+  return parts.join(", ");
 }
 
 /** Four characters to a token, the same estimate the thinking block shows. */
@@ -742,6 +764,10 @@ function addEntry(items: TranscriptItem[], e: WireEntry): void {
 
   if (e.kind === "status") {
     items.push({ kind: "status", id: `s${seq}`, text: e.content ?? "" });
+  }
+
+  if (e.kind === "moved") {
+    items.push({ kind: "status", id: `v${seq}`, text: movedText(e.meta ?? {}) });
   }
 }
 
@@ -1052,6 +1078,7 @@ function toTranscript(snap: WireSnapshot): Transcript {
     title: snap.title || known?.title || titleOf(entries),
     updated: snap.updated ?? known?.updated ?? new Date().toISOString(),
     parent: snap.parent ?? known?.parent ?? "",
+    scratch: snap.scratch ?? known?.scratch ?? false,
     children: (snap.children ?? []).map((c) => ({
       id: c.id ?? "",
       title: c.title ?? "",
@@ -1129,6 +1156,7 @@ const EVENT_NAMES = [
   "usage",
   "status_entry",
   "title",
+  "moved",
   "todos",
   "compacted",
   "queued",
@@ -1396,6 +1424,9 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
     case "title":
       return ev.title ? [{ type: "title", title: ev.title }] : [];
 
+    case "moved":
+      return typeof ev.project === "string" ? [{ type: "moved", project: ev.project }] : [];
+
     case "todos":
       return [{ type: "todos", todos: toTodos(ev.todos) }];
 
@@ -1517,6 +1548,20 @@ class HttpApi implements HarnessApi {
 
   async createSession(project: string): Promise<Session> {
     const wire = await call<WireSummary>("/sessions", "POST", { project });
+    const session = toSession(wire);
+    summaries.set(session.id, session);
+    return session;
+  }
+
+  async listScratchSessions(): Promise<Session[]> {
+    const wire = await call<{ sessions?: WireSummary[] }>("/sessions?scratch=1");
+    const list = (wire.sessions ?? []).map(toSession);
+    for (const s of list) summaries.set(s.id, s);
+    return list;
+  }
+
+  async createScratchSession(): Promise<Session> {
+    const wire = await call<WireSummary>("/sessions", "POST", { scratch: true });
     const session = toSession(wire);
     summaries.set(session.id, session);
     return session;

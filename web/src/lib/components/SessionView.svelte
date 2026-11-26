@@ -4,7 +4,7 @@
   import PanelButton from "./PanelButton.svelte";
   import SidePanel from "./SidePanel.svelte";
   import Transcript from "./Transcript.svelte";
-  import { activeSession, app, selectSession } from "../state/app.svelte";
+  import { activeSession, app, NO_FOLDER, selectSession } from "../state/app.svelte";
   import { shortPath } from "../format";
   import { arriveComposer } from "../firstsend";
 
@@ -39,7 +39,9 @@
       {#if session?.parent}
         <span class="shrink-0 text-[12.5px] text-muted">Working for another agent</span>
       {:else}
-        <span class="session-path truncate text-[12.5px] text-muted">{shortPath(app.projectPath)}</span>
+        <span class="session-path truncate text-[12.5px] text-muted"
+          >{app.projectPath === NO_FOLDER ? "No folder" : shortPath(app.projectPath)}</span
+        >
       {/if}
     </div>
     <div class="ml-auto flex shrink-0 items-center">

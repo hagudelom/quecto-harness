@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import ShieldCheck from "phosphor-svelte/lib/ShieldCheckIcon";
   import type { PermissionDecision, TranscriptItem } from "../api";
-  import { decide } from "../state/app.svelte";
+  import { app, decide, NO_FOLDER, pickFolder } from "../state/app.svelte";
   import { mcpOf } from "../steps";
 
   let {
@@ -32,6 +32,16 @@
   // asking is named; the conversation's own agent is the one the card is in.
   const mcp = $derived(mcpOf(item.tool));
 
+  // request_directory without a folder asks the user to pick one, which is
+  // its own card: the dialog, or no folder at all.
+  const picking = $derived(item.tool === "request_directory" && !item.command.startsWith("/"));
+
+  async function pick(): Promise<void> {
+    if (sent) return;
+    const path = await pickFolder();
+    if (path) send({ decision: "once", path });
+  }
+
   // An MCP call's arguments arrive as one JSON line; the card lays them out.
   const shown = $derived.by(() => {
     if (!mcp) return item.command;
@@ -47,6 +57,13 @@
     if (parts) {
       const action = `use ${parts.tool} on ${parts.server}`;
       return agent ? `${agent} wants to ${action}` : `Wants to ${action}`;
+    }
+    if (tool === "change_directory") {
+      return agent ? `${agent} wants to move this conversation to a folder` : "Wants to move this conversation to a folder";
+    }
+    if (tool === "request_directory") {
+      if (picking) return agent ? `${agent} asks you to choose a folder` : "Choose a folder for this conversation";
+      return agent ? `${agent} wants access to a folder` : "Wants access to a folder";
     }
     const action =
       tool === "web_search"
@@ -77,13 +94,29 @@
     <p class="mx-4 mt-1.5 text-[13px] text-muted">{item.description}</p>
   {/if}
 
-  <pre class="mono-block mx-4 mt-2.5">{shown}</pre>
+  {#if picking}
+    <p class="mx-4 mt-1.5 text-[13px] text-muted">This conversation can then read and write in it.</p>
+  {:else}
+    <pre class="mono-block mx-4 mt-2.5">{shown}</pre>
+  {/if}
 
+  {#if picking}
+    <div class="flex flex-wrap items-center gap-2 px-4 py-3">
+      <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => void pick()}>Choose folder</button>
+      <button
+        class="chip chip-plain chip-tall ml-auto text-muted"
+        disabled={sent}
+        onclick={() => send({ decision: "once" })}
+      >
+        No folder
+      </button>
+    </div>
+  {:else}
   <div class="flex flex-wrap items-center gap-2 px-4 py-3">
     <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => send({ decision: "once" })}>
-      Allow once
+      {item.tool === "change_directory" ? "Move" : "Allow once"}
     </button>
-    {#if item.tool === "bash"}
+    {#if item.tool === "bash" && app.projectPath !== NO_FOLDER}
       <button
         class="chip chip-tall"
         disabled={sent}
@@ -106,6 +139,8 @@
     </button>
   </div>
 
+  {/if}
+
   {#if asking}
     <div class="flex items-center gap-2 px-4 pb-3">
       <input
@@ -124,14 +159,14 @@
     </div>
   {/if}
 
-  {#if item.tool === "bash" || mcp || keys}
+  {#if (item.tool === "bash" && app.projectPath !== NO_FOLDER) || mcp || (keys && !picking)}
     <p class="flex flex-wrap gap-x-3 px-4 pb-3 text-[11.5px] text-muted">
-      {#if item.tool === "bash"}
+      {#if item.tool === "bash" && app.projectPath !== NO_FOLDER}
         <span>Always adds the prefix to the allowlist for this project</span>
       {:else if mcp}
         <span>Always lets this tool run without asking in allowlist mode, in every project</span>
       {/if}
-      {#if keys}
+      {#if keys && !picking}
         <span class="ml-auto">Enter allows once, Escape denies</span>
       {/if}
     </p>

@@ -102,6 +102,10 @@ export function stepName(item: TranscriptItem): string {
       return "Agent";
     case "send_message":
       return "Message";
+    case "change_directory":
+      return "Move";
+    case "request_directory":
+      return "Folder";
     default:
       return "Shell";
   }
@@ -143,6 +147,8 @@ export function stepDesc(item: TranscriptItem, live: boolean, planTitle: string)
     }
     case "send_message":
       return stringArg(item, "text");
+    case "request_directory":
+      return stringArg(item, "path") || "Chosen by you";
     default:
       return stringArg(item, "path") || describeCommand(stringArg(item, "command"));
   }

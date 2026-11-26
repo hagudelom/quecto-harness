@@ -49,6 +49,9 @@ export interface Session {
   /** The subagent runs this session launched, which are reachable nowhere
       else. */
   children: Child[];
+  /** Set for a conversation started without a project, whose project is a
+      folder the harness made for it and never shows. */
+  scratch: boolean;
 }
 
 /** One subagent run, as its launcher lists it. */
@@ -294,7 +297,7 @@ export interface Todo {
 }
 
 export type PermissionDecision =
-  | { decision: "once" }
+  | { decision: "once"; path?: string }
   | { decision: "always"; prefix: string }
   | { decision: "deny"; reason: string };
 
@@ -365,6 +368,9 @@ export type HarnessEvent =
   | { type: "status_entry"; text: string }
   /** The model named the session after its first turn. */
   | { type: "title"; title: string }
+  /** The conversation moved to another folder, or finished copying its
+      files there. */
+  | { type: "moved"; project: string }
   | { type: "compacted"; before: number; after: number; summary: string }
   /** The model rewrote the plan. It replaces the one held. */
   | { type: "todos"; todos: Todo[] }
@@ -824,6 +830,10 @@ export interface HarnessApi {
   reorderProjects(paths: string[]): Promise<Project[]>;
   listSessions(project: string): Promise<Session[]>;
   createSession(project: string): Promise<Session>;
+  /** The conversations started without a project, newest first. */
+  listScratchSessions(): Promise<Session[]>;
+  /** Starts a conversation in a new folder of its own. */
+  createScratchSession(): Promise<Session>;
   /** Points an idle session at another model, keeping its history. */
   getSession(id: string): Promise<Transcript>;
   /** The project's repository and working tree. */

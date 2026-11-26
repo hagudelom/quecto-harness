@@ -158,6 +158,8 @@
   function answerCard(key: string): void {
     const card = cards[0];
     if (!card) return;
+    // A folder is picked in a dialog, so Enter does not answer that card.
+    if (key === "Enter" && card.tool === "request_directory" && !card.command.startsWith("/")) return;
     void decide(card, key === "Enter" ? { decision: "once" } : { decision: "deny", reason: "" });
   }
 

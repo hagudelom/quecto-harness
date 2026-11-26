@@ -2709,6 +2709,10 @@ func TestAConversationWithoutAProject(t *testing.T) {
 	if f.cfg.HasProject(dir) {
 		t.Error("the folder was added to the project list")
 	}
+	listed := decode(t, f.do(t, "GET", "/api/sessions?scratch=1", nil))
+	if list, _ := listed["sessions"].([]any); len(list) != 1 {
+		t.Errorf("the conversations without a project = %v", listed)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2717,9 +2721,9 @@ func TestAConversationWithoutAProject(t *testing.T) {
 		t.Errorf("mentions = %v", files)
 	}
 	id, _ := body["id"].(string)
-	listed := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/dir", nil))
-	if entries, _ := listed["entries"].([]any); len(entries) != 1 {
-		t.Errorf("the panel lists %v", listed)
+	dirList := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/dir", nil))
+	if entries, _ := dirList["entries"].([]any); len(entries) != 1 {
+		t.Errorf("the panel lists %v", dirList)
 	}
 	if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d %s", w.Code, w.Body.String())

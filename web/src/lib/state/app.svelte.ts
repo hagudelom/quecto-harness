@@ -266,6 +266,16 @@ export async function refreshState(): Promise<boolean> {
   return true;
 }
 
+/** Stands in for a project in the sidebar and the empty screen for the
+    conversations started without one. It is not a path, so no route takes it
+    for a folder. */
+export const NO_FOLDER = ":no-folder";
+
+/** The project a session is filed under on the page. */
+function placeOf(session: Session): string {
+  return session.scratch ? NO_FOLDER : session.project;
+}
+
 let unwatch: (() => void) | null = null;
 
 export async function init(): Promise<void> {
@@ -331,11 +341,12 @@ export function hasBackground(id: string): boolean {
 
 async function loadSessions(): Promise<void> {
   const lists = await guard(() =>
-    Promise.all(app.projects.map((p) => api.listSessions(p.path))),
+    Promise.all([...app.projects.map((p) => api.listSessions(p.path)), api.listScratchSessions()]),
   );
   if (!lists) return;
   const next: Record<string, Session[]> = {};
   app.projects.forEach((p, i) => (next[p.path] = lists[i] ?? []));
+  next[NO_FOLDER] = lists[app.projects.length] ?? [];
   app.sessions = next;
 }
 
@@ -356,7 +367,7 @@ export function activeSession(): Session | undefined {
     cleared and left empty, as the new session page wants it. */
 export async function selectProject(path: string, openFirst = true): Promise<void> {
   app.projectPath = path;
-  app.allowlist = (await guard(() => api.listAllowlist(path))) ?? [];
+  app.allowlist = path === NO_FOLDER ? [] : ((await guard(() => api.listAllowlist(path))) ?? []);
   const first = sessionsOf(path)[0];
   if (openFirst && first) await selectSession(first.id);
   else clearSession();
@@ -407,10 +418,10 @@ export async function selectSession(id: string): Promise<void> {
   if (!t) return;
   // A session opened from another project's list makes that project the one
   // a new session, a file path and an @ search go to.
-  const project = t.session.project;
+  const project = placeOf(t.session);
   if (project && project !== app.projectPath) {
     app.projectPath = project;
-    app.allowlist = (await guard(() => api.listAllowlist(project))) ?? [];
+    app.allowlist = project === NO_FOLDER ? [] : ((await guard(() => api.listAllowlist(project))) ?? []);
     if (app.sessionId !== id) return;
   }
   app.opened = t.session;
@@ -437,7 +448,7 @@ export async function selectSession(id: string): Promise<void> {
   // since their state only reaches the launcher's stream when it changes.
   // The git section stays open across sessions; the others were this one's.
   closeRuns();
-  const keepGit = app.panel && app.section === "git";
+  const keepGit = app.panel && app.section === "git" && app.projectPath !== NO_FOLDER;
   app.runs = t.session.children;
   resetArtifacts();
   if (keepGit) showSection("git");
@@ -465,11 +476,18 @@ export function newSession(): void {
     False when the harness refused it, which leaves the screen empty. */
 async function createSession(): Promise<boolean> {
   if (!app.projectPath || !app.config) return false;
-  const session = await guard(() => api.createSession(app.projectPath));
+  const session = await guard(() =>
+    app.projectPath === NO_FOLDER ? api.createScratchSession() : api.createSession(app.projectPath),
+  );
   if (!session) return false;
   app.sessionId = session.id;
   unsubscribe = api.events(session.id, onEvent);
   return true;
+}
+
+/** Asks the host for a folder. Null when the dialog is dismissed. */
+export async function pickFolder(): Promise<string | null> {
+  return await guard(() => api.pickDirectory());
 }
 
 /** Asks the host for a folder and adds it. Does nothing if the dialog is dismissed. */
@@ -544,9 +562,12 @@ export async function pickAttachments(): Promise<string[]> {
 /** Files in the open project matching what follows an @ in the composer. It
     fails quietly: a list that does not come is a list with nothing in it. */
 export async function findFiles(q: string): Promise<string[]> {
-  if (!app.projectPath) return [];
+  // A conversation without a project searches the folder made for it, which
+  // exists once the conversation does.
+  const project = app.projectPath === NO_FOLDER ? (activeSession()?.project ?? "") : app.projectPath;
+  if (!project) return [];
   try {
-    return await api.findFiles(app.projectPath, q);
+    return await api.findFiles(project, q);
   } catch {
     return [];
   }
@@ -984,7 +1005,7 @@ let gitRead = 0;
 export async function loadGit(): Promise<void> {
   const project = app.projectPath;
   const seq = ++gitRead;
-  if (!project) {
+  if (!project || project === NO_FOLDER) {
     app.git = null;
     return;
   }
@@ -1411,6 +1432,20 @@ function onEvent(event: HarnessEvent): void {
   // transcript, so it is refetched with the session list.
   if (event.type === "title") {
     void loadSessions();
+    return;
+  }
+
+  // The conversation now works in another folder, which files it under that
+  // project, and the transcript holds a line about the move.
+  if (event.type === "moved") {
+    const id = app.sessionId;
+    // A move can add the folder to the project list, so the list is read
+    // again before the sessions are filed under it.
+    void refreshState()
+      .then(() => loadSessions())
+      .then(() => {
+        if (app.sessionId === id) void selectSession(id);
+      });
     return;
   }
 

@@ -396,7 +396,17 @@ func (s *Server) deleteAllowlist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
-	list := s.store.List(r.URL.Query().Get("project"))
+	var list []store.Summary
+	if r.URL.Query().Get("scratch") == "1" {
+		// The conversations started without a project, each in its own folder.
+		for _, v := range s.store.List("") {
+			if v.Scratch {
+				list = append(list, v)
+			}
+		}
+	} else {
+		list = s.store.List(r.URL.Query().Get("project"))
+	}
 	if list == nil {
 		list = []store.Summary{}
 	}
@@ -494,7 +504,7 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		todos = []store.Todo{}
 	}
 	body := map[string]any{
-		"id": doc.ID, "project": doc.Project, "model": doc.Model, "parent": doc.Parent,
+		"id": doc.ID, "project": doc.Project, "scratch": doc.Scratch, "model": doc.Model, "parent": doc.Parent,
 		"updated": doc.Updated, "mode": string(doc.Mode), "effort": string(doc.Effort), "toolset": string(doc.Toolset), "plan": doc.Plan, "draft": doc.Draft,
 		// A subagent run is reachable only from the transcript that launched
 		// it, so a launcher carries the list of what it launched.
@@ -937,6 +947,15 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == perms.DecideAlways && req.Server == "" {
+		// A rule is kept for a project, and a folder made for one conversation
+		// goes with it.
+		if sess, err := s.engine.Get(req.SessionID); err == nil {
+			if _, scratch := sess.Where(); scratch {
+				writeError(w, http.StatusBadRequest,
+					"Allow always is not kept for a conversation without a project: choose allow once")
+				return
+			}
+		}
 		if req.Tool != "bash" {
 			writeError(w, http.StatusBadRequest,
 				"Allow always applies to shell commands and MCP tools only: choose allow once")
