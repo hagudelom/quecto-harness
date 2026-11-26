@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -405,11 +406,24 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Project string `json:"project"`
+		// Scratch starts the conversation in a new folder of its own, for
+		// work that needs no existing project.
+		Scratch bool `json:"scratch"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	sess, err := s.engine.Create(body.Project)
+	if body.Scratch && body.Project != "" {
+		writeError(w, http.StatusBadRequest, "Send a project or scratch, not both")
+		return
+	}
+	var sess *agent.Session
+	var err error
+	if body.Scratch {
+		sess, err = s.engine.CreateScratch()
+	} else {
+		sess, err = s.engine.Create(body.Project)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -418,7 +432,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": doc.ID, "project": doc.Project, "model": doc.Model, "title": doc.Title,
 		"created": doc.Created, "updated": doc.Updated, "messages": 0, "bytes": 0,
-		"state": string(state),
+		"state": string(state), "scratch": doc.Scratch,
 	})
 }
 
@@ -581,7 +595,8 @@ func (s *Server) getProjectFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	arg := r.URL.Query().Get("path")
-	v, err := tools.ViewFile(sess.Project, arg, viewLimit)
+	project, _ := sess.Where()
+	v, err := tools.ViewFile(project, arg, viewLimit)
 	switch {
 	case errors.Is(err, tools.ErrOutside):
 		writeError(w, http.StatusForbidden, "That path is outside the project")
@@ -638,7 +653,8 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rel, entries, err := tools.ListDir(sess.Project, r.URL.Query().Get("path"))
+	project, _ := sess.Where()
+	rel, entries, err := tools.ListDir(project, r.URL.Query().Get("path"))
 	switch {
 	case errors.Is(err, tools.ErrOutside):
 		writeError(w, http.StatusForbidden, "That path is outside the project")
@@ -649,7 +665,7 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"root": sess.Project, "path": rel, "entries": entries})
+		writeJSON(w, http.StatusOK, map[string]any{"root": project, "path": rel, "entries": entries})
 	}
 }
 
@@ -658,7 +674,9 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 // that mentions a file may be the one that creates the session.
 func (s *Server) getProjectFiles(w http.ResponseWriter, r *http.Request) {
 	project := r.URL.Query().Get("project")
-	if !s.cfg.HasProject(project) {
+	// A conversation without a project mentions files in the folder the
+	// harness made for it, which is in no project list.
+	if !s.cfg.HasProject(project) && !store.IsScratch(s.engine.ScratchRoot(), project) {
 		writeError(w, http.StatusNotFound, "No project at that path: add it first")
 		return
 	}
@@ -900,6 +918,8 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 		Decision string `json:"decision"`
 		Prefix   string `json:"prefix"`
 		Reason   string `json:"reason"`
+		// Path is the folder picked on a request_directory card.
+		Path string `json:"path"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -931,7 +951,11 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Prefix = prefix
 	}
-	if err := s.perms.Resolve(id, perms.Decision{Kind: kind, Prefix: body.Prefix, Reason: body.Reason}); err != nil {
+	if body.Path != "" && (req.Tool != "request_directory" || req.Path != "" || !filepath.IsAbs(body.Path)) {
+		writeError(w, http.StatusBadRequest, "A folder is picked only on a request_directory card that names none, as an absolute path")
+		return
+	}
+	if err := s.perms.Resolve(id, perms.Decision{Kind: kind, Prefix: body.Prefix, Reason: body.Reason, Path: body.Path}); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}

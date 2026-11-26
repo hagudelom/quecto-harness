@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +73,19 @@ type Session struct {
 	ContextBase *store.ContextBase
 	Compactions int
 	Todos       []store.Todo
+
+	// Scratch, Folders, Pending, LeftIn and Carried are the document's: a
+	// conversation started without a project, the folders it was given, the
+	// one it moves to and the scratch folder a move left. Project changes only
+	// under the lock, when a move is applied.
+	Scratch bool
+	Folders []string
+	Pending string
+	LeftIn  string
+	Carried *store.Carried
+	// pendingInfo is the folder Pending names as it was when the user approved
+	// it, so a folder put in its place is not moved to.
+	pendingInfo os.FileInfo
 
 	// steer is the message waiting for the running turn to pick it up. It is
 	// not part of the document: a message that outlives the turn it was typed
@@ -199,6 +214,11 @@ func fromDoc(d *store.Session) *Session {
 		ContextBase: d.ContextBase,
 		Compactions: d.Compactions,
 		Todos:       append([]store.Todo(nil), d.Todos...),
+		Scratch:     d.Scratch,
+		Folders:     slices.Clone(d.Folders),
+		Pending:     d.Pending,
+		LeftIn:      d.LeftIn,
+		Carried:     d.Carried,
 		state:       StateIdle,
 		seen:        tools.NewSeen(),
 	}
@@ -242,7 +262,17 @@ func (s *Session) doc() *store.Session {
 		Compactions: s.Compactions, ContextBase: s.ContextBase,
 		Todos:   append([]store.Todo(nil), s.Todos...),
 		Entries: entries,
+		Scratch: s.Scratch, Folders: slices.Clone(s.Folders), Pending: s.Pending,
+		LeftIn: s.LeftIn, Carried: s.Carried,
 	}
+}
+
+// Where is the folder the session works in and whether the harness made it
+// for a conversation started without one.
+func (s *Session) Where() (project string, scratch bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Project, s.Scratch
 }
 
 // takeLaunch hands over the subagent started ahead for a call, if any.
@@ -644,6 +674,9 @@ func (s *Session) systemMessage(a config.Agent, osName, date string, b brief) ll
 		Tools:        names,
 		NotAllTools:  len(names) < tools.AllCount(),
 		MCPServers:   b.offer.MCPServers(),
+		Scratch:      b.scratch,
+		Recent:       b.recent,
+		Moved:        b.moved,
 	})
 	return llm.Message{Role: "system", Content: content}
 }

@@ -1,0 +1,119 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// A scratch folder is new, empty, private and named by its date.
+func TestMintScratchMakesAPrivateFolder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "scratch-workspaces")
+	now := time.Date(2026, 11, 26, 23, 30, 0, 0, time.FixedZone("x", -5*3600))
+	dir, err := MintScratch(root, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scratchName.MatchString(filepath.Base(dir)) || filepath.Base(dir)[8:18] != "2026-11-27" {
+		t.Errorf("name = %s, want scratch-<UTC date>-<hex>", filepath.Base(dir))
+	}
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("mode = %v, %v, want 0700", info.Mode().Perm(), err)
+	}
+	if !IsScratch(root, dir) || IsScratch(root, filepath.Join(dir, "sub")) || IsScratch(root, root) {
+		t.Error("IsScratch does not tell the folder itself apart")
+	}
+	if !InScratchRoot(root, filepath.Join(dir, "a")) || InScratchRoot(root, t.TempDir()) {
+		t.Error("InScratchRoot does not tell the root's contents apart")
+	}
+}
+
+// A sweep removes only folders no session holds, dated after it first ran,
+// once they have sat unused long enough.
+func TestSweepTakesOnlyOrphansPastTheirTime(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	old := now.Add(-8 * 24 * time.Hour)
+	mk := func(name string, file bool, at time.Time) string {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if file {
+			f := filepath.Join(dir, "a.txt")
+			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			os.Chtimes(f, at, at)
+		}
+		os.Chtimes(dir, at, at)
+		return dir
+	}
+	held := mk("scratch-2026-12-01-aaaaaa", false, old)
+	emptyOld := mk("scratch-2026-12-01-bbbbbb", false, now.Add(-2*time.Hour))
+	emptyNew := mk("scratch-2026-12-01-cccccc", false, now.Add(-10*time.Minute))
+	fullOld := mk("scratch-2026-12-01-dddddd", true, old)
+	fullNew := mk("scratch-2026-12-01-eeeeee", true, now.Add(-24*time.Hour))
+	early := mk("scratch-2026-11-01-ffffff", false, old)
+	other := mk("projects", false, old)
+
+	removed := Sweep(root, []string{held}, since, now)
+	gone := map[string]bool{}
+	for _, d := range removed {
+		gone[filepath.Base(d)] = true
+	}
+	for dir, want := range map[string]bool{held: false, emptyOld: true, emptyNew: false, fullOld: true, fullNew: false, early: false, other: false} {
+		if gone[filepath.Base(dir)] != want {
+			t.Errorf("%s removed = %v, want %v", filepath.Base(dir), !want, want)
+		}
+		if _, err := os.Stat(dir); (err == nil) == want {
+			t.Errorf("%s on disk after the sweep = %v", filepath.Base(dir), err == nil)
+		}
+	}
+}
+
+// A move copies new files and leaves a file the new folder already has, a
+// dependency folder, repository metadata and links where they are.
+func TestCarryKeepsWhatIsThere(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(src, "a.txt"), "new")
+	write(filepath.Join(src, "sub", "b.txt"), "b")
+	write(filepath.Join(src, "node_modules", "x", "i.js"), "x")
+	write(filepath.Join(src, ".git", "HEAD"), "ref")
+	if err := os.Symlink("/etc/hosts", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dst, "a.txt"), "mine")
+
+	c := CarryScratch(src, dst)
+	want := Carried{Copied: 1, There: 1, Held: 2, Dependencies: 1}
+	if c != want {
+		t.Errorf("carried = %+v, want %+v", c, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "mine" {
+		t.Errorf("the file already there = %q, want it kept", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "sub", "b.txt")); string(b) != "b" {
+		t.Errorf("the new file = %q", b)
+	}
+	for _, name := range []string{"node_modules", ".git", "link"} {
+		if _, err := os.Lstat(filepath.Join(dst, name)); err == nil {
+			t.Errorf("%s was copied", name)
+		}
+	}
+	// A second run finds everything there and copies nothing.
+	if again := CarryScratch(src, dst); again.Copied != 0 || again.There != 2 {
+		t.Errorf("the second copy = %+v", again)
+	}
+}

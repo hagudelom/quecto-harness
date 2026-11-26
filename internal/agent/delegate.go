@@ -39,6 +39,11 @@ type brief struct {
 	// file's name as it stands on disk. Both empty is a project with none.
 	rules     string
 	rulesName string
+	// scratch, recent and moved feed the prompt's account of a conversation
+	// started without a project and of its move out of that folder.
+	scratch bool
+	recent  []string
+	moved   *prompts.Moved
 }
 
 // findRulesFile names the rules file in a project root, exact case first and
@@ -95,10 +100,18 @@ func readRules(project string) (content, name, note string) {
 func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) brief {
 	s.mu.Lock()
 	parent, mine, mode, project, set := s.Parent, s.AgentID, s.Mode, s.Project, s.Toolset
+	scratch, leftIn, carried := s.Scratch, s.LeftIn, s.Carried
 	s.mu.Unlock()
 	rules, rulesName, note := readRules(project)
 	e.showRulesNote(s, note)
-	b := brief{rules: rules, rulesName: rulesName}
+	b := brief{rules: rules, rulesName: rulesName, scratch: scratch}
+	if scratch {
+		b.recent = e.recentProjects(cfg)
+	}
+	if leftIn != "" && carried != nil {
+		b.moved = &prompts.Moved{From: leftIn, To: project, Copied: carried.Copied, There: carried.There,
+			Failed: carried.Failed, Held: carried.Held, Dependencies: carried.Dependencies, Stopped: carried.Stopped}
+	}
 	if parent != "" {
 		// A subagent hands work to nobody and asks nobody, but it still
 		// searches: research delegated down is what web_search is for.

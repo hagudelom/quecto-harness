@@ -1423,8 +1423,8 @@ func TestTheToolsDebugView(t *testing.T) {
 	f := newFixture(t)
 	body := decode(t, f.do(t, "GET", "/api/tools", nil))
 	list, _ := body["tools"].([]any)
-	if len(list) != 14 {
-		t.Fatalf("the view lists %d tools, want 14", len(list))
+	if len(list) != 16 {
+		t.Fatalf("the view lists %d tools, want 16", len(list))
 	}
 	sent, _ := body["sent"].(map[string]any)
 	minimal, _ := sent["minimal"].([]any)
@@ -1440,7 +1440,7 @@ func TestTheToolsDebugView(t *testing.T) {
 		t.Errorf("the minimal prompt names a tool it does not send: %q", p)
 	}
 	p, _ = prompts["full"].(string)
-	if !strings.Contains(p, "Tools: read, read_image, grep, web_search, write, edit, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, bash, processes.") {
+	if !strings.Contains(p, "Tools: read, read_image, grep, web_search, write, edit, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, bash, change_directory, request_directory, processes.") {
 		t.Errorf("the full prompt does not name every tool: %q", p)
 	}
 }
@@ -2690,5 +2690,41 @@ func TestProbeSearch(t *testing.T) {
 	}
 	if w := f.do(t, "POST", "/api/search/probe", map[string]any{"provider": "exa", "url": "ftp://x", "key": "k"}); w.Code != http.StatusBadRequest {
 		t.Errorf("bad address: status = %d, want 400", w.Code)
+	}
+}
+
+// A conversation without a project is made in a folder of its own, outside
+// the project list, and its files are mentioned and listed like a project's.
+func TestAConversationWithoutAProject(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch-workspaces"))
+	if w := f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true, "project": f.project}); w.Code != http.StatusBadRequest {
+		t.Errorf("both a project and scratch = %d, want 400", w.Code)
+	}
+	body := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
+	dir, _ := body["project"].(string)
+	if body["scratch"] != true || !store.IsScratch(f.engine.ScratchRoot(), dir) {
+		t.Fatalf("created = %v", body)
+	}
+	if f.cfg.HasProject(dir) {
+		t.Error("the folder was added to the project list")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := decode(t, f.do(t, "GET", "/api/projects/files?project="+url.QueryEscape(dir)+"&q=notes", nil))
+	if list, _ := files["files"].([]any); len(list) != 1 {
+		t.Errorf("mentions = %v", files)
+	}
+	id, _ := body["id"].(string)
+	listed := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/dir", nil))
+	if entries, _ := listed["entries"].([]any); len(entries) != 1 {
+		t.Errorf("the panel lists %v", listed)
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the folder outlived the conversation: %v", err)
 	}
 }

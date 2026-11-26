@@ -9,7 +9,7 @@ import (
 	"text/template"
 )
 
-//go:embed system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md
+//go:embed system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md
 var files embed.FS
 
 // hasTool is the has the prompt templates take: whether the tools a turn sends
@@ -108,6 +108,20 @@ type SystemVars struct {
 	// MCPServers names the MCP servers whose tools this turn carries. Empty
 	// leaves the prompt as it is without MCP.
 	MCPServers []string
+	// Scratch is set when Project is a folder the app made for a
+	// conversation started without one, and Recent then lists the project
+	// folders used lately, most recent first.
+	Scratch bool
+	Recent  []string
+	// Moved describes the move out of a scratch folder, once its copy ran.
+	Moved *Moved
+}
+
+// Moved is a move out of a scratch folder and what its copy did.
+type Moved struct {
+	From, To                                  string
+	Copied, There, Failed, Held, Dependencies int
+	Stopped                                   bool
 }
 
 // System renders the shared head around the body. It is the same in every
@@ -320,12 +334,16 @@ func ToolBash() string            { return mustRead("tool_bash.md") }
 func ToolProcesses() string       { return mustRead("tool_processes.md") }
 func ToolTodoWrite() string       { return mustRead("tool_todo_write.md") }
 func ToolAskUserQuestion() string { return mustRead("tool_ask_user_question.md") }
-func ToolSubagent() string        { return mustRead("tool_subagent.md") }
-func ToolSendMessage() string     { return mustRead("tool_send_message.md") }
-func ToolExitPlanMode() string    { return mustRead("tool_exit_plan_mode.md") }
-func ToolWritePlan() string       { return mustRead("tool_write_plan.md") }
-func BudgetSpent() string         { return mustRead("budget_spent.md") }
-func NotRun() string              { return mustRead("not_run.md") }
+
+func ToolChangeDirectory() string { return mustRead("tool_change_directory.md") }
+
+func ToolRequestDirectory() string { return mustRead("tool_request_directory.md") }
+func ToolSubagent() string         { return mustRead("tool_subagent.md") }
+func ToolSendMessage() string      { return mustRead("tool_send_message.md") }
+func ToolExitPlanMode() string     { return mustRead("tool_exit_plan_mode.md") }
+func ToolWritePlan() string        { return mustRead("tool_write_plan.md") }
+func BudgetSpent() string          { return mustRead("budget_spent.md") }
+func NotRun() string               { return mustRead("not_run.md") }
 
 // BashMoved is the result of a bash call whose command moved to the
 // background before it ended. Why opens the sentence; Output is what it has

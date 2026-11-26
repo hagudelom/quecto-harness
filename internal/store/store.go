@@ -199,6 +199,36 @@ type Session struct {
 	ContextBase *ContextBase `json:"context_base,omitempty"`
 	Todos       []Todo       `json:"todos,omitempty"`
 	Entries     []Entry      `json:"entries"`
+
+	// Scratch is set while Project is a folder the harness made for a
+	// conversation started without one. Such a folder is not in the project
+	// list and goes when the conversation does.
+	Scratch bool `json:"scratch,omitempty"`
+	// Folders are folders outside Project that this conversation was given,
+	// which its tools reach as if they were in the project.
+	Folders []string `json:"folders,omitempty"`
+	// Pending is the folder the conversation moves to when its turn ends.
+	Pending string `json:"pending,omitempty"`
+	// LeftIn is the scratch folder a move left behind, and Carried what the
+	// move copied out of it. Carried is nil until the copy has run.
+	LeftIn  string   `json:"left_in,omitempty"`
+	Carried *Carried `json:"carried,omitempty"`
+}
+
+// Carried counts what a move copied from a scratch folder into the new one.
+type Carried struct {
+	Copied int `json:"copied"`
+	// There is a file the new folder already had at that path, which was kept.
+	There int `json:"there"`
+	// Failed is a file whose copy did not finish.
+	Failed int `json:"failed"`
+	// Held is a link, a special file or repository metadata, which is never
+	// copied.
+	Held int `json:"held"`
+	// Dependencies is a dependency folder, such as node_modules, left out.
+	Dependencies int `json:"dependencies"`
+	// Stopped is set when a limit cut the copy short.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // ContextBase is the estimated token cost of the three parts of a prompt that
@@ -226,6 +256,11 @@ type Summary struct {
 	// Fill is the context after the last call the server reported on, and zero
 	// where it never reported one.
 	Fill int `json:"fill,omitempty"`
+	// Scratch, Pending and LeftIn are the session's, so the folders they name
+	// can be told apart from ones no conversation holds.
+	Scratch bool   `json:"scratch,omitempty"`
+	Pending string `json:"-"`
+	LeftIn  string `json:"-"`
 }
 
 // Sessions is the on-disk session set. One mutex per session id, so two
@@ -236,6 +271,9 @@ type Sessions struct {
 	mu    sync.RWMutex
 	index map[string]Summary
 	locks map[string]*sync.Mutex
+	// unread counts the session files Open could not read. While any is
+	// left, no folder can be shown to belong to no conversation.
+	unread int
 }
 
 var (
@@ -261,11 +299,13 @@ func Open(dir string) (*Sessions, error) {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
+			s.unread++
 			continue
 		}
 		var sess Session
 		if err := json.Unmarshal(raw, &sess); err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
+			s.unread++
 			continue
 		}
 		if sess.ID == "" {
@@ -293,6 +333,22 @@ func (s *Sessions) List(project string) []Summary {
 	}
 	sort.Slice(out, func(i, j int) bool { return newerFirst(out[i], out[j]) })
 	return out
+}
+
+// Claims lists every folder a session record names as its project, the
+// folder it is moving to, or the scratch folder it left. ok is false while a
+// session file could not be read, since that one may name any folder.
+func (s *Sessions) Claims() (claims []string, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, v := range s.index {
+		for _, p := range []string{v.Project, v.Pending, v.LeftIn} {
+			if p != "" {
+				claims = append(claims, p)
+			}
+		}
+	}
+	return claims, s.unread == 0
 }
 
 // newerFirst is the listing order, newest session first.
@@ -461,6 +517,9 @@ func summarise(sess *Session, size int64) Summary {
 		Messages: messages,
 		Bytes:    size,
 		Fill:     fill,
+		Scratch:  sess.Scratch,
+		Pending:  sess.Pending,
+		LeftIn:   sess.LeftIn,
 	}
 }
 

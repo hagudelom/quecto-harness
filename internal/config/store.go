@@ -259,6 +259,9 @@ func (s *Store) AddProject(path string) (Config, error) {
 	if err != nil {
 		return s.Config(), err
 	}
+	if inScratch(s.paths.Scratch, real) {
+		return s.Config(), fmt.Errorf("%s is in the folder the harness keeps for conversations without a project, so it cannot be a project. Choose a folder outside it", real)
+	}
 	s.mu.Lock()
 	for _, p := range s.cfg.Projects {
 		if p == real {
@@ -463,4 +466,35 @@ func (s *Store) nameIsFree(name, own string) error {
 		}
 	}
 	return nil
+}
+
+// inScratch reports whether a resolved folder is the scratch root or lies in
+// it. A folder kept there is swept away once no conversation holds it.
+func inScratch(root, real string) bool {
+	if root == "" {
+		return false
+	}
+	for _, r := range []string{filepath.Clean(root), resolveLinks(root)} {
+		rel, err := filepath.Rel(r, real)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveLinks follows the links in the part of a path that exists.
+func resolveLinks(path string) string {
+	p, tail := filepath.Clean(path), ""
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(real, tail)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Clean(path)
+		}
+		tail = filepath.Join(filepath.Base(p), tail)
+		p = parent
+	}
 }

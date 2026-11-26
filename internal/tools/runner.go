@@ -47,6 +47,10 @@ type Runner struct {
 	// when the project contains it: it holds the token and the allowlist.
 	Hidden string
 
+	// Folders are folders outside Root the conversation was given. A path in
+	// one is not outside the project.
+	Folders []string
+
 	// Spill is the folder where a command whose output was cut saves all of
 	// it. read and grep reach it by absolute path; empty saves nothing.
 	Spill string

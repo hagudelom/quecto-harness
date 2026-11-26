@@ -77,6 +77,8 @@ type Decision struct {
 	Kind   DecisionKind `json:"decision"`
 	Prefix string       `json:"prefix,omitempty"`
 	Reason string       `json:"reason,omitempty"`
+	// Path is the folder the user picked on a request_directory card.
+	Path string `json:"path,omitempty"`
 	// Note carries a problem that did not change the outcome, such as an
 	// allowlist that could not be saved.
 	Note string `json:"-"`

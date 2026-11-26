@@ -79,6 +79,11 @@ func (r *Runner) Outside(p string) bool {
 	case r.Hidden != "" && within(r.Hidden, real):
 		return false
 	}
+	for _, f := range r.Folders {
+		if within(f, real) {
+			return false
+		}
+	}
 	return true
 }
 

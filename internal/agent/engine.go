@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +69,9 @@ type Engine struct {
 	procs    *Registry
 	// mcp runs the configured MCP servers. Nil offers no MCP tools.
 	mcp *mcp.Manager
+	// scratch is the folder conversations started without a project get
+	// their own folders in. Empty offers no such conversation.
+	scratch string
 
 	ctx context.Context
 	os  string
@@ -909,6 +913,41 @@ func (e *Engine) Delete(id string) error {
 	if err != nil {
 		return err
 	}
+	// Every run the conversation launched goes with it, so none of them may
+	// be working either: nothing is removed while one is.
+	if err := e.allIdle(s); err != nil {
+		return err
+	}
+	project, scratch := s.Where()
+	if err := e.deleteOne(s); err != nil {
+		return err
+	}
+	if scratch && s.Parent == "" {
+		e.removeScratch(project)
+	}
+	return nil
+}
+
+// allIdle reports ErrBusy when the session or any run below it is working.
+func (e *Engine) allIdle(s *Session) error {
+	if s.State() != StateIdle {
+		return ErrBusy
+	}
+	for _, child := range e.store.Children(s.ID) {
+		c, err := e.Get(child.ID)
+		if err != nil {
+			continue
+		}
+		if err := e.allIdle(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteOne removes a session and the runs below it.
+func (e *Engine) deleteOne(s *Session) error {
+	id := s.ID
 	// A turn is stopped first. The session is marked gone as it goes, so one
 	// that starts between this check and the delete does not write the file
 	// back out.
@@ -939,7 +978,11 @@ func (e *Engine) Delete(id string) error {
 	delete(e.live, id)
 	e.mu.Unlock()
 	for _, child := range e.store.Children(id) {
-		if err := e.Delete(child.ID); err != nil {
+		c, err := e.Get(child.ID)
+		if err != nil {
+			continue
+		}
+		if err := e.deleteOne(c); err != nil {
 			return err
 		}
 	}
@@ -1203,6 +1246,9 @@ func carriesOutput(kind llm.EventKind) bool {
 // state a new message is accepted in. card holds the turn's totals and is nil
 // for a turn that recorded no model call.
 func (e *Engine) finish(s *Session, next State, finishReason string, iterations int, card map[string]any) {
+	// A move change_directory asked for happens once the turn is over, and
+	// before a new message can start another.
+	e.applyMove(s)
 	// The steps of the turn were written without a flush. The file reaches
 	// the disk before the session reads as idle.
 	e.save(s)
@@ -1224,6 +1270,9 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 	s.mu.Lock()
 	s.launches = nil
 	s.mu.Unlock()
+	// A move the last turn approved but a restart cut off is applied before
+	// this one reads the project.
+	e.applyMove(s)
 	clock := turnClock{started: time.Now()}
 	a, err := e.ensureReady(ctx, s)
 	if err != nil {
@@ -1248,11 +1297,15 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 	}
 	// The estimate reads the same prompt the first request sends.
 	e.estimateBase(s, a, b)
-	runner, rerr := tools.NewRunner(s.Project, cfg)
+	project, _ := s.Where()
+	runner, rerr := tools.NewRunner(project, cfg)
 	if rerr != nil {
 		e.fail(s, rerr, clock)
 		return
 	}
+	s.mu.Lock()
+	runner.Folders = slices.Clone(s.Folders)
+	s.mu.Unlock()
 	runner.Hide(e.cfg.Paths().Home)
 	runner.Seen = s.seen
 	runner.SpillTo(e.store.SpillDir(s.ID))
@@ -1861,6 +1914,18 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 	record := &store.PermissionRecord{Tool: tool, Command: command, Path: path}
 
 	policy := cfg.Mode
+	if tool == "change_directory" || tool == "request_directory" {
+		req, ask := e.directoryRequest(s, call, policy)
+		if !ask {
+			record.Decision = "auto"
+			if policy == config.ModeFull {
+				record.Decision = "full"
+			}
+			return perms.Decision{Kind: perms.DecideOnce}, record, false
+		}
+		record.Path = req.Path
+		return e.askDirectory(ctx, s, a, req, record)
+	}
 	if e.perms.Evaluate(s.Project, tool, command, path, runner.Outside(path), policy) == perms.ActionAllow {
 		// A call skips the card two ways, and the record keeps them apart.
 		// "auto" is a policy that allowed this call, "full" is no policy.
@@ -2082,12 +2147,16 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 			res, err = e.writePlan(s, args)
 		case "exit_plan_mode":
 			res, err = e.submitPlan(ctx, s, call)
+		case "change_directory":
+			res, err = e.changeDirectory(s, runner, call, d.Path)
+		case "request_directory":
+			res, err = e.requestDirectory(s, runner, call, d)
 		default:
 			if mcp.IsWire(call.Function.Name) {
 				res, err = runner.CallMCP(ctx, call.Function.Name, args)
 				break
 			}
-			err = fmt.Errorf("no tool named %s: use read, read_image, grep, web_search, write, edit, bash, processes, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent or send_message", call.Function.Name)
+			err = fmt.Errorf("no tool named %s: use read, read_image, grep, web_search, write, edit, bash, processes, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, change_directory or request_directory", call.Function.Name)
 		}
 		if err != nil {
 			// The flag is what lets the row say the call failed, since only
