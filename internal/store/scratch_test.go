@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +156,28 @@ func TestCarryStaysInTheDestination(t *testing.T) {
 	}
 	if _, err := CarryScratch(filepath.Join(src, "gone"), dst); err == nil {
 		t.Error("a missing source was taken as an empty one")
+	}
+}
+
+// A copied folder keeps its source's permissions, and a file whose name is
+// near the longest the volume takes is still copied.
+func TestCarryKeepsPermissionsAndLongNames(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, "private"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("n", 246)
+	if err := os.WriteFile(filepath.Join(src, long), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := CarryScratch(src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Copied != 1 || c.Failed != 0 {
+		t.Errorf("carried = %+v", c)
+	}
+	if info, err := os.Stat(filepath.Join(dst, "private")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the folder's mode = %v, %v, want 0700", info.Mode().Perm(), err)
 	}
 }

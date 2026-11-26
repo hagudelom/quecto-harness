@@ -234,7 +234,11 @@ func CarryScratch(src, dst string) (Carried, error) {
 			c.Dependencies++
 			return fs.SkipDir
 		case d.IsDir():
-			if err := to.Mkdir(rel, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			perm := fs.FileMode(0o700)
+			if info, err := d.Info(); err == nil {
+				perm = info.Mode().Perm() | 0o700
+			}
+			if err := to.Mkdir(rel, perm); err != nil && !errors.Is(err, fs.ErrExist) {
 				c.Failed++
 				return fs.SkipDir
 			}
@@ -248,7 +252,7 @@ func CarryScratch(src, dst string) (Carried, error) {
 			c.Held++
 			return nil
 		}
-		n, err := carryFile1(from, to, dst, rel, carryTotal-total)
+		n, err := carryFile1(from, to, rel, carryTotal-total)
 		switch {
 		case errors.Is(err, fs.ErrExist):
 			c.There++
@@ -267,8 +271,10 @@ func CarryScratch(src, dst string) (Carried, error) {
 var errTooLarge = errors.New("the file is past the copy limit")
 
 // carryFile1 copies one file. The bytes are counted as they are copied, since
-// the source may grow after it was listed.
-func carryFile1(from, to *os.Root, dst, rel string, room int64) (int64, error) {
+// the source may grow after it was listed. The file is written under a short
+// temporary name beside its final one and linked into place through the
+// root, which fails rather than replace a file already there.
+func carryFile1(from, to *os.Root, rel string, room int64) (int64, error) {
 	if _, err := to.Lstat(rel); err == nil {
 		return 0, fs.ErrExist
 	}
@@ -277,15 +283,15 @@ func carryFile1(from, to *os.Root, dst, rel string, room int64) (int64, error) {
 		return 0, err
 	}
 	defer in.Close()
-	b := make([]byte, 4)
-	if _, err := rand.Read(b); err != nil {
-		return 0, err
-	}
-	tmp := filepath.Join(filepath.Dir(rel), "."+filepath.Base(rel)+".carry-"+hex.EncodeToString(b))
 	info, err := in.Stat()
 	if err != nil {
 		return 0, err
 	}
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return 0, err
+	}
+	tmp := filepath.Join(filepath.Dir(rel), ".carry-"+hex.EncodeToString(b))
 	out, err := to.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return 0, err
@@ -305,27 +311,5 @@ func carryFile1(from, to *os.Root, dst, rel string, room int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return n, publish(to, dst, tmp, rel)
-}
-
-// publish gives the finished temporary file its final name, failing when
-// that name is taken. Linking goes by path, so the result is then checked
-// through the root: the final name has to be the same file as the temporary
-// one, or the link went elsewhere and is taken back.
-func publish(to *os.Root, dst, tmp, rel string) error {
-	made, err := to.Lstat(tmp)
-	if err != nil {
-		return err
-	}
-	final := filepath.Join(dst, rel)
-	if err := os.Link(filepath.Join(dst, tmp), final); err != nil {
-		return err
-	}
-	if got, err := to.Lstat(rel); err != nil || !os.SameFile(got, made) {
-		if stray, serr := os.Lstat(final); serr == nil && os.SameFile(stray, made) {
-			os.Remove(final)
-		}
-		return errors.New("the copy did not land in the folder it was meant for")
-	}
-	return nil
+	return n, to.Link(tmp, rel)
 }

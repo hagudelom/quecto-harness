@@ -918,14 +918,12 @@ func (e *Engine) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	// Every run the conversation launched goes with it. All of them are
-	// reserved first, so none starts a turn while the others are removed,
-	// and the runs go before the conversation that names them.
-	family, err := e.family(s)
+	// Every run the conversation launched goes with it. The conversation is
+	// reserved first, then each run as it is found, so none starts a turn while
+	// the others are removed; the runs go before the conversation that names
+	// them.
+	family, err := e.reserveFamily(s)
 	if err != nil {
-		return err
-	}
-	if err := reserve(family); err != nil {
 		return err
 	}
 	project, scratch := s.Where()
@@ -941,37 +939,56 @@ func (e *Engine) Delete(id string) error {
 	return nil
 }
 
-// family is the session followed by every run below it, each launcher
-// before the runs it launched.
-func (e *Engine) family(s *Session) ([]*Session, error) {
-	out := []*Session{s}
-	for i := 0; i < len(out); i++ {
-		for _, child := range e.store.Children(out[i].ID) {
-			c, err := e.Get(child.ID)
-			if err != nil {
+// reserveFamily marks the session and every run below it as being deleted,
+// each launcher before the runs it launched, or none of them when one is
+// working. Runs are looked for once their launcher is reserved, among the
+// records and among the live sessions, which hold a run before its record is
+// written.
+func (e *Engine) reserveFamily(s *Session) ([]*Session, error) {
+	if err := reserve(s); err != nil {
+		return nil, err
+	}
+	family := []*Session{s}
+	for i := 0; i < len(family); i++ {
+		for _, c := range e.runsOf(family[i].ID) {
+			if slices.Contains(family, c) {
+				continue
+			}
+			if err := reserve(c); err != nil {
+				release(family)
 				return nil, err
 			}
+			family = append(family, c)
+		}
+	}
+	return family, nil
+}
+
+// runsOf is every run the session launched, on disk or only in memory.
+func (e *Engine) runsOf(id string) []*Session {
+	var out []*Session
+	for _, child := range e.store.Children(id) {
+		if c, err := e.Get(child.ID); err == nil {
 			out = append(out, c)
 		}
 	}
-	return out, nil
-}
-
-// reserve marks every session as being deleted, or none of them when one is
-// working or already being deleted.
-func reserve(members []*Session) error {
-	for i, m := range members {
-		m.mu.Lock()
-		busy := m.state != StateIdle || m.deleting
-		if !busy {
-			m.deleting = true
-		}
-		m.mu.Unlock()
-		if busy {
-			release(members[:i])
-			return ErrBusy
+	for _, c := range e.liveSessions() {
+		if c.Parent == id && !slices.Contains(out, c) {
+			out = append(out, c)
 		}
 	}
+	return out
+}
+
+// reserve marks one session as being deleted, or reports ErrBusy when it is
+// working or already being deleted.
+func reserve(m *Session) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state != StateIdle || m.deleting {
+		return ErrBusy
+	}
+	m.deleting = true
 	return nil
 }
 

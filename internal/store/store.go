@@ -209,10 +209,17 @@ type Session struct {
 	Folders []string `json:"folders,omitempty"`
 	// Pending is the folder the conversation moves to when its turn ends.
 	Pending string `json:"pending,omitempty"`
-	// LeftIn is the scratch folder a move left behind, and Carried what the
-	// move copied out of it. Carried is nil until the copy has run.
-	LeftIn  string   `json:"left_in,omitempty"`
-	Carried *Carried `json:"carried,omitempty"`
+	// PendingGrant is set when the move added Pending to Folders, so a move
+	// that does not happen takes back only that.
+	PendingGrant bool `json:"pending_grant,omitempty"`
+	// LeftIn is the scratch folder a move left behind, and CarryTo the folder
+	// its files are copied into; the IDs are each folder's identity when the
+	// move was made. Carried is what the copy did, nil until it has run.
+	LeftIn    string   `json:"left_in,omitempty"`
+	LeftInID  string   `json:"left_in_id,omitempty"`
+	CarryTo   string   `json:"carry_to,omitempty"`
+	CarryToID string   `json:"carry_to_id,omitempty"`
+	Carried   *Carried `json:"carried,omitempty"`
 }
 
 // Carried counts what a move copied from a scratch folder into the new one.
@@ -233,6 +240,8 @@ type Carried struct {
 	Stopped bool `json:"stopped,omitempty"`
 	// Gone is set when the scratch folder was no longer there to copy from.
 	Gone bool `json:"gone,omitempty"`
+	// Reason says why nothing was copied, when a folder changed under the move.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ContextBase is the estimated token cost of the three parts of a prompt that

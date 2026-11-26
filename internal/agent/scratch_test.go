@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/llm"
+	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/search"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
@@ -310,5 +311,92 @@ func TestAFolderThatCannotBeUsedIsTurnedDown(t *testing.T) {
 	_, ask, refused = h.engine.directoryRequest(s, moveCall(h.project), "ask")
 	if !ask || refused != nil {
 		t.Errorf("a project folder: ask = %v, refused = %v", ask, refused)
+	}
+}
+
+// A copy that could not run when the conversation moved to A still goes to A
+// after a second move to B.
+func TestAPendingCopyGoesWhereTheFirstMoveWent(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600)
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(dir, 0)
+	h.engine.applyMove(s)
+	os.Chmod(dir, 0o700)
+	if s.Carried != nil {
+		t.Fatalf("a copy that could not read its folder was recorded: %+v", s.Carried)
+	}
+	other, _ := filepath.EvalSymlinks(t.TempDir())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(other), ""); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(s)
+	if _, err := os.Stat(filepath.Join(h.project, "a.txt")); err != nil {
+		t.Errorf("the file did not reach the first folder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "a.txt")); err == nil {
+		t.Error("the file went to the second folder")
+	}
+}
+
+// A move the disk refuses is undone in memory, so it is made once the disk
+// takes it again.
+func TestAMoveTheDiskRefusesIsKept(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(h.paths.Sessions, 0o500)
+	h.engine.applyMove(s)
+	os.Chmod(h.paths.Sessions, 0o700)
+	if p, _ := s.Where(); p != dir || s.Pending != h.project || s.pendingInfo == nil {
+		t.Fatalf("after a refused save project = %s, pending = %q", p, s.Pending)
+	}
+	h.engine.applyMove(s)
+	if p, _ := s.Where(); p != h.project {
+		t.Errorf("the move was not made once the disk took it: %s", p)
+	}
+}
+
+// A folder granted on its own stays when a move to it is not made.
+func TestACancelledMoveKeepsAnEarlierGrant(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	ask := llm.ToolCall{ID: "call_1", Type: "function", Function: llm.FunctionCall{
+		Name: "request_directory", Arguments: `{"path":` + strconv.Quote(h.project) + `}`,
+	}}
+	if _, err := h.engine.requestDirectory(s, runner, ask, perms.Decision{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
+		t.Fatal(err)
+	}
+	e := h.reopen(t)
+	r, err := e.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.applyMove(r)
+	if r.Pending != "" || len(r.Folders) != 1 || r.Folders[0] != h.project {
+		t.Errorf("pending = %q, folders = %v, want the earlier grant kept", r.Pending, r.Folders)
 	}
 }

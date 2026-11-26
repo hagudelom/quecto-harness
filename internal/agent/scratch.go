@@ -243,15 +243,21 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 		s.mu.Unlock()
 		return tools.Result{Output: "This conversation already works in " + real + "."}, nil
 	}
-	pending, folders := s.Pending, slices.Clone(s.Folders)
-	s.Pending, s.pendingInfo = real, info
+	before := s.moveState()
+	// A move asked for earlier in the turn is replaced, and the access it
+	// granted for its own folder goes with it.
+	if s.PendingGrant && s.Pending != real {
+		s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == s.Pending })
+	}
+	s.Pending, s.pendingInfo, s.PendingGrant = real, info, false
 	if !slices.Contains(s.Folders, real) {
 		s.Folders = append(s.Folders, real)
+		s.PendingGrant = true
 	}
 	s.mu.Unlock()
 	if err := e.commit(s); err != nil {
 		s.mu.Lock()
-		s.Pending, s.pendingInfo, s.Folders = pending, nil, folders
+		s.restoreMove(before)
 		s.mu.Unlock()
 		return tools.Result{}, fmt.Errorf("save the move: %w", err)
 	}
@@ -283,14 +289,18 @@ func (e *Engine) requestDirectory(s *Session, runner *tools.Runner, call llm.Too
 		return tools.Result{}, fmt.Errorf("%s now leads to another folder than the one approved: ask again", args.Path)
 	}
 	s.mu.Lock()
-	folders := slices.Clone(s.Folders)
+	before := s.moveState()
 	if real != s.Project && !slices.Contains(s.Folders, real) {
 		s.Folders = append(s.Folders, real)
+	}
+	// Granted on its own, the folder stays when a move to it does not happen.
+	if real == s.Pending {
+		s.PendingGrant = false
 	}
 	s.mu.Unlock()
 	if err := e.commit(s); err != nil {
 		s.mu.Lock()
-		s.Folders = folders
+		s.restoreMove(before)
 		s.mu.Unlock()
 		return tools.Result{}, fmt.Errorf("save the folder: %w", err)
 	}
@@ -324,9 +334,34 @@ func (e *Engine) applyMove(s *Session) {
 	}
 }
 
+// moveState is what a move changes, kept to put back when the disk refuses
+// the change.
+type moveState struct {
+	project, pending, leftIn, leftInID, carryTo, carryToID string
+	scratch, grant                                         bool
+	folders                                                []string
+	carried                                                *store.Carried
+	info                                                   os.FileInfo
+	entries                                                int
+}
+
+// moveState takes the fields a move changes. The caller holds the lock.
+func (s *Session) moveState() moveState {
+	return moveState{s.Project, s.Pending, s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID,
+		s.Scratch, s.PendingGrant, slices.Clone(s.Folders), s.Carried, s.pendingInfo, len(s.Entries)}
+}
+
+// restoreMove puts them back. The caller holds the lock.
+func (s *Session) restoreMove(m moveState) {
+	s.Project, s.Pending, s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID = m.project, m.pending, m.leftIn, m.leftInID, m.carryTo, m.carryToID
+	s.Scratch, s.PendingGrant, s.Folders, s.Carried, s.pendingInfo = m.scratch, m.grant, m.folders, m.carried, m.info
+	s.Entries = s.Entries[:m.entries]
+}
+
 // moveTo switches the project and reports whether the disk kept a change. A
 // folder that moved, changed, or was approved before a restart is not moved
-// to, and the access granted for it is taken back.
+// to, and the access the move granted for it is taken back. A change the
+// disk refuses is undone in memory as well, so the next turn tries again.
 func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 	var err error
 	if info == nil {
@@ -347,81 +382,96 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 	if err == nil && !e.cfg.HasProject(real) {
 		_, err = e.cfg.AddProject(real)
 	}
+	s.mu.Lock()
+	before := s.moveState()
 	if err != nil {
-		s.mu.Lock()
-		s.Pending, s.pendingInfo = "", nil
-		s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == pending })
+		if s.PendingGrant {
+			s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == pending })
+		}
+		s.Pending, s.pendingInfo, s.PendingGrant = "", nil, false
 		s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true,
 			Meta: map[string]any{"to": pending, "error": err.Error()}})
-		s.mu.Unlock()
-		if cerr := e.commit(s); cerr != nil {
-			e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": cerr.Error()}))
-			return false
-		}
-		return true
-	}
-	s.mu.Lock()
-	before := struct {
-		project, leftIn string
-		scratch         bool
-		folders         []string
-		carried         *store.Carried
-		entries         int
-	}{s.Project, s.LeftIn, s.Scratch, slices.Clone(s.Folders), s.Carried, len(s.Entries)}
-	s.Project, s.Pending, s.pendingInfo = real, "", nil
-	s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == real })
-	if before.scratch {
-		// The copy and its note follow once this is on disk, and a restart
-		// between the two finds LeftIn without Carried and copies then.
-		s.Scratch, s.LeftIn, s.Carried = false, before.project, nil
 	} else {
-		s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: map[string]any{"to": real}})
+		s.Project, s.Pending, s.pendingInfo, s.PendingGrant = real, "", nil, false
+		s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == real })
+		if before.scratch {
+			// The copy follows once this is on disk. The folders are named
+			// with their identities, so a copy a restart cut off goes only
+			// from the folder left to the folder moved to.
+			s.Scratch, s.LeftIn, s.CarryTo, s.Carried = false, before.project, real, nil
+			s.LeftInID, s.CarryToID = idOf(before.project), store.FileID(info)
+		} else {
+			s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: map[string]any{"to": real}})
+		}
 	}
 	s.mu.Unlock()
-	if err := e.commit(s); err != nil {
+	if cerr := e.commit(s); cerr != nil {
 		s.mu.Lock()
-		s.Project, s.Scratch, s.LeftIn, s.Folders, s.Carried = before.project, before.scratch, before.leftIn, before.folders, before.carried
-		s.Entries = s.Entries[:before.entries]
+		s.restoreMove(before)
 		s.mu.Unlock()
-		e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": "The move to " + real + " was not saved: " + err.Error()}))
+		e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": "The move to " + pending + " was not saved: " + cerr.Error()}))
 		return false
 	}
 	return true
 }
 
-// carry copies the files of the scratch folder a move left, once, and
-// reports whether the disk kept the result. A copy that cannot walk the folder
-// stays due and is tried again before the next turn; a folder that is gone
-// is recorded as such.
+// idOf is a folder's identity, empty when it cannot be read.
+func idOf(dir string) string {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return ""
+	}
+	return store.FileID(info)
+}
+
+// carry copies the files of the scratch folder a move left into the folder it
+// moved to, once, and reports whether the disk kept the result. Both folders
+// have to be the ones the move named. A destination that cannot be reached
+// leaves the copy due, tried again before the next turn; a source that is
+// gone, or either folder replaced, is recorded and nothing is copied.
 func (e *Engine) carry(s *Session) bool {
 	s.mu.Lock()
-	from, to, due := s.LeftIn, s.Project, s.LeftIn != "" && s.Carried == nil
+	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
+	due := s.LeftIn != "" && s.Carried == nil
+	if to == "" {
+		to = s.Project
+	}
 	s.mu.Unlock()
 	if !due {
 		return false
 	}
-	var c store.Carried
-	if _, err := os.Lstat(from); errors.Is(err, os.ErrNotExist) {
+	c := store.Carried{To: to}
+	fromInfo, ferr := os.Lstat(from)
+	toInfo, terr := os.Stat(to)
+	switch {
+	case errors.Is(ferr, os.ErrNotExist):
 		c.Gone = true
-	} else {
-		var cerr error
-		c, cerr = store.CarryScratch(from, to)
-		if cerr != nil {
+	case ferr == nil && fromID != "" && store.FileID(fromInfo) != fromID:
+		c.Reason = "the folder this conversation left was replaced"
+	case terr != nil:
+		e.publish(s.ID, ev("error", map[string]any{"kind": "move",
+			"message": "The files of this conversation's earlier folder were not copied yet: " + terr.Error() + ". The copy is tried again before the next turn."}))
+		return false
+	case toID != "" && store.FileID(toInfo) != toID:
+		c.Reason = "the folder this conversation moved to was replaced"
+	default:
+		got, err := store.CarryScratch(from, to)
+		if err != nil {
 			e.publish(s.ID, ev("error", map[string]any{"kind": "move",
-				"message": "The files of this conversation's earlier folder were not copied yet: " + cerr.Error() + ". The copy is tried again before the next turn."}))
+				"message": "The files of this conversation's earlier folder were not copied yet: " + err.Error() + ". The copy is tried again before the next turn."}))
 			return false
 		}
+		got.To = to
+		c = got
 	}
-	c.To = to
 	s.mu.Lock()
-	n := len(s.Entries)
+	before := s.moveState()
 	s.Carried = &c
 	s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: movedMeta(&c)})
 	s.mu.Unlock()
 	if err := e.commit(s); err != nil {
 		s.mu.Lock()
-		s.Carried = nil
-		s.Entries = s.Entries[:n]
+		s.restoreMove(before)
 		s.mu.Unlock()
 		e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": err.Error()}))
 		return false
@@ -433,7 +483,7 @@ func (e *Engine) carry(s *Session) bool {
 func movedMeta(c *store.Carried) map[string]any {
 	return map[string]any{
 		"to": c.To, "copied": c.Copied, "there": c.There, "failed": c.Failed,
-		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped, "gone": c.Gone,
+		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped, "gone": c.Gone, "reason": c.Reason,
 	}
 }
 

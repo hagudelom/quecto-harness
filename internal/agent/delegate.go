@@ -113,7 +113,7 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 		if to == "" {
 			to = project
 		}
-		b.moved = &prompts.Moved{From: leftIn, To: to, Gone: carried.Gone, Copied: carried.Copied, There: carried.There,
+		b.moved = &prompts.Moved{From: leftIn, To: to, Gone: carried.Gone, Reason: carried.Reason, Copied: carried.Copied, There: carried.There,
 			Failed: carried.Failed, Held: carried.Held, Dependencies: carried.Dependencies, Stopped: carried.Stopped}
 	}
 	if parent != "" {

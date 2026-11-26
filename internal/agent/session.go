@@ -78,11 +78,15 @@ type Session struct {
 	// conversation started without a project, the folders it was given, the
 	// one it moves to and the scratch folder a move left. Project changes only
 	// under the lock, when a move is applied.
-	Scratch bool
-	Folders []string
-	Pending string
-	LeftIn  string
-	Carried *store.Carried
+	Scratch      bool
+	Folders      []string
+	Pending      string
+	PendingGrant bool
+	LeftIn       string
+	LeftInID     string
+	CarryTo      string
+	CarryToID    string
+	Carried      *store.Carried
 	// pendingInfo is the folder Pending names as it was when the user approved
 	// it, so a folder put in its place is not moved to. It is not kept on
 	// disk: a move a restart cut off is asked for again.
@@ -212,19 +216,23 @@ func fromDoc(d *store.Session) *Session {
 		ID: d.ID, Project: d.Project, AgentID: d.Agent, Parent: d.Parent, Model: d.Model,
 		Mode: d.Mode, Effort: d.Effort, Toolset: d.Toolset, Plan: d.Plan, Draft: d.Draft,
 		Created: d.Created, Updated: d.Updated, Title: d.Title, Named: d.Named,
-		Entries:     append([]store.Entry(nil), d.Entries...),
-		NCtx:        d.NCtx,
-		NCtxSource:  d.NCtxSource,
-		ContextBase: d.ContextBase,
-		Compactions: d.Compactions,
-		Todos:       append([]store.Todo(nil), d.Todos...),
-		Scratch:     d.Scratch,
-		Folders:     slices.Clone(d.Folders),
-		Pending:     d.Pending,
-		LeftIn:      d.LeftIn,
-		Carried:     d.Carried,
-		state:       StateIdle,
-		seen:        tools.NewSeen(),
+		Entries:      append([]store.Entry(nil), d.Entries...),
+		NCtx:         d.NCtx,
+		NCtxSource:   d.NCtxSource,
+		ContextBase:  d.ContextBase,
+		Compactions:  d.Compactions,
+		Todos:        append([]store.Todo(nil), d.Todos...),
+		Scratch:      d.Scratch,
+		Folders:      slices.Clone(d.Folders),
+		Pending:      d.Pending,
+		PendingGrant: d.PendingGrant,
+		LeftIn:       d.LeftIn,
+		LeftInID:     d.LeftInID,
+		CarryTo:      d.CarryTo,
+		CarryToID:    d.CarryToID,
+		Carried:      d.Carried,
+		state:        StateIdle,
+		seen:         tools.NewSeen(),
 	}
 }
 
@@ -266,8 +274,8 @@ func (s *Session) doc() *store.Session {
 		Compactions: s.Compactions, ContextBase: s.ContextBase,
 		Todos:   append([]store.Todo(nil), s.Todos...),
 		Entries: entries,
-		Scratch: s.Scratch, Folders: slices.Clone(s.Folders), Pending: s.Pending,
-		LeftIn: s.LeftIn, Carried: s.Carried,
+		Scratch: s.Scratch, Folders: slices.Clone(s.Folders), Pending: s.Pending, PendingGrant: s.PendingGrant,
+		LeftIn: s.LeftIn, LeftInID: s.LeftInID, CarryTo: s.CarryTo, CarryToID: s.CarryToID, Carried: s.Carried,
 	}
 }
 

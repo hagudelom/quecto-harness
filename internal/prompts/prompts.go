@@ -122,6 +122,7 @@ type Moved struct {
 	From, To                                  string
 	Copied, There, Failed, Held, Dependencies int
 	Stopped, Gone                             bool
+	Reason                                    string
 }
 
 // System renders the shared head around the body. It is the same in every

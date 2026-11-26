@@ -584,7 +584,11 @@ function movedText(meta: Record<string, unknown>): string {
   if (typeof meta.error === "string") return `Not moved to ${to}: ${meta.error}`;
   const parts = [`Moved to ${to}`];
   const n = (key: string) => (typeof meta[key] === "number" ? (meta[key] as number) : 0);
-  if ("copied" in meta) {
+  if (meta.gone === true) {
+    parts.push("nothing copied: the folder it came from was gone");
+  } else if (typeof meta.reason === "string" && meta.reason !== "") {
+    parts.push(`nothing copied: ${meta.reason}`);
+  } else if ("copied" in meta) {
     parts.push(`copied ${n("copied")} ${n("copied") === 1 ? "file" : "files"}`);
     if (n("there")) parts.push(`kept ${n("there")} the folder already had`);
     if (n("failed")) parts.push(`${n("failed")} could not be copied`);
