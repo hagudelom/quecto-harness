@@ -300,3 +300,33 @@ func TestPurgeDoesNotFollowALinkOut(t *testing.T) {
 		t.Errorf("the folder the link leads to was emptied: %v", err)
 	}
 }
+
+// A folder that cannot be checked for now keeps its removal due, and the
+// sweep finishes it once it can be.
+func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "scratch-2026-11-26-ffffff")
+	os.Mkdir(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x"), 0o600)
+	info, _ := os.Lstat(dir)
+	os.Chmod(dir, 0o400)
+	t.Cleanup(func() {
+		matches, _ := filepath.Glob(filepath.Join(root, "*"))
+		for _, m := range matches {
+			os.Chmod(m, 0o700)
+		}
+	})
+	if err := RemoveAside(root, dir, FileID(info)); err == nil {
+		t.Fatal("a folder that could not be opened was reported removed")
+	}
+	ids, _ := filepath.Glob(filepath.Join(root, removalPrefix+"*.id"))
+	if len(ids) != 1 {
+		t.Fatalf("identity files = %v, want the one kept for a retry", ids)
+	}
+	os.Chmod(strings.TrimSuffix(ids[0], ".id"), 0o700)
+	now := time.Now()
+	Sweep(root, nil, now.Add(-30*24*time.Hour), now)
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Errorf("the root still holds %d entries after the sweep", len(left))
+	}
+}

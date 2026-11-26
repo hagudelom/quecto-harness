@@ -141,15 +141,24 @@ func purge(path, id string) error {
 		return err
 	}
 	defer parent.Close()
-	if info, err := parent.Lstat(filepath.Base(path)); err != nil || !info.IsDir() {
+	// A check that cannot be made is an error, which keeps the identity file
+	// for a later try; only a type or identity seen to differ discards it.
+	info, err := parent.Lstat(filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
 		return errNotTheFolder
 	}
 	r, err := parent.OpenRoot(filepath.Base(path))
 	if err != nil {
 		return err
 	}
-	info, err := r.Stat(".")
-	if err != nil || FileID(info) != id {
+	if info, err = r.Stat("."); err != nil {
+		r.Close()
+		return err
+	}
+	if FileID(info) != id {
 		r.Close()
 		return errNotTheFolder
 	}
