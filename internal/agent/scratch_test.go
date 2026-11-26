@@ -155,8 +155,11 @@ func TestACutOffCopyFinishesOnce(t *testing.T) {
 	}
 	dir, _ := s.Where()
 	os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o600)
+	fromInfo, _ := os.Stat(dir)
+	toInfo, _ := os.Stat(h.project)
 	s.mu.Lock()
-	s.Project, s.Scratch, s.LeftIn = h.project, false, dir
+	s.Project, s.Scratch, s.LeftIn, s.CarryTo = h.project, false, dir, h.project
+	s.LeftInID, s.CarryToID = store.FileID(fromInfo), store.FileID(toInfo)
 	s.mu.Unlock()
 	h.engine.save(s)
 
@@ -398,5 +401,95 @@ func TestACancelledMoveKeepsAnEarlierGrant(t *testing.T) {
 	e.applyMove(r)
 	if r.Pending != "" || len(r.Folders) != 1 || r.Folders[0] != h.project {
 		t.Errorf("pending = %q, folders = %v, want the earlier grant kept", r.Pending, r.Folders)
+	}
+}
+
+// A record that left a scratch folder without naming where its files go
+// copies nothing, rather than guess the folder it is in now.
+func TestACopyWithNoRecordedDestinationCopiesNothing(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600)
+	s.mu.Lock()
+	s.Project, s.Scratch, s.LeftIn = h.project, false, dir
+	s.mu.Unlock()
+	h.engine.applyMove(s)
+	if _, err := os.Stat(filepath.Join(h.project, "a.txt")); err == nil {
+		t.Error("the file was copied to a folder the move did not name")
+	}
+	if s.Carried == nil || s.Carried.Reason == "" {
+		t.Errorf("carried = %+v, want a reason", s.Carried)
+	}
+}
+
+// Asking twice to move to the same folder keeps the access provisional, so a
+// move that is not made takes it back.
+func TestAskingTwiceKeepsTheGrantProvisional(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	runner, _ := tools.NewRunner(dir, h.cfg.Config())
+	for range 2 {
+		if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := h.reopen(t)
+	r, err := e.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.applyMove(r)
+	if len(r.Folders) != 0 {
+		t.Errorf("folders = %v, want the provisional grant taken back", r.Folders)
+	}
+}
+
+// A run held only in memory goes with its conversation, and a run whose
+// record cannot be read keeps the conversation from being deleted.
+func TestADeleteTakesEveryRunOrNone(t *testing.T) {
+	h := scratchHarness(t)
+	s := h.session(t)
+	run := newSession(store.NewID(), h.project, h.agent.ID, h.agent.Model, "")
+	run.Parent = s.ID
+	h.engine.mu.Lock()
+	h.engine.live[run.ID] = run
+	h.engine.mu.Unlock()
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatalf("delete with a run only in memory = %v", err)
+	}
+	if _, err := h.engine.Get(run.ID); err == nil {
+		t.Error("the run outlived its conversation")
+	}
+
+	p := h.session(t)
+	child := newSession(store.NewID(), h.project, h.agent.ID, h.agent.Model, "")
+	child.Parent = p.ID
+	h.engine.mu.Lock()
+	h.engine.live[child.ID] = child
+	h.engine.mu.Unlock()
+	h.engine.save(child)
+	h.engine.save(p)
+	// The index knows the run; its file is spoiled afterwards.
+	e := h.reopen(t)
+	if err := os.WriteFile(filepath.Join(h.paths.Sessions, child.ID+".json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Get(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Delete(r.ID); err == nil {
+		t.Error("the conversation was deleted with a run that could not be read")
+	}
+	if _, err := os.Stat(filepath.Join(h.paths.Sessions, p.ID+".json")); err != nil {
+		t.Errorf("the conversation's record went: %v", err)
 	}
 }

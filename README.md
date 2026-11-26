@@ -89,7 +89,7 @@ Nothing is written into a project folder.
 
 ## Build from source
 
-Needs Go 1.24 and Node. `make build` runs the Vite build into
+Needs Go 1.25 and Node. `make build` runs the Vite build into
 `internal/web/dist` and then the binary that embeds it, in that order: editing
 anything under `web/` without rebuilding the UI leaves the previous page
 compiled in. `make check` runs gofmt, vet and the race tests.

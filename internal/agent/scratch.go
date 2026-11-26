@@ -249,7 +249,9 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 	if s.PendingGrant && s.Pending != real {
 		s.Folders = slices.DeleteFunc(s.Folders, func(f string) bool { return f == s.Pending })
 	}
-	s.Pending, s.pendingInfo, s.PendingGrant = real, info, false
+	// Asking again for the same folder keeps whether the move granted it.
+	grant := s.PendingGrant && s.Pending == real
+	s.Pending, s.pendingInfo, s.PendingGrant = real, info, grant
 	if !slices.Contains(s.Folders, real) {
 		s.Folders = append(s.Folders, real)
 		s.PendingGrant = true
@@ -399,7 +401,12 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 			// with their identities, so a copy a restart cut off goes only
 			// from the folder left to the folder moved to.
 			s.Scratch, s.LeftIn, s.CarryTo, s.Carried = false, before.project, real, nil
-			s.LeftInID, s.CarryToID = idOf(before.project), store.FileID(info)
+			left, _ := os.Stat(before.project)
+			s.LeftInID, s.CarryToID = "", store.FileID(info)
+			if left != nil {
+				s.LeftInID = store.FileID(left)
+			}
+			s.leftInfo, s.carryInfo = left, info
 		} else {
 			s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: map[string]any{"to": real}})
 		}
@@ -415,68 +422,86 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 	return true
 }
 
-// idOf is a folder's identity, empty when it cannot be read.
-func idOf(dir string) string {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return ""
-	}
-	return store.FileID(info)
-}
-
 // carry copies the files of the scratch folder a move left into the folder it
-// moved to, once, and reports whether the disk kept the result. Both folders
-// have to be the ones the move named. A destination that cannot be reached
-// leaves the copy due, tried again before the next turn; a source that is
-// gone, or either folder replaced, is recorded and nothing is copied.
+// moved to, once, and reports whether the disk kept the result. Each folder is
+// opened once and the open folder is checked against the one the move named,
+// by what this process saw or by the identity kept on disk; the copy runs
+// between those open folders. A folder that cannot be opened leaves the copy
+// due, tried again before the next turn. A source that is gone, a folder
+// replaced, or one whose identity cannot be confirmed is recorded, and
+// nothing is copied.
 func (e *Engine) carry(s *Session) bool {
 	s.mu.Lock()
 	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
+	fromSeen, toSeen := s.leftInfo, s.carryInfo
 	due := s.LeftIn != "" && s.Carried == nil
-	if to == "" {
-		to = s.Project
-	}
 	s.mu.Unlock()
 	if !due {
 		return false
 	}
 	c := store.Carried{To: to}
-	fromInfo, ferr := os.Lstat(from)
-	toInfo, terr := os.Stat(to)
-	switch {
-	case errors.Is(ferr, os.ErrNotExist):
-		c.Gone = true
-	case ferr == nil && fromID != "" && store.FileID(fromInfo) != fromID:
-		c.Reason = "the folder this conversation left was replaced"
-	case terr != nil:
+	retry := func(err error) bool {
 		e.publish(s.ID, ev("error", map[string]any{"kind": "move",
-			"message": "The files of this conversation's earlier folder were not copied yet: " + terr.Error() + ". The copy is tried again before the next turn."}))
+			"message": "The files of this conversation's earlier folder were not copied yet: " + err.Error() + ". The copy is tried again before the next turn."}))
 		return false
-	case toID != "" && store.FileID(toInfo) != toID:
-		c.Reason = "the folder this conversation moved to was replaced"
+	}
+	switch src, serr := os.OpenRoot(from); {
+	case to == "":
+		c.Reason = "the folder to copy into was not recorded"
+	case errors.Is(serr, os.ErrNotExist):
+		c.Gone = true
+	case serr != nil:
+		return retry(serr)
 	default:
-		got, err := store.CarryScratch(from, to)
-		if err != nil {
-			e.publish(s.ID, ev("error", map[string]any{"kind": "move",
-				"message": "The files of this conversation's earlier folder were not copied yet: " + err.Error() + ". The copy is tried again before the next turn."}))
-			return false
+		defer src.Close()
+		dst, derr := os.OpenRoot(to)
+		if derr != nil {
+			return retry(derr)
 		}
-		got.To = to
-		c = got
+		defer dst.Close()
+		switch {
+		case !sameFolder(src, fromSeen, fromID):
+			c.Reason = "the folder this conversation left could not be confirmed as the same one"
+		case !sameFolder(dst, toSeen, toID):
+			c.Reason = "the folder this conversation moved to could not be confirmed as the same one"
+		default:
+			got, err := store.CarryRoots(src, dst)
+			if err != nil {
+				return retry(err)
+			}
+			got.To = to
+			c = got
+		}
 	}
 	s.mu.Lock()
 	before := s.moveState()
 	s.Carried = &c
+	s.leftInfo, s.carryInfo = nil, nil
 	s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: movedMeta(&c)})
 	s.mu.Unlock()
 	if err := e.commit(s); err != nil {
 		s.mu.Lock()
 		s.restoreMove(before)
+		s.leftInfo, s.carryInfo = fromSeen, toSeen
 		s.mu.Unlock()
 		e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": err.Error()}))
 		return false
 	}
 	return true
+}
+
+// sameFolder reports whether an open folder is the one a move named: the one
+// this process saw, or else the one whose identity was kept. Without either
+// it cannot be confirmed.
+func sameFolder(r *os.Root, seen os.FileInfo, id string) bool {
+	now, err := r.Stat(".")
+	if err != nil {
+		return false
+	}
+	if seen != nil {
+		return os.SameFile(now, seen)
+	}
+	return id != "" && store.FileID(now) == id
 }
 
 // movedMeta is what the transcript shows of a move out of a scratch folder.

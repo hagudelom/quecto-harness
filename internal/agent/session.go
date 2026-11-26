@@ -94,6 +94,10 @@ type Session struct {
 	// deleting is set while a delete takes the session and its runs, so none
 	// of them starts a turn meanwhile.
 	deleting bool
+	// leftInfo and carryInfo are the folders a move left and went to, as the
+	// move found them, for a copy run in the same process. A copy resumed
+	// after a restart has only the identities kept on disk.
+	leftInfo, carryInfo os.FileInfo
 
 	// steer is the message waiting for the running turn to pick it up. It is
 	// not part of the document: a message that outlives the turn it was typed

@@ -198,17 +198,24 @@ var repoNames = map[string]bool{".git": true, ".hg": true, ".svn": true}
 // leaves no partial file under the final name. An error is returned when src
 // cannot be walked at all, and nothing is counted then.
 func CarryScratch(src, dst string) (Carried, error) {
-	var c Carried
 	from, err := os.OpenRoot(src)
 	if err != nil {
-		return c, err
+		return Carried{}, err
 	}
 	defer from.Close()
 	to, err := os.OpenRoot(dst)
 	if err != nil {
-		return c, err
+		return Carried{}, err
 	}
 	defer to.Close()
+	return CarryRoots(from, to)
+}
+
+// CarryRoots is CarryScratch between two folders already open, so a caller
+// that checked which folders they are copies between those very ones.
+func CarryRoots(from, to *os.Root) (Carried, error) {
+	var c Carried
+	var err error
 	var total int64
 	entries := 0
 	err = fs.WalkDir(from.FS(), ".", func(rel string, d fs.DirEntry, err error) error {

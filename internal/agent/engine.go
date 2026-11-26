@@ -950,7 +950,12 @@ func (e *Engine) reserveFamily(s *Session) ([]*Session, error) {
 	}
 	family := []*Session{s}
 	for i := 0; i < len(family); i++ {
-		for _, c := range e.runsOf(family[i].ID) {
+		runs, err := e.runsOf(family[i].ID)
+		if err != nil {
+			release(family)
+			return nil, err
+		}
+		for _, c := range runs {
 			if slices.Contains(family, c) {
 				continue
 			}
@@ -964,20 +969,24 @@ func (e *Engine) reserveFamily(s *Session) ([]*Session, error) {
 	return family, nil
 }
 
-// runsOf is every run the session launched, on disk or only in memory.
-func (e *Engine) runsOf(id string) []*Session {
+// runsOf is every run the session launched, on disk or only in memory. A run
+// the index names that cannot be read is an error, so the conversation is not
+// removed from under it.
+func (e *Engine) runsOf(id string) ([]*Session, error) {
 	var out []*Session
 	for _, child := range e.store.Children(id) {
-		if c, err := e.Get(child.ID); err == nil {
-			out = append(out, c)
+		c, err := e.Get(child.ID)
+		if err != nil {
+			return nil, fmt.Errorf("Read the run %s: %w", child.ID, err)
 		}
+		out = append(out, c)
 	}
 	for _, c := range e.liveSessions() {
 		if c.Parent == id && !slices.Contains(out, c) {
 			out = append(out, c)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // reserve marks one session as being deleted, or reports ErrBusy when it is
@@ -1012,6 +1021,13 @@ func (e *Engine) deleteOne(s *Session) error {
 	s.mu.Unlock()
 	e.StopProcesses(id, true)
 	doc, _, _, _ := s.Snapshot()
+	// A run held only in memory has no record to remove.
+	if !e.store.Has(id) {
+		e.mu.Lock()
+		delete(e.live, id)
+		e.mu.Unlock()
+		return nil
+	}
 	if err := e.store.Delete(id); err != nil {
 		s.mu.Lock()
 		s.gone = false
