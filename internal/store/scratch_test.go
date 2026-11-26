@@ -229,3 +229,27 @@ func TestRereadDoesNotBringBackASettledFile(t *testing.T) {
 		t.Errorf("has = %v, unread = %v, want the deleted session gone", s.Has(id), s.Unread())
 	}
 }
+
+// A removal confirmed and cut short is finished by the next sweep, and a
+// candidate that is not a folder is kept aside rather than put back over
+// whatever took its name.
+func TestARemovalCutShortIsFinished(t *testing.T) {
+	root := t.TempDir()
+	left := filepath.Join(root, removedPrefix+"aaaaaaaaaaaa")
+	os.MkdirAll(filepath.Join(left, "sub"), 0o700)
+	os.WriteFile(filepath.Join(left, "sub", "a.txt"), []byte("x"), 0o600)
+	now := time.Now()
+	Sweep(root, nil, now.Add(-30*24*time.Hour), now)
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("a confirmed removal was not finished: %v", err)
+	}
+
+	file := filepath.Join(root, "scratch-2026-11-26-bbbbbb")
+	os.WriteFile(file, []byte("x"), 0o600)
+	if err := RemoveAside(root, file, func(os.FileInfo) bool { return true }); err == nil {
+		t.Error("a file was taken for a folder to remove")
+	}
+	if _, err := os.Lstat(file); err == nil {
+		t.Error("the file was put back under a name something else may hold")
+	}
+}

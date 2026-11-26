@@ -94,19 +94,17 @@ func resolved(path string) string {
 	}
 }
 
-// RemoveAside removes a folder in root once it is out of the way: it is first
-// renamed to a private name in root, and only that is checked with ok and
-// removed, so a folder put under the old name meanwhile is never touched. A
-// folder ok refuses is put back if its name is free, or kept aside.
+// RemoveAside removes a folder in root once it is out of the way: it is
+// first renamed to a private name in root, and only that is checked with ok.
+// A folder ok accepts is renamed again to a name the sweep finishes off, so a
+// removal cut short is completed later; one it refuses is put back if it is a
+// folder, which a rename cannot put over a folder holding anything, and kept
+// aside otherwise. A folder put under the old name meanwhile is never touched.
 func RemoveAside(root, dir string, ok func(fs.FileInfo) bool) error {
-	b := make([]byte, 6)
-	if _, err := rand.Read(b); err != nil {
-		return err
-	}
-	aside := filepath.Join(filepath.Dir(dir), ".removing-"+hex.EncodeToString(b))
-	if filepath.Dir(dir) != filepath.Clean(resolved(root)) && filepath.Dir(dir) != filepath.Clean(root) {
+	if parent := filepath.Dir(dir); parent != filepath.Clean(resolved(root)) && parent != filepath.Clean(root) {
 		return fmt.Errorf("%s is not in %s", dir, root)
 	}
+	aside := filepath.Join(filepath.Dir(dir), ".checking-"+randomHex())
 	if err := os.Rename(dir, aside); err != nil {
 		return err
 	}
@@ -114,13 +112,30 @@ func RemoveAside(root, dir string, ok func(fs.FileInfo) bool) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || !ok(info) {
+	if !info.IsDir() {
+		return fmt.Errorf("%s was not a folder, and is kept as %s", dir, aside)
+	}
+	if !ok(info) {
 		if os.Rename(aside, dir) != nil {
 			return fmt.Errorf("%s was not the folder to remove, and is kept as %s", dir, aside)
 		}
 		return fmt.Errorf("%s is not the folder to remove", dir)
 	}
-	return os.RemoveAll(aside)
+	done := filepath.Join(filepath.Dir(dir), removedPrefix+randomHex())
+	if err := os.Rename(aside, done); err != nil {
+		return err
+	}
+	return os.RemoveAll(done)
+}
+
+// removedPrefix starts the name of a folder whose removal was confirmed, which
+// the sweep removes whatever it holds.
+const removedPrefix = ".removed-"
+
+func randomHex() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // Sweep limits. An empty folder no conversation holds goes after an hour, one
@@ -152,6 +167,13 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 	var removed []string
 	for _, e := range entries {
 		dir := filepath.Join(real, e.Name())
+		// A removal confirmed and cut short is finished.
+		if strings.HasPrefix(e.Name(), removedPrefix) && e.IsDir() {
+			if os.RemoveAll(dir) == nil {
+				removed = append(removed, dir)
+			}
+			continue
+		}
 		m := scratchName.FindStringSubmatch(e.Name())
 		if m == nil || held[dir] {
 			continue

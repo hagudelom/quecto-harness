@@ -334,13 +334,25 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// A project that is gone has no conversations, so its sessions go with it.
 	// A running one is left alone and reported rather than killed underfoot.
+	// A session file that cannot be read may be one of them, so the project
+	// stays until it can be.
+	s.store.Reread()
+	if unread := s.store.Unread(); len(unread) > 0 {
+		writeError(w, http.StatusConflict, "A session file cannot be read ("+strings.Join(unread, ", ")+"): fix its permissions or remove it, then remove the project again")
+		return
+	}
 	removed, busy := 0, 0
 	for _, sum := range s.store.List(body.Path) {
-		if err := s.engine.Delete(sum.ID); err != nil {
+		err := s.engine.Delete(sum.ID)
+		switch {
+		case err == nil:
+			removed++
+		case errors.Is(err, agent.ErrBusy):
 			busy++
-			continue
+		default:
+			writeError(w, http.StatusInternalServerError, "Delete the session "+sum.ID+": "+err.Error()+". The project is kept")
+			return
 		}
-		removed++
 	}
 	cfg, err := s.cfg.RemoveProject(body.Path)
 	if err != nil {

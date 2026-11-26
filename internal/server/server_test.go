@@ -2732,3 +2732,25 @@ func TestAConversationWithoutAProject(t *testing.T) {
 		t.Errorf("the folder outlived the conversation: %v", err)
 	}
 }
+
+// A project whose sessions may include one that cannot be read is kept, and
+// the answer says why.
+func TestAProjectWithAnUnreadSessionIsKept(t *testing.T) {
+	f := newFixture(t)
+	bad := filepath.Join(f.cfg.Paths().Sessions, store.NewID()+".json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(f.cfg.Paths().Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.store = st
+	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "cannot be read") {
+		t.Errorf("remove = %d %s, want 409 naming the file", w.Code, w.Body.String())
+	}
+	if !f.cfg.HasProject(f.project) {
+		t.Error("the project was removed")
+	}
+}
