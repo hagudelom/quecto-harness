@@ -183,19 +183,20 @@ func TestCarryKeepsPermissionsAndLongNames(t *testing.T) {
 }
 
 // A folder that is not the one meant is put back under its name, and the one
-// meant is removed.
+// meant is removed with nothing left beside it.
 func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
-	os.Mkdir(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x"), 0o600)
-	if err := RemoveAside(root, dir, func(os.FileInfo) bool { return false }); err == nil {
-		t.Error("a folder the check refused was removed")
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
+	os.WriteFile(filepath.Join(dir, "sub", "a.txt"), []byte("x"), 0o600)
+	if err := RemoveAside(root, dir, "0:0"); err == nil {
+		t.Error("a folder with another identity was removed")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "sub", "a.txt")); err != nil {
 		t.Errorf("the refused folder was not put back: %v", err)
 	}
-	if err := RemoveAside(root, dir, func(os.FileInfo) bool { return true }); err != nil {
+	info, _ := os.Lstat(dir)
+	if err := RemoveAside(root, dir, FileID(info)); err != nil {
 		t.Fatal(err)
 	}
 	if entries, _ := os.ReadDir(root); len(entries) != 0 {
@@ -230,31 +231,34 @@ func TestRereadDoesNotBringBackASettledFile(t *testing.T) {
 	}
 }
 
-// A removal confirmed and cut short is finished by the next sweep, and a
-// candidate that is not a folder is kept aside rather than put back over
-// whatever took its name.
+// A removal cut short is finished by the next sweep for the folder whose
+// identity was written down; one without it, one only named like it, and one
+// a session names stay. A candidate that is not a folder is kept aside rather
+// than put back over whatever took its name.
 func TestARemovalCutShortIsFinished(t *testing.T) {
 	root := t.TempDir()
-	left := filepath.Join(root, removedPrefix+"aaaaaaaaaaaa")
+	left := filepath.Join(root, removalPrefix+"aaaaaaaaaaaa")
 	os.MkdirAll(filepath.Join(left, "sub"), 0o700)
 	os.WriteFile(filepath.Join(left, "sub", "a.txt"), []byte("x"), 0o600)
 	info, _ := os.Lstat(left)
 	os.WriteFile(left+".id", []byte(FileID(info)), 0o600)
-	// One with the name but no identity written down was never confirmed.
-	unconfirmed := filepath.Join(root, removedPrefix+"dddddddddddd")
-	os.Mkdir(unconfirmed, 0o700)
-	now := time.Now()
-	Sweep(root, nil, now.Add(-30*24*time.Hour), now)
-	if _, err := os.Stat(left); !os.IsNotExist(err) {
-		t.Errorf("a confirmed removal was not finished: %v", err)
+	unconfirmed := filepath.Join(root, removalPrefix+"dddddddddddd")
+	foreign := filepath.Join(root, ".removal-notas")
+	claimed := filepath.Join(root, removalPrefix+"cccccccccccc")
+	for _, d := range []string{unconfirmed, foreign, claimed} {
+		os.Mkdir(d, 0o700)
 	}
-	// A folder that only looks like one, and one a session names, stay.
-	foreign := filepath.Join(root, ".removed-notas")
-	claimed := filepath.Join(root, removedPrefix+"cccccccccccc")
-	os.Mkdir(foreign, 0o700)
-	os.Mkdir(claimed, 0o700)
+	cinfo, _ := os.Lstat(claimed)
+	os.WriteFile(claimed+".id", []byte(FileID(cinfo)), 0o600)
+	now := time.Now()
 	Sweep(root, []string{claimed}, now.Add(-30*24*time.Hour), now)
-	for _, d := range []string{foreign, claimed, unconfirmed} {
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("a removal cut short was not finished: %v", err)
+	}
+	if _, err := os.Stat(left + ".id"); !os.IsNotExist(err) {
+		t.Errorf("its identity file was left: %v", err)
+	}
+	for _, d := range []string{unconfirmed, foreign, claimed} {
 		if _, err := os.Stat(d); err != nil {
 			t.Errorf("%s was removed: %v", filepath.Base(d), err)
 		}
@@ -262,7 +266,8 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 
 	file := filepath.Join(root, "scratch-2026-11-26-bbbbbb")
 	os.WriteFile(file, []byte("x"), 0o600)
-	if err := RemoveAside(root, file, func(os.FileInfo) bool { return true }); err == nil {
+	finfo, _ := os.Lstat(file)
+	if err := RemoveAside(root, file, FileID(finfo)); err == nil {
 		t.Error("a file was taken for a folder to remove")
 	}
 	if _, err := os.Lstat(file); err == nil {

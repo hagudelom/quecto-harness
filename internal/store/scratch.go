@@ -94,70 +94,80 @@ func resolved(path string) string {
 	}
 }
 
-// RemoveAside removes a folder in root once it is out of the way: it is
-// first renamed to a private name in root, and only that is checked with ok.
-// A folder ok accepts is renamed again to a name the sweep finishes off, so a
-// removal cut short is completed later; one it refuses is put back if it is a
-// folder, which a rename cannot put over a folder holding anything, and kept
-// aside otherwise. A folder put under the old name meanwhile is never touched.
-func RemoveAside(root, dir string, ok func(fs.FileInfo) bool) error {
+// RemoveAside removes the folder dir in root, which has to be the one with
+// identity id. The identity is written down first, beside the private name
+// the folder is then renamed to, so a removal cut short at any point is
+// finished by the sweep, and nothing is moved if it cannot be written. The
+// folder moved aside is opened, checked as it is open, and emptied through
+// that handle; the empty folder is then taken with a call that removes only
+// an empty folder. A folder put under either name meanwhile is never removed.
+// One that fails the check is put back if its name is free, or kept aside.
+func RemoveAside(root, dir, id string) error {
 	if parent := filepath.Dir(dir); parent != filepath.Clean(resolved(root)) && parent != filepath.Clean(root) {
 		return fmt.Errorf("%s is not in %s", dir, root)
 	}
-	aside := filepath.Join(filepath.Dir(dir), ".checking-"+randomHex())
-	if err := os.Rename(dir, aside); err != nil {
+	if id == "" {
+		return fmt.Errorf("the identity of %s is not known, so it is kept", dir)
+	}
+	aside := filepath.Join(filepath.Dir(dir), removalPrefix+randomHex())
+	if err := os.WriteFile(aside+".id", []byte(id), 0o600); err != nil {
 		return err
 	}
-	info, err := os.Lstat(aside)
+	if err := os.Rename(dir, aside); err != nil {
+		os.Remove(aside + ".id")
+		return err
+	}
+	err := purge(aside, id)
+	if errors.Is(err, errNotTheFolder) {
+		if os.Rename(aside, dir) == nil {
+			os.Remove(aside + ".id")
+			return fmt.Errorf("%s is not the folder to remove", dir)
+		}
+		return fmt.Errorf("%s was not the folder to remove, and is kept as %s", dir, aside)
+	}
+	return err
+}
+
+// errNotTheFolder is a folder whose identity is not the one written down.
+var errNotTheFolder = errors.New("the folder is not the one to remove")
+
+// purge empties and removes the folder at path if, opened, it has identity
+// id, then drops the identity file. What is removed is reached through the
+// open folder, so a swap of the name meanwhile changes nothing.
+func purge(path, id string) error {
+	r, err := os.OpenRoot(path)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s was not a folder, and is kept as %s", dir, aside)
+	info, err := r.Stat(".")
+	if err != nil || FileID(info) != id {
+		r.Close()
+		return errNotTheFolder
 	}
-	if !ok(info) {
-		if os.Rename(aside, dir) != nil {
-			return fmt.Errorf("%s was not the folder to remove, and is kept as %s", dir, aside)
-		}
-		return fmt.Errorf("%s is not the folder to remove", dir)
-	}
-	// The confirmed folder's identity is written beside it first, so a sweep
-	// after a restart finishes only the folder this confirmed.
-	id := FileID(info)
-	done := filepath.Join(filepath.Dir(dir), removedPrefix+randomHex())
-	if id != "" {
-		if err := os.WriteFile(done+".id", []byte(id), 0o600); err != nil {
-			return err
+	entries, err := fs.ReadDir(r.FS(), ".")
+	if err == nil {
+		for _, e := range entries {
+			if rerr := r.RemoveAll(e.Name()); rerr != nil && err == nil {
+				err = rerr
+			}
 		}
 	}
-	if err := os.Rename(aside, done); err != nil {
-		os.Remove(done + ".id")
+	r.Close()
+	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(done); err != nil {
+	if err := removeEmptyDir(path); err != nil {
 		return err
 	}
-	os.Remove(done + ".id")
+	os.Remove(path + ".id")
 	return nil
 }
 
-// removedPrefix starts the name of a folder whose removal was confirmed, which
-// the sweep removes whatever it holds.
-const removedPrefix = ".removed-"
+// removalPrefix starts the private name of a folder being removed.
+const removalPrefix = ".removal-"
 
-// confirmed reports whether a folder named for a removal is the one whose
-// identity RemoveAside wrote beside it.
-func confirmed(dir string) bool {
-	want, err := os.ReadFile(dir + ".id")
-	if err != nil || len(want) == 0 {
-		return false
-	}
-	info, err := os.Lstat(dir)
-	return err == nil && info.IsDir() && FileID(info) == string(want)
-}
-
-// removedName is the whole name RemoveAside gives a confirmed removal.
-var removedName = regexp.MustCompile(`^\.removed-[0-9a-f]{12}$`)
+// removalName is the whole name RemoveAside gives a folder it removes.
+var removalName = regexp.MustCompile(`^\.removal-[0-9a-f]{12}$`)
 
 func randomHex() string {
 	b := make([]byte, 6)
@@ -194,11 +204,10 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 	var removed []string
 	for _, e := range entries {
 		dir := filepath.Join(real, e.Name())
-		// A removal this harness confirmed and that was cut short is finished,
-		// when the folder is the one whose identity it wrote down.
-		if removedName.MatchString(e.Name()) && e.IsDir() && !held[dir] {
-			if confirmed(dir) && os.RemoveAll(dir) == nil {
-				os.Remove(dir + ".id")
+		// A removal cut short is finished, for the folder whose identity was
+		// written down before it was moved.
+		if removalName.MatchString(e.Name()) && e.IsDir() && !held[dir] {
+			if id, err := os.ReadFile(dir + ".id"); err == nil && len(id) > 0 && purge(dir, string(id)) == nil {
 				removed = append(removed, dir)
 			}
 			continue
@@ -226,8 +235,7 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 		} else if latest, ok := newest(dir); !ok || now.Sub(latest) < sweepFull {
 			continue
 		}
-		check := func(now fs.FileInfo) bool { return os.SameFile(now, info) }
-		if err := RemoveAside(real, dir, check); err == nil {
+		if err := RemoveAside(real, dir, FileID(info)); err == nil {
 			removed = append(removed, dir)
 		}
 	}

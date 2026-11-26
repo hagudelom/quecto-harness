@@ -2796,3 +2796,21 @@ func TestRemovingALinkedEntryLeavesTheOther(t *testing.T) {
 		t.Errorf("the other project's session was deleted: %v", err)
 	}
 }
+
+// A path that leads to a folder two entries lead to names neither.
+func TestAnAmbiguousAliasRemovesNothing(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	a, c := filepath.Join(dir, "a"), filepath.Join(dir, "c")
+	os.Symlink(f.project, a)
+	os.Symlink(f.project, c)
+	if _, err := f.cfg.Update(func(cfg *config.Config) { cfg.Projects = append(cfg.Projects, a) }); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": c}); w.Code != http.StatusNotFound {
+		t.Errorf("an ambiguous alias = %d %s, want 404", w.Code, w.Body.String())
+	}
+	if !f.cfg.HasProject(f.project) {
+		t.Error("a project was removed")
+	}
+}

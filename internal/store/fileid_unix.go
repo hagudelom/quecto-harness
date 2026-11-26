@@ -18,3 +18,7 @@ func FileID(info os.FileInfo) string {
 	}
 	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
 }
+
+// removeEmptyDir removes path only if it is an empty folder, never a file
+// or a folder with anything in it.
+func removeEmptyDir(path string) error { return syscall.Rmdir(path) }

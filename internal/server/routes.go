@@ -343,9 +343,13 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(projects, filepath.Clean(body.Path)) {
 			project = filepath.Clean(body.Path)
 		} else if real, err := config.ResolveProject(body.Path); err == nil {
+			// Each entry is resolved too, so two entries that lead to the same
+			// folder make the request ambiguous rather than pick one.
 			var found []string
 			for _, p := range projects {
 				if p == real {
+					found = append(found, p)
+				} else if r, err := config.ResolveProject(p); err == nil && r == real {
 					found = append(found, p)
 				}
 			}
