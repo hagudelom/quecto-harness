@@ -454,8 +454,8 @@ func TestAReplacedScratchFolderIsNotCopied(t *testing.T) {
 	}
 }
 
-// A run whose file could not be read at start, and was loaded later, goes
-// with its conversation, record and all.
+// A run whose file could not be read at start, and reads now, goes with its
+// conversation, record and all, though nothing opened it.
 func TestADeleteTakesARunTheIndexMissed(t *testing.T) {
 	h := scratchHarness(t)
 	p := h.session(t)
@@ -470,9 +470,7 @@ func TestADeleteTakesARunTheIndexMissed(t *testing.T) {
 	os.Chmod(file, 0)
 	e := h.reopen(t)
 	os.Chmod(file, 0o600)
-	if _, err := e.Get(run.ID); err != nil {
-		t.Fatal(err)
-	}
+	// Nothing opens the run: the delete finds it.
 	if err := e.Delete(p.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -546,5 +544,28 @@ func TestADeleteTakesEveryRunOrNone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.paths.Sessions, p.ID+".json")); err != nil {
 		t.Errorf("the conversation's record went: %v", err)
+	}
+}
+
+// Deleting a conversation leaves a folder that was put in place of the one
+// made for it.
+func TestADeleteLeavesAFolderPutInPlaceOfTheScratch(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir + "-old") })
+	os.Mkdir(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "theirs.txt"), []byte("x"), 0o600)
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "theirs.txt")); err != nil {
+		t.Errorf("the folder put in its place was removed: %v", err)
 	}
 }

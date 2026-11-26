@@ -88,11 +88,25 @@ func (e *Engine) claims() ([]string, bool) {
 	return claims, ok
 }
 
-// removeScratch deletes the scratch folder a deleted conversation worked in.
-// It is left while any session names it, and while a session file cannot be
-// read, since that one may.
-func (e *Engine) removeScratch(dir string) {
+// removeScratch deletes the scratch folder a deleted conversation worked in,
+// when it is still the folder made for it: the one this process saw, or the
+// one with the identity kept. It is left while any session names it, while a
+// session file cannot be read, since that one may, and when it cannot be
+// confirmed as the same folder.
+func (e *Engine) removeScratch(dir string, made os.FileInfo, madeID string) {
 	if !store.IsScratch(e.scratch, dir) {
+		return
+	}
+	now, err := os.Lstat(dir)
+	if err != nil {
+		return
+	}
+	same := made != nil && os.SameFile(now, made)
+	if made == nil {
+		same = madeID != "" && store.FileID(now) == madeID
+	}
+	if !same {
+		log.Printf("%s is left behind: it is not the folder made for the conversation", dir)
 		return
 	}
 	claims, ok := e.claims()
@@ -138,6 +152,7 @@ func (e *Engine) Sweep(ctx context.Context) {
 // sweepOnce is one pass. Nothing is removed while a session file cannot be
 // read, since that one may hold any folder.
 func (e *Engine) sweepOnce(now time.Time) []string {
+	e.store.Reread()
 	claims, ok := e.claims()
 	if !ok {
 		log.Printf("scratch sweep skipped: a session file could not be read")

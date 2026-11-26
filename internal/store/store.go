@@ -286,9 +286,10 @@ type Sessions struct {
 	mu    sync.RWMutex
 	index map[string]Summary
 	locks map[string]*sync.Mutex
-	// unread counts the session files Open could not read. While any is
-	// left, no folder can be shown to belong to no conversation.
-	unread int
+	// unread names the session files Open could not read. While any is left,
+	// no folder can be shown to belong to no conversation; Reread tries them
+	// again.
+	unread map[string]bool
 }
 
 var (
@@ -301,7 +302,7 @@ func Open(dir string) (*Sessions, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("Create %s: check the permissions on its parent", dir)
 	}
-	s := &Sessions{dir: dir, index: map[string]Summary{}, locks: map[string]*sync.Mutex{}}
+	s := &Sessions{dir: dir, index: map[string]Summary{}, locks: map[string]*sync.Mutex{}, unread: map[string]bool{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
@@ -314,13 +315,13 @@ func Open(dir string) (*Sessions, error) {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
-			s.unread++
+			s.unread[e.Name()] = true
 			continue
 		}
 		var sess Session
 		if err := json.Unmarshal(raw, &sess); err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
-			s.unread++
+			s.unread[e.Name()] = true
 			continue
 		}
 		if sess.ID == "" {
@@ -363,7 +364,37 @@ func (s *Sessions) Claims() (claims []string, ok bool) {
 			}
 		}
 	}
-	return claims, s.unread == 0
+	return claims, len(s.unread) == 0
+}
+
+// Reread tries again the session files Open could not read, and indexes the
+// ones that read now.
+func (s *Sessions) Reread() {
+	s.mu.Lock()
+	names := make([]string, 0, len(s.unread))
+	for n := range s.unread {
+		names = append(names, n)
+	}
+	s.mu.Unlock()
+	for _, name := range names {
+		raw, err := os.ReadFile(filepath.Join(s.dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			s.mu.Lock()
+			delete(s.unread, name)
+			s.mu.Unlock()
+			continue
+		}
+		var sess Session
+		if err != nil || json.Unmarshal(raw, &sess) != nil || sess.ID == "" {
+			continue
+		}
+		s.mu.Lock()
+		delete(s.unread, name)
+		if _, known := s.index[sess.ID]; !known {
+			s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+		}
+		s.mu.Unlock()
+	}
 }
 
 // newerFirst is the listing order, newest session first.

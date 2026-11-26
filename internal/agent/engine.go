@@ -922,11 +922,17 @@ func (e *Engine) Delete(id string) error {
 	// reserved first, then each run as it is found, so none starts a turn while
 	// the others are removed; the runs go before the conversation that names
 	// them.
+	// A run whose file could not be read at start may read now, and has to
+	// be found to go with its conversation.
+	e.store.Reread()
 	family, err := e.reserveFamily(s)
 	if err != nil {
 		return err
 	}
 	project, scratch := s.Where()
+	s.mu.Lock()
+	made, madeID := s.scratchInfo, s.ScratchID
+	s.mu.Unlock()
 	for i := len(family) - 1; i >= 0; i-- {
 		if err := e.deleteOne(family[i]); err != nil {
 			release(family[:i+1])
@@ -934,7 +940,7 @@ func (e *Engine) Delete(id string) error {
 		}
 	}
 	if scratch && s.Parent == "" {
-		e.removeScratch(project)
+		e.removeScratch(project, made, madeID)
 	}
 	return nil
 }
