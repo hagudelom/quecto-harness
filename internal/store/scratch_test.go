@@ -192,9 +192,15 @@ func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
 	if err := RemoveAside(root, dir, "0:0"); err == nil {
 		t.Error("a folder with another identity was removed")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "sub", "a.txt")); err != nil {
-		t.Errorf("the refused folder was not put back: %v", err)
+	// The refused folder is kept aside, whole, and out of the sweep's reach.
+	kept, _ := filepath.Glob(filepath.Join(root, removalPrefix+"*", "sub", "a.txt"))
+	ids, _ := filepath.Glob(filepath.Join(root, "*.id"))
+	if len(kept) != 1 || len(ids) != 0 {
+		t.Fatalf("kept = %v, identity files = %v", kept, ids)
 	}
+	os.RemoveAll(filepath.Dir(filepath.Dir(kept[0])))
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
+	os.WriteFile(filepath.Join(dir, "sub", "a.txt"), []byte("x"), 0o600)
 	info, _ := os.Lstat(dir)
 	if err := RemoveAside(root, dir, FileID(info)); err != nil {
 		t.Fatal(err)
@@ -272,5 +278,25 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	}
 	if _, err := os.Lstat(file); err == nil {
 		t.Error("the file was put back under a name something else may hold")
+	}
+}
+
+// A folder moved out of the root with a link left in its place is not
+// emptied, though the link leads to the same folder.
+func TestPurgeDoesNotFollowALinkOut(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	dir := filepath.Join(outside, "moved")
+	os.Mkdir(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("x"), 0o600)
+	info, _ := os.Lstat(dir)
+	aside := filepath.Join(root, removalPrefix+"eeeeeeeeeeee")
+	if err := os.Symlink(dir, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := purge(aside, FileID(info)); err == nil {
+		t.Error("a link out of the root was purged")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
+		t.Errorf("the folder the link leads to was emptied: %v", err)
 	}
 }

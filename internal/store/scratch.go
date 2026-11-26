@@ -119,10 +119,9 @@ func RemoveAside(root, dir, id string) error {
 	}
 	err := purge(aside, id)
 	if errors.Is(err, errNotTheFolder) {
-		if os.Rename(aside, dir) == nil {
-			os.Remove(aside + ".id")
-			return fmt.Errorf("%s is not the folder to remove", dir)
-		}
+		// It stays aside, out of the sweep's reach, rather than go back under a
+		// name something else may hold by now.
+		os.Remove(aside + ".id")
 		return fmt.Errorf("%s was not the folder to remove, and is kept as %s", dir, aside)
 	}
 	return err
@@ -132,10 +131,20 @@ func RemoveAside(root, dir, id string) error {
 var errNotTheFolder = errors.New("the folder is not the one to remove")
 
 // purge empties and removes the folder at path if, opened, it has identity
-// id, then drops the identity file. What is removed is reached through the
-// open folder, so a swap of the name meanwhile changes nothing.
+// id, then drops the identity file. The folder is opened through its parent,
+// which refuses a link that leads out of the parent, and what is removed is
+// reached through the open folder, so a swap of the name meanwhile changes
+// nothing. The last step removes the name only if it is an empty folder.
 func purge(path, id string) error {
-	r, err := os.OpenRoot(path)
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if info, err := parent.Lstat(filepath.Base(path)); err != nil || !info.IsDir() {
+		return errNotTheFolder
+	}
+	r, err := parent.OpenRoot(filepath.Base(path))
 	if err != nil {
 		return err
 	}
