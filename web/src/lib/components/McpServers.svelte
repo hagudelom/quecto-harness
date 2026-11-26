@@ -107,10 +107,14 @@
     return out;
   }
 
+  /** Fields that choose among the tools a test listed, which leave that list
+      standing. Anything else changes the server, and the list goes. */
+  const choiceFields = new Set(["allow", "enabled_tools", "disabled_tools"]);
+
   function edit(patch: Partial<McpServerRecord>) {
     if (!draft) return;
     draft = { ...draft, ...patch };
-    probe = null;
+    if (!Object.keys(patch).every((k) => choiceFields.has(k))) probe = null;
   }
 
   /** Answers whether it is alright to move off what is on screen. */

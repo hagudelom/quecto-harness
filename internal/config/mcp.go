@@ -260,20 +260,14 @@ func (s *Store) SetMCP(servers []MCPServer) ([]MCPServer, error) {
 	return cloneServers(s.mcp), nil
 }
 
-// MCPAllows reports whether the tool sent under a wire name is on its
-// server's allow list. The name is matched by rebuilding it, since the wire
-// form of a tool name cannot be read back.
-func (s *Store) MCPAllows(wire string) bool {
+// MCPAllows reports whether a server's tool, by the names configured, is on
+// that server's allow list.
+func (s *Store) MCPAllows(server, tool string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, srv := range s.mcp {
-		if !strings.HasPrefix(wire, mcp.WirePrefix+srv.Name+"__") {
-			continue
-		}
-		for _, t := range srv.Allow {
-			if w, ok := mcp.WireName(srv.Name, t); ok && w == wire {
-				return true
-			}
+		if srv.Name == server {
+			return srv.Allows(tool)
 		}
 	}
 	return false

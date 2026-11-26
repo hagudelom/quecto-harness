@@ -119,11 +119,8 @@ func (b *Broker) Evaluate(project, tool, command, path string, outside bool, mod
 	}
 	auto := mode == config.ModeAllowlist
 	if mcp.IsWire(tool) {
-		// What an MCP tool does is the server's business, so it is shown
-		// before it runs unless the user put it on the server's allow list.
-		if auto && b.cfg.MCPAllows(tool) {
-			return ActionAllow
-		}
+		// A wire name alone cannot say which tool it is; EvaluateMCP is
+		// asked with the tool the turn offered.
 		return ActionPrompt
 	}
 	switch tool {
@@ -168,6 +165,20 @@ func (b *Broker) Evaluate(project, tool, command, path string, outside bool, mod
 			return ActionAllow
 		}
 		return ActionPrompt
+	}
+	return ActionPrompt
+}
+
+// EvaluateMCP is Evaluate for a tool an MCP server offered, by the server
+// and the tool's name as configured, not the name it was sent under: what an
+// MCP tool does is the server's business, so it is shown before it runs
+// unless the user put it on the server's allow list.
+func (b *Broker) EvaluateMCP(server, tool string, mode config.Mode) Action {
+	switch {
+	case mode == config.ModeFull:
+		return ActionAllow
+	case mode == config.ModeAllowlist && b.cfg.MCPAllows(server, tool):
+		return ActionAllow
 	}
 	return ActionPrompt
 }
