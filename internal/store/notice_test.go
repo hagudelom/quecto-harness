@@ -174,3 +174,126 @@ func TestAConfirmedMoveIsNotListedWhenItsOrderStays(t *testing.T) {
 		t.Fatalf("Storage = %+v, %v", listed, err)
 	}
 }
+
+// pendingMove orders a folder removed and moves it into a trash whose entry
+// cannot be read back, which leaves its order waiting with a notice.
+func pendingMove(t *testing.T, l *ScratchLedger, root string) string {
+	t.Helper()
+	dir := deletedOrder(t, l, root, time.Now().Add(time.Minute))
+	onLstatMoved(t, func(string) (os.FileInfo, error) { return nil, os.ErrPermission })
+	if _, err := l.Remove(dir, time.Now()); RetainedFolder(err) == nil || !RetainedFolder(err).Waiting {
+		t.Fatalf("Removal = %v", err)
+	}
+	return dir
+}
+
+func unreadable(t *testing.T, path string) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("Requires an unprivileged account")
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o600) })
+}
+
+// A move waiting for its check keeps its records, and stays listed, while its
+// notice cannot be read.
+func TestAnUnreadableNoticeKeepsAPendingMove(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := pendingMove(t, l, root)
+	unreadable(t, l.failurePath(dir))
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	for _, record := range []string{l.ownerPath(dir), l.orderPath(dir), l.failurePath(dir)} {
+		if _, err := os.Lstat(record); err != nil {
+			t.Fatalf("%s is gone: %v", record, err)
+		}
+	}
+	if notice := onlyNotice(t, l); notice.Path != dir || notice.Record != l.failurePath(dir) || !notice.Waiting {
+		t.Fatalf("Notice = %+v", notice)
+	}
+}
+
+// A move waiting for its check stays listed when its owner record or order
+// is removed by hand, since its notice still says where the folder went.
+func TestAPendingMoveWithARecordRemovedStaysListed(t *testing.T) {
+	for _, removed := range []string{"owner", "order"} {
+		t.Run(removed, func(t *testing.T) {
+			useTrash(t)
+			root := t.TempDir()
+			l := NewScratchLedger(t.TempDir(), root, "store")
+			dir := pendingMove(t, l, root)
+			record := l.ownerPath(dir)
+			if removed == "order" {
+				record = l.orderPath(dir)
+			}
+			if err := os.Remove(record); err != nil {
+				t.Fatal(err)
+			}
+			notice := onlyNotice(t, l)
+			if notice.Trash == "" || !strings.Contains(notice.Reason, removed) {
+				t.Fatalf("Notice = %+v", notice)
+			}
+		})
+	}
+}
+
+// A notice of a file a copy moved to the trash that cannot be read is listed
+// with its path, and the sweep keeps it.
+func TestAnUnreadableFileNoticeIsListed(t *testing.T) {
+	useTrash(t)
+	state := t.TempDir()
+	l := NewScratchLedger(state, t.TempDir(), "store")
+	notice := filepath.Join(state, "scratch-2026-11-27-abcdef.0123456789abcdef01234567"+copyTrashSuffix)
+	writeFile(t, notice, `{"order":{"folder":"x"}}`)
+	unreadable(t, notice)
+	if got := onlyNotice(t, l); got.Record != notice || !got.File {
+		t.Fatalf("Notice = %+v", got)
+	}
+	l.Sweep(nil, time.Now())
+	if _, err := os.Lstat(notice); err != nil {
+		t.Fatalf("The notice is gone: %v", err)
+	}
+}
+
+// A folder kept for a change whose notice is damaged gets its notice back
+// from its owner record, stays listed, and its records go once it is gone.
+func TestADamagedKeptNoticeIsWrittenAgain(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(-time.Minute))
+	writeFile(t, filepath.Join(dir, "later"), "written after the delete")
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	writeFile(t, l.failurePath(dir), "{")
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	if notice := onlyNotice(t, l); notice.Path != dir || !notice.Kept || notice.Record != "" {
+		t.Fatalf("Notice = %+v", notice)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	if _, err := os.Lstat(l.ownerPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("The owner record outlived the folder: %v", err)
+	}
+}
+
+// A folder whose owner record and notice are both damaged is still listed,
+// by its name under the root, with the notice to repair.
+func TestAFolderWithItsOwnerAndNoticeDamagedIsListed(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(-time.Minute))
+	writeFile(t, filepath.Join(dir, "later"), "written after the delete")
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	writeFile(t, l.failurePath(dir), "{")
+	writeFile(t, l.ownerPath(dir), "{")
+	if notice := onlyNotice(t, l); notice.Path != filepath.Join(root, filepath.Base(dir)) || notice.Record != l.failurePath(dir) {
+		t.Fatalf("Notice = %+v", notice)
+	}
+}
