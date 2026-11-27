@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/git"
 )
@@ -79,4 +81,44 @@ func TestGitRoutes(t *testing.T) {
 	if w := f.do(t, "GET", "/api/git?project=/nowhere", nil); w.Code != http.StatusNotFound {
 		t.Errorf("an unknown project = %d", w.Code)
 	}
+}
+
+// A commit draft asked for while the conversation moves reads the folder
+// under the session's lock, so the detector finds no race with the move.
+func TestADraftDuringAMoveReadsTheFolderSafely(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch-workspaces"))
+	if w := f.do(t, "PUT", "/api/config", map[string]any{"permissions": "full"}); w.Code != http.StatusOK {
+		t.Fatalf("config = %d: %s", w.Code, w.Body.String())
+	}
+	id, _ := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))["id"].(string)
+	f.waitIdle(t, id)
+	f.nextFrames(
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"change_directory","arguments":`+
+			strconv.Quote(`{"path":`+strconv.Quote(f.project)+`}`)+`}}]}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	)
+	f.setFrames(`data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`, `data: [DONE]`)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			f.do(t, "POST", "/api/sessions/"+id+"/git/draft", map[string]any{})
+			if sess, err := f.engine.Get(id); err == nil {
+				if p, _ := sess.Where(); p == f.project {
+					return
+				}
+			}
+		}
+	}()
+	if w := f.do(t, "POST", "/api/sessions/"+id+"/message", map[string]string{"text": "move"}); w.Code != http.StatusAccepted {
+		t.Fatalf("message = %d: %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the conversation did not move")
+	}
+	f.waitIdle(t, id)
 }

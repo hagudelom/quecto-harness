@@ -242,7 +242,9 @@ func (s *Server) postGitDraft(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo, ok := s.repo(w, r, sess.Project)
+	// A move changes the folder under the session's lock.
+	project, _ := sess.Where()
+	repo, ok := s.repo(w, r, project)
 	if !ok {
 		return
 	}
