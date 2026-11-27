@@ -501,16 +501,14 @@ func (in *instance) watch(c *Client) {
 	in.failures++
 }
 
-// forget drops a client whose session the server ended. That is not the
-// server failing, so the next call starts a new session at once rather than
-// wait out a backoff.
+// forget drops a client whose session the server ended, so the next call
+// starts a new session without a backoff. A client the instance no longer
+// holds is left alone, along with whatever state replaced it.
 func (in *instance) forget(c *Client) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	if in.client == c {
 		in.client = nil
-	}
-	if in.client == nil && in.starting == nil && !in.stopping {
 		in.state, in.lastErr, in.retryAt = StateIdle, "", time.Time{}
 	}
 }

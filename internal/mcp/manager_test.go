@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -289,5 +290,46 @@ func TestManagerRenewsASessionEndedUnderAList(t *testing.T) {
 	}
 	if st := stateOf(m, "remote"); st.State != StateRunning || st.Error != "" {
 		t.Errorf("state = %+v", st)
+	}
+}
+
+// A late 404 from a client already replaced leaves the instance as the new
+// client's start left it: a refused initialize keeps its retry wait.
+func TestManagerKeepsTheWaitAfterALateEndedSession(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	ctx := context.Background()
+	if _, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"a"}`), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	in := m.instanceFor(s, "")
+	in.mu.Lock()
+	old := in.client
+	in.mu.Unlock()
+	forgetSession(h)
+	h.mu.Lock()
+	h.initStatus = http.StatusServiceUnavailable
+	h.mu.Unlock()
+	if _, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"b"}`), time.Minute); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("call with initialize refused = %v", err)
+	}
+	if _, err := old.CallTool(ctx, "echo", nil); !errors.Is(err, errSessionExpired) {
+		t.Fatalf("second call on the old client = %v", err)
+	}
+	in.forget(old)
+	if st := stateOf(m, "remote"); st.State != StateFailed {
+		t.Fatalf("state after the late 404 = %+v, want failed", st)
+	}
+	h.mu.Lock()
+	before := h.inits
+	h.mu.Unlock()
+	if _, err := m.Call(ctx, "", "remote", "echo", nil, time.Minute); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("call inside the wait = %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inits != before {
+		t.Errorf("an initialize went out inside the retry wait")
 	}
 }

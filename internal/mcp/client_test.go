@@ -252,6 +252,9 @@ type httpFake struct {
 	missing []string
 	waiting map[string]chan message
 	stale   bool
+	// initStatus, when set, is the status every initialize is refused with.
+	initStatus int
+	inits      int
 }
 
 func newHTTPFake(t *testing.T) (*httpFake, *httptest.Server) {
@@ -302,6 +305,16 @@ func (h *httpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var m message
 	_ = json.Unmarshal(raw, &m)
+	if m.Method == "initialize" {
+		h.mu.Lock()
+		h.inits++
+		refuse := h.initStatus
+		h.mu.Unlock()
+		if refuse != 0 {
+			http.Error(w, "busy", refuse)
+			return
+		}
+	}
 	if m.Method != "initialize" {
 		if stale || r.Header.Get("Mcp-Session-Id") != session {
 			http.Error(w, "unknown session", http.StatusNotFound)
