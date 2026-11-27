@@ -204,12 +204,96 @@ func newest(dir string) (time.Time, bool) {
 			ok = false
 			return nil
 		}
-		if info.ModTime().After(latest) {
-			latest = info.ModTime()
+		changed, known := changeTime(info)
+		if !known {
+			ok = false
+			return fs.SkipAll
+		}
+		if changed.After(latest) {
+			latest = changed
 		}
 		return nil
 	})
 	return latest, ok
+}
+
+// sameCopy checks that every file under src is in dst at the same path with
+// the same bytes, and that src holds nothing but folders and files.
+func sameCopy(src, dst string) error {
+	if dst == "" {
+		return errors.New("the removal order does not name where the files went")
+	}
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	return fs.WalkDir(from.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir():
+			return nil
+		case !d.Type().IsRegular():
+			return fmt.Errorf("%s is not a file the copy took", rel)
+		}
+		if !sameFile(from, to, rel) {
+			return fmt.Errorf("%s does not match its copy in %s", rel, dst)
+		}
+		return nil
+	})
+}
+
+// sameFile reports whether rel is a regular file in both roots with the same
+// bytes. A file that cannot be read is not the same.
+func sameFile(a, b *os.Root, rel string) bool {
+	open := func(r *os.Root) (*os.File, int64, bool) {
+		if info, err := r.Lstat(rel); err != nil || !info.Mode().IsRegular() {
+			return nil, 0, false
+		}
+		f, err := r.Open(rel)
+		if err != nil {
+			return nil, 0, false
+		}
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			f.Close()
+			return nil, 0, false
+		}
+		return f, info.Size(), true
+	}
+	fa, na, ok := open(a)
+	if !ok {
+		return false
+	}
+	defer fa.Close()
+	fb, nb, ok := open(b)
+	if !ok {
+		return false
+	}
+	defer fb.Close()
+	if na != nb {
+		return false
+	}
+	ba, bb := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		ka, erra := io.ReadFull(fa, ba)
+		kb, errb := io.ReadFull(fb, bb)
+		if ka != kb || !bytes.Equal(ba[:ka], bb[:kb]) {
+			return false
+		}
+		if erra == io.EOF || erra == io.ErrUnexpectedEOF {
+			return errb == erra
+		}
+		if erra != nil || errb != nil {
+			return false
+		}
+	}
 }
 
 // Copy limits for a move out of a scratch folder.

@@ -36,18 +36,15 @@ func TestMintScratchMakesAPrivateFolder(t *testing.T) {
 // folder with no record, no order, an unreadable or mismatched one, or that a
 // session claims, is kept.
 func TestSweepTakesOnlyOrderedFolders(t *testing.T) {
-	root, state := t.TempDir(), t.TempDir()
+	root, state, dest := t.TempDir(), t.TempDir(), t.TempDir()
 	l := NewScratchLedger(state, root, "1:1")
-	now := time.Now()
-	copied := now.Add(-8 * 24 * time.Hour)
+	writeFile(t, filepath.Join(dest, "a.txt"), "x")
 	mk := func(name string) string {
 		dir := filepath.Join(root, name)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(dir, "a.txt"), "x")
-		os.Chtimes(filepath.Join(dir, "a.txt"), copied.Add(-time.Hour), copied.Add(-time.Hour))
-		os.Chtimes(dir, copied.Add(-time.Hour), copied.Add(-time.Hour))
 		return dir
 	}
 	owned := func(name, session string) string {
@@ -59,39 +56,43 @@ func TestSweepTakesOnlyOrderedFolders(t *testing.T) {
 		return dir
 	}
 	order := func(dir, session, reason string, at time.Time) {
-		if err := l.Order(dir, session, reason, at); err != nil {
+		if err := l.Order(dir, session, reason, dest, at); err != nil {
 			t.Fatal(err)
 		}
 	}
 	bare := mk("scratch-2026-12-01-aaaaaa")
 	unordered := owned("scratch-2026-12-01-bbbbbb", "s1")
 	deleted := owned("scratch-2026-12-01-cccccc", "s1")
-	order(deleted, "s1", RemoveDeleted, now)
 	waiting := owned("scratch-2026-12-01-dddddd", "s1")
-	order(waiting, "s1", RemoveCopied, now.Add(-time.Hour))
 	done := owned("scratch-2026-12-01-eeeeee", "s1")
-	order(done, "s1", RemoveCopied, copied)
 	changed := owned("scratch-2026-12-01-ffffff", "s1")
-	order(changed, "s1", RemoveCopied, copied)
-	os.Chtimes(filepath.Join(changed, "a.txt"), copied.Add(time.Hour), copied.Add(time.Hour))
 	claimed := owned("scratch-2026-12-01-111111", "s1")
-	order(claimed, "s1", RemoveDeleted, now)
 	unreadable := owned("scratch-2026-12-01-222222", "s1")
-	order(unreadable, "s1", RemoveDeleted, now)
-	writeFile(t, l.orderPath(unreadable), "{")
 	replaced := owned("scratch-2026-12-01-333333", "s1")
-	order(replaced, "s1", RemoveDeleted, now)
+	otherStore := mk("scratch-2026-12-01-444444")
+
+	copied := time.Now()
+	now := copied.Add(8 * 24 * time.Hour)
+	order(deleted, "s1", RemoveDeleted, copied)
+	order(waiting, "s1", RemoveCopied, now.Add(-time.Hour))
+	order(done, "s1", RemoveCopied, copied)
+	order(changed, "s1", RemoveCopied, copied)
+	order(claimed, "s1", RemoveDeleted, copied)
+	order(unreadable, "s1", RemoveDeleted, copied)
+	writeFile(t, l.orderPath(unreadable), "{")
+	order(replaced, "s1", RemoveDeleted, copied)
 	os.Rename(replaced, replaced+"-old")
 	mk(filepath.Base(replaced))
-	otherStore := mk("scratch-2026-12-01-444444")
 	other := NewScratchLedger(state, root, "2:2")
 	oinfo, _ := os.Lstat(otherStore)
-	if other.Own(otherStore, "s1", oinfo) != nil || other.Order(otherStore, "s1", RemoveDeleted, now) != nil {
+	if other.Own(otherStore, "s1", oinfo) != nil || other.Order(otherStore, "s1", RemoveDeleted, "", copied) != nil {
 		t.Fatal("the other store's records were not written")
 	}
-	if err := l.Order(unordered, "s2", RemoveDeleted, now); err == nil {
+	if err := l.Order(unordered, "s2", RemoveDeleted, "", copied); err == nil {
 		t.Error("an order was given for a session that does not own the folder")
 	}
+	time.Sleep(10 * time.Millisecond)
+	writeFile(t, filepath.Join(changed, "a.txt"), "x")
 
 	removed := l.Sweep([]string{claimed}, now)
 	gone := map[string]bool{}
@@ -288,7 +289,7 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	if err := l.Own(dir, "s1", info); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Order(dir, "s1", RemoveDeleted, time.Now()); err != nil {
+	if err := l.Order(dir, "s1", RemoveDeleted, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// What a crash after the folder was set aside leaves.
@@ -359,7 +360,7 @@ func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
 	if err := l.Own(dir, "s1", info); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Order(dir, "s1", RemoveDeleted, time.Now().Add(time.Minute)); err != nil {
+	if err := l.Order(dir, "s1", RemoveDeleted, "", time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	os.Chmod(filepath.Join(dir, "sub"), 0o500)
@@ -425,7 +426,7 @@ func TestRemovalsOfOneLedgerTakeTurns(t *testing.T) {
 	if err := l.Own(dir, "s1", info); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Order(dir, "s1", RemoveDeleted, time.Now().Add(time.Minute)); err != nil {
+	if err := l.Order(dir, "s1", RemoveDeleted, "", time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	l.mu.Lock()

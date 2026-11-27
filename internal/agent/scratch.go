@@ -135,7 +135,7 @@ func (e *Engine) orderRemoval(dir, id string) (bool, error) {
 	if !store.IsScratch(e.scratch, dir) {
 		return false, nil
 	}
-	err := e.scratchLedger().Order(dir, id, store.RemoveDeleted, time.Now())
+	err := e.scratchLedger().Order(dir, id, store.RemoveDeleted, "", time.Now())
 	if errors.Is(err, store.ErrOrderNotWritten) {
 		return false, fmt.Errorf("Record that %s may be removed: check the permissions on %s: %w",
 			dir, filepath.Join(e.cfg.Paths().Home, "scratch-owners"), err)
@@ -601,7 +601,7 @@ func (e *Engine) carry(s *Session) bool {
 	// Only a folder whose every file is now in the new one may go, and only
 	// after the wait. One that keeps anything stays until the person acts.
 	if c.Complete() {
-		if err := e.scratchLedger().Order(from, s.ID, store.RemoveCopied, began); err != nil {
+		if err := e.scratchLedger().Order(from, s.ID, store.RemoveCopied, to, began); err != nil {
 			log.Printf("%s is kept: %v", from, err)
 		}
 	}

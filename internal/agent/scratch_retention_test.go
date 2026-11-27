@@ -168,3 +168,56 @@ func TestAFolderWithNoOwnerIsKept(t *testing.T) {
 		t.Errorf("a folder with no owner record went: %v", err)
 	}
 }
+
+// A copied folder whose file was rewritten with its old modification time
+// put back is kept: the sweep goes by the change time, which a restore that
+// keeps dates cannot set.
+func TestACopiedFolderRewrittenWithItsOldDateIsKept(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := s.Where()
+	note := filepath.Join(src, "note.txt")
+	writeText(t, note, "ABC")
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(note, old, old)
+	runner, _ := tools.NewRunner(src, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), h.project); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(s)
+	writeText(t, note, "XYZ")
+	os.Chtimes(note, old, old)
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
+	assertScratchNote(t, note, "XYZ")
+}
+
+// A copied folder whose copy no longer matches it is kept, whatever the
+// times say.
+func TestACopiedFolderThatNoLongerMatchesIsKept(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := s.Where()
+	writeText(t, filepath.Join(src, "note.txt"), "ABC")
+	runner, _ := tools.NewRunner(src, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), h.project); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(s)
+	writeText(t, filepath.Join(h.project, "note.txt"), "ABD")
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
+	assertScratchNote(t, filepath.Join(src, "note.txt"), "ABC")
+}

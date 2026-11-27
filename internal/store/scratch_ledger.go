@@ -47,6 +47,8 @@ type RemovalOrder struct {
 	Reason  string    `json:"reason"`
 	At      time.Time `json:"at"`
 	Aside   string    `json:"aside,omitempty"`
+	// To is the folder a copy put the files in, for an order after a copy.
+	To string `json:"to,omitempty"`
 }
 
 // ScratchLedger keeps the owner records and removal orders of the scratch
@@ -96,8 +98,9 @@ func (l *ScratchLedger) Own(folder, session string, info os.FileInfo) error {
 var ErrOrderNotWritten = errors.New("the removal order could not be written")
 
 // Order gives the sweep leave to remove folder, for session, which must be
-// the one its owner record names. A folder with no owner record gets none.
-func (l *ScratchLedger) Order(folder, session, reason string, at time.Time) error {
+// the one its owner record names. to is where a copy put its files, if one
+// did. A folder with no owner record gets no order.
+func (l *ScratchLedger) Order(folder, session, reason, to string, at time.Time) error {
 	owner, err := l.owner(folder)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -109,7 +112,7 @@ func (l *ScratchLedger) Order(folder, session, reason string, at time.Time) erro
 		return fmt.Errorf("%s was made for session %s, not %s", folder, owner.Session, session)
 	}
 	err = writeJSON(l.orderPath(folder), RemovalOrder{
-		Folder: folder, Session: session, ID: owner.ID, Store: owner.Store, Reason: reason, At: at.UTC(),
+		Folder: folder, Session: session, ID: owner.ID, Store: owner.Store, Reason: reason, At: at.UTC(), To: to,
 	})
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrOrderNotWritten, err)
@@ -191,8 +194,8 @@ func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 
 // Remove removes folder now if its removal order holds: it is bound to the
 // folder's owner record and to this store, its wait is over, the folder has
-// the identity recorded when it was made, and nothing under it changed after
-// the order. Otherwise the folder is kept and the reason returned.
+// its recorded identity, nothing under it changed after the order, and after
+// a copy each file still matches its copy. Otherwise the reason is returned.
 func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -227,6 +230,11 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	}
 	if latest, ok := newest(folder); !ok || latest.After(order.At) {
 		return errors.New("the folder changed after its removal was ordered")
+	}
+	if order.Reason == RemoveCopied {
+		if err := sameCopy(folder, order.To); err != nil {
+			return err
+		}
 	}
 	order.Aside = removalPrefix + randomHex(6)
 	if err := writeJSON(l.orderPath(folder), order); err != nil {
