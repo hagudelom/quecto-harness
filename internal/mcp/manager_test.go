@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -719,5 +721,54 @@ func TestLaunchFingerprintIsPrivateToTheCache(t *testing.T) {
 	s.Headers["Authorization"] = "rotated"
 	if digest == a.launchDigest(s, k) {
 		t.Fatal("Rotating the credential retained the fingerprint")
+	}
+}
+
+func TestCatalogKeyIsReusedAcrossStatusReads(t *testing.T) {
+	s := fakeServer("local")
+	m := newTestManager(t, s)
+	seedCache(t, m, s, "saved")
+	path := filepath.Join(m.cacheDir, ".catalog-key")
+	if err := os.Rename(path, path+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "saved" {
+			t.Fatalf("Cached catalog = %v", got)
+		}
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("Status recreated the key: %v", err)
+	}
+}
+
+func TestCatalogKeyFailureReportsTheRepairOnceAndRetries(t *testing.T) {
+	s := fakeServer("local")
+	m := newTestManager(t, s)
+	if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.cacheDir, ".catalog-key")
+	if err := os.WriteFile(path, []byte("short"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(previous)
+	for range 2 {
+		if tmp := m.prepareCache(s, keyFor(s, ""), []Tool{{Name: "saved"}}); tmp != "" {
+			t.Fatal("Published with a damaged key")
+		}
+	}
+	if !strings.Contains(out.String(), path) || strings.Count(out.String(), "MCP disk cache") != 1 {
+		t.Fatalf("Diagnostic = %q", out.String())
+	}
+	if err := os.Rename(path, path+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	seedCache(t, m, s, "recovered")
+	if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "recovered" {
+		t.Fatalf("Recovered catalog = %v", got)
 	}
 }

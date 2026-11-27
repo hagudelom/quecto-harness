@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,6 +58,10 @@ type Manager struct {
 	cacheDir string
 	logDir   string
 	version  string
+
+	keyMu            sync.Mutex
+	catalogKey       []byte
+	keyWarningLogged bool
 
 	// cacheMu orders cache publication and eviction. When both locks are
 	// needed, cacheMu is taken first.
@@ -400,19 +405,38 @@ func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error
 	}
 }
 
-// cacheKey publishes a complete private key before another process can read it.
-func (m *Manager) cacheKey() ([]byte, error) {
-	path := filepath.Join(m.cacheDir, ".catalog-key")
+// A failed key read is retried so disk caching resumes after a repair.
+func (m *Manager) cacheKey() []byte {
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+	if m.catalogKey != nil {
+		return m.catalogKey
+	}
+	key, err := loadCacheKey(m.cacheDir)
+	if err != nil {
+		if !m.keyWarningLogged {
+			log.Printf("MCP disk cache unavailable: %v. Check permissions on %s or move the damaged key aside to generate another", err, filepath.Join(m.cacheDir, ".catalog-key"))
+			m.keyWarningLogged = true
+		}
+		return nil
+	}
+	m.catalogKey = key
+	return key
+}
+
+// loadCacheKey publishes a complete private key before another process can read it.
+func loadCacheKey(dir string) ([]byte, error) {
+	path := filepath.Join(dir, ".catalog-key")
 	key, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if err = os.MkdirAll(m.cacheDir, 0700); err != nil {
+		if err = os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
 		key = make([]byte, 32)
 		if _, err = rand.Read(key); err != nil {
 			return nil, err
 		}
-		tmp, err := stageFile(m.cacheDir, key)
+		tmp, err := stageFile(dir, key)
 		if err != nil {
 			return nil, err
 		}
@@ -436,8 +460,8 @@ func (m *Manager) cacheKey() ([]byte, error) {
 }
 
 func (m *Manager) launchDigest(s Server, k instKey) string {
-	key, err := m.cacheKey()
-	if err != nil {
+	key := m.cacheKey()
+	if key == nil {
 		return ""
 	}
 	data, err := json.Marshal(launchFields(s).Spec(k.project))
