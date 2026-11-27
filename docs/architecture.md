@@ -340,7 +340,9 @@ too late to be picked up starts a turn of its own.
   its file was already unreadable at start. Every way of
   starting work (a message, a queued message, a resend, a compaction) takes the engine's lock
   and then the session's, and refuses a reserved session or an instance that is no longer
-  the live one; a queued message comes off the queue under that same lock. `Get` does not keep
+  the live one; a queued message comes off the queue under that same lock. A run's report or
+  a command's notice that reaches a reserved session waits for the delete: it is delivered
+  once if the delete fails, and goes with the session if it succeeds. `Get` does not keep
   a session it read from disk while its id is reserved or once a delete removed it. The
   reserved sessions' background commands are stopped silently and waited on, outside every
   lock, for up to 10 s; one still running after that fails the delete with nothing removed.

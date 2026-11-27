@@ -836,3 +836,87 @@ func TestAnUnknownUnreadableFileBlocksNoDelete(t *testing.T) {
 		t.Error("the unknown file went")
 	}
 }
+
+// fromRun counts the messages a launcher holds from one run.
+func fromRun(s *Session, run string) int {
+	doc, _, _, _ := s.Snapshot()
+	n := 0
+	for _, e := range doc.Entries {
+		if e.Kind == "user" && e.FromSession == run {
+			n++
+		}
+	}
+	return n
+}
+
+// A run's report that arrives while a delete holds its launcher waits for the
+// delete. Rolled back, the launcher gets it once; and nothing says busy.
+func TestAReportDuringADeleteThatFailsArrivesOnce(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt", "stream_title.txt")
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	child.mu.Lock()
+	child.Entries = append(child.Entries, store.Entry{Kind: "assistant", Role: "assistant",
+		Content: "done", InContext: true, Visible: true})
+	child.mu.Unlock()
+
+	group, err := h.engine.reserve(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.engine.report(child)
+	if n := len(h.rec.ofType("error")); n != 0 {
+		t.Errorf("%d errors published while the delete held the launcher", n)
+	}
+	if n := fromRun(parent, child.ID); n != 0 {
+		t.Fatalf("the report landed %d times during the delete", n)
+	}
+
+	h.engine.unreserve(group)
+	waitIdle(t, parent)
+	h.engine.wg.Wait()
+	if n := fromRun(parent, child.ID); n != 1 {
+		t.Fatalf("the report landed %d times after the rollback, want once", n)
+	}
+	h.engine.unreserve(group)
+	if n := fromRun(parent, child.ID); n != 1 {
+		t.Errorf("a second release delivered it again: %d", n)
+	}
+	if n := len(h.rec.ofType("error")); n != 0 {
+		t.Errorf("%d errors published", n)
+	}
+}
+
+// A report held for a launcher the delete then removes goes with it: nothing
+// is delivered, nothing is published and nothing stays held.
+func TestAReportHeldForADeletedLauncherGoesWithIt(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+
+	group, err := h.engine.reserve(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.engine.report(child)
+	for _, m := range slices.Backward(group) {
+		if err := h.engine.remove(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.engine.unreserve(group)
+	h.engine.mu.Lock()
+	held := len(h.engine.held)
+	h.engine.mu.Unlock()
+	if held != 0 {
+		t.Errorf("%d sessions still hold reports", held)
+	}
+	if n := len(h.rec.ofType("error")); n != 0 {
+		t.Errorf("%d errors published", n)
+	}
+	if onDisk(h, parent.ID) {
+		t.Error("the report wrote the launcher back")
+	}
+}

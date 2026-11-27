@@ -86,7 +86,10 @@ type Engine struct {
 	// deleted. Neither starts work or is loaded again from disk.
 	deleting map[string]bool
 	removed  map[string]bool
-	wg       sync.WaitGroup
+	// held holds the messages the harness sent to a reserved session, kept
+	// until its delete ends: delivered if it stays, dropped if it goes.
+	held map[string][]heldMessage
+	wg   sync.WaitGroup
 }
 
 func NewEngine(ctx context.Context, cfg *config.Store, st *store.Sessions, files *store.Files,
@@ -95,7 +98,7 @@ func NewEngine(ctx context.Context, cfg *config.Store, st *store.Sessions, files
 		cfg: cfg, store: st, files: files, backends: backends, searches: searches,
 		perms: pb, asks: newAsker(), hub: hub,
 		ctx: ctx, os: runtime.GOOS, live: map[string]*Session{},
-		deleting: map[string]bool{}, removed: map[string]bool{},
+		deleting: map[string]bool{}, removed: map[string]bool{}, held: map[string][]heldMessage{},
 		retry: []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 	}
 	e.procs = NewRegistry(
@@ -105,9 +108,7 @@ func NewEngine(ctx context.Context, cfg *config.Store, st *store.Sessions, files
 			if err != nil {
 				return
 			}
-			if _, err := e.deliverFrom(s, sender{Name: "Background process"}, text, nil); err != nil {
-				e.publish(session, ev("error", map[string]any{"kind": "internal", "message": err.Error()}))
-			}
+			e.handOver(s, sender{Name: "Background process"}, text)
 		},
 	)
 	return e
@@ -584,12 +585,30 @@ func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments
 	return Sent{Seq: entry.Seq}, nil
 }
 
+// heldMessage is a message the harness sent while a delete held the session.
+type heldMessage struct {
+	from sender
+	text string
+}
+
+// errHeld says a message was kept for a session a delete holds.
+var errHeld = errors.New("held until the delete ends")
+
 // lockForWork locks a session for a change that may start work, refusing one
 // a delete has reserved or an instance no longer live. The session's lock is
 // taken under the engine's, so a delete either reserves first or finds it busy.
-func (e *Engine) lockForWork(s *Session) error {
+func (e *Engine) lockForWork(s *Session) error { return e.lockOrHold(s, nil) }
+
+// lockOrHold is lockForWork that keeps m for a reserved session instead of
+// refusing it, and answers errHeld.
+func (e *Engine) lockOrHold(s *Session, m *heldMessage) error {
 	e.mu.Lock()
 	if e.deleting[s.ID] {
+		if m != nil {
+			e.held[s.ID] = append(e.held[s.ID], *m)
+			e.mu.Unlock()
+			return errHeld
+		}
 		e.mu.Unlock()
 		return ErrBusy
 	}
@@ -604,6 +623,22 @@ func (e *Engine) lockForWork(s *Session) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// handOver delivers a message the harness sends: a run's report or a notice
+// that a command ended. A session being deleted gets it once the delete fails,
+// and one already gone does not.
+func (e *Engine) handOver(s *Session, from sender, text string) {
+	err := e.lockOrHold(s, &heldMessage{from: from, text: text})
+	if errors.Is(err, errHeld) || errors.Is(err, ErrNotFound) {
+		return
+	}
+	if err == nil {
+		_, err = e.deliverLocked(s, from, text, nil)
+	}
+	if err != nil {
+		e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": err.Error()}))
+	}
 }
 
 // absorbSteer appends the queued message, so the turn carries on with it in
@@ -1124,12 +1159,26 @@ func (e *Engine) claim(s *Session, kids []*Session) ([]*Session, error) {
 }
 
 // unreserve releases what reserve took. A session that was not removed can
-// take work again.
+// take work again, starting with the messages held for it.
 func (e *Engine) unreserve(group []*Session) {
+	type due struct {
+		s    *Session
+		msgs []heldMessage
+	}
+	var deliver []due
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	for _, m := range group {
 		delete(e.deleting, m.ID)
+		if msgs := e.held[m.ID]; len(msgs) > 0 && e.live[m.ID] == m {
+			deliver = append(deliver, due{m, msgs})
+		}
+		delete(e.held, m.ID)
+	}
+	e.mu.Unlock()
+	for _, d := range deliver {
+		for _, msg := range d.msgs {
+			e.handOver(d.s, msg.from, msg.text)
+		}
 	}
 }
 
