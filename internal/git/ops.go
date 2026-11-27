@@ -493,8 +493,18 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 			continue
 		}
 		f := r.untracked(local)
-		// A link is left out rather than told as a file it is not.
+		// A link is told as git stores it, its target as the content, and
+		// what it points to is never read.
 		if f.Link {
+			abs, err := r.inside(local)
+			if err != nil {
+				continue
+			}
+			target, err := os.Readlink(abs)
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 120000\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n", local, local, local, target)
 			continue
 		}
 		if f.Binary {

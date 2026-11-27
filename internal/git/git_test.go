@@ -442,10 +442,28 @@ func TestAnUntrackedLinkIsNotFollowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(patch, "PRIVATE KEY") || strings.Contains(patch, "b/key") {
-		t.Errorf("the patch carries the link: %q", patch)
+	if strings.Contains(patch, "PRIVATE KEY") {
+		t.Errorf("the patch read what the link points to: %q", patch)
+	}
+	if !strings.Contains(patch, "b/key\nnew file mode 120000") || !strings.Contains(patch, "+"+secret+"\n") {
+		t.Errorf("the patch does not tell the link as git stores it: %q", patch)
 	}
 	if !strings.Contains(patch, "ordinary") {
 		t.Errorf("the patch lost the ordinary file: %q", patch)
+	}
+}
+
+// A new link that is the only change still gives a draft something to read.
+func TestALinkAloneMakesAPatch(t *testing.T) {
+	dir := newRepo(t)
+	if err := os.Symlink("elsewhere/target", filepath.Join(dir, "only")); err != nil {
+		t.Fatal(err)
+	}
+	patch, err := open(t, dir).Patch(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(patch, "new file mode 120000") || !strings.Contains(patch, "+elsewhere/target\n") {
+		t.Errorf("patch = %q, want the link as git stores it", patch)
 	}
 }
