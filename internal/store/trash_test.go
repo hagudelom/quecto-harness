@@ -748,3 +748,73 @@ func TestSettledFolderNamesItsDamagedNotice(t *testing.T) {
 		t.Fatalf("Listed a replacement folder: %v, %v", got, err)
 	}
 }
+
+func onLstatMoved(t *testing.T, hook func(string) (os.FileInfo, error)) {
+	saved := lstatMoved
+	lstatMoved = hook
+	t.Cleanup(func() { lstatMoved = saved })
+}
+
+// A folder moved into a trash whose contents cannot be read stays there, its
+// order waits with a notice naming both places, and the next removal that can
+// read the trash settles it.
+func TestAMoveThatCannotBeCheckedWaitsForACheck(t *testing.T) {
+	useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+	onLstatMoved(t, func(string) (os.FileInfo, error) { return nil, os.ErrPermission })
+	later := time.Now().Add(8 * 24 * time.Hour)
+	_, err := l.Remove(dir, later)
+	failure := RetainedFolder(err)
+	if failure == nil || !failure.Waiting || failure.Path != dir || failure.Trash == "" {
+		t.Fatalf("Removal = %v, %+v", err, failure)
+	}
+	if got, err := os.ReadFile(filepath.Join(failure.Trash, "note")); err != nil || string(got) != "original" {
+		t.Fatalf("The move was undone: %q, %v", got, err)
+	}
+	if listed, err := l.TrashFailures(); err != nil || len(listed) != 1 || listed[0] != *failure {
+		t.Fatalf("Storage = %v, %v", listed, err)
+	}
+	lstatMoved = os.Lstat
+	if trash, err := l.Remove(dir, later); err != nil || trash != failure.Trash || l.Trash(dir) != trash {
+		t.Fatalf("Second removal = %s, %v", trash, err)
+	}
+	if listed, _ := l.TrashFailures(); len(listed) != 0 {
+		t.Fatalf("Storage after the check = %v", listed)
+	}
+}
+
+// Another folder moved into the trash in place of the ordered one, which
+// cannot go back because its name was taken again, is listed with where it
+// is in the trash.
+func TestAForeignEntryLeftInTheTrashIsListed(t *testing.T) {
+	useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+	onRename(t, func(path string) { swapIn(t, path) })
+	onLstatMoved(t, func(path string) (os.FileInfo, error) {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return os.Lstat(path)
+	})
+	_, err := l.Remove(dir, time.Now().Add(8*24*time.Hour))
+	failure := RetainedFolder(err)
+	if failure == nil || !failure.Foreign || failure.Trash == "" {
+		t.Fatalf("Removal = %v, %+v", err, failure)
+	}
+	if got, err := os.ReadFile(filepath.Join(failure.Trash, "note")); err != nil || string(got) != "replacement" {
+		t.Fatalf("The trash holds %q, %v", got, err)
+	}
+	if listed, err := l.TrashFailures(); err != nil || len(listed) != 1 || listed[0] != *failure {
+		t.Fatalf("Storage = %v, %v", listed, err)
+	}
+	if err := os.RemoveAll(failure.Trash); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _ := l.TrashFailures(); len(listed) != 0 {
+		t.Fatalf("Storage after the entry left the trash = %v", listed)
+	}
+}

@@ -119,17 +119,44 @@ var beforeRename = func(path string) {}
 
 // movedWhole checks that the entry renamed from path to dest has identity id.
 // Another entry renamed in its place goes back under path, and the rename
-// counts as refused; one that cannot go back is named in the error.
+// counts as refused. A destination that cannot be read, or another entry that
+// cannot go back, is an UncheckedMove.
 func movedWhole(path, dest, id string, dir bool, release func()) error {
-	if info, err := os.Lstat(dest); err == nil && isEntry(info, id, dir) {
+	info, err := lstatMoved(dest)
+	if err != nil {
+		return &UncheckedMove{Path: path, Trash: dest, Err: err}
+	}
+	if isEntry(info, id, dir) {
 		return nil
 	}
-	if renameNoReplace(dest, path) != nil {
-		return fmt.Errorf("another entry took the place of %s as it was moved, and is now %s", path, dest)
+	if err := renameNoReplace(dest, path); err != nil {
+		return &UncheckedMove{Path: path, Trash: dest, Foreign: true, Err: err}
 	}
 	release()
 	return errNotTheFolder
 }
+
+// lstatMoved reads an entry just renamed into the trash. Tests replace it to
+// stand for a trash whose contents cannot be read.
+var lstatMoved = os.Lstat
+
+// UncheckedMove is a rename into the trash whose result is not known to be
+// the entry meant: Trash could not be read, or, when Foreign, holds another
+// entry that could not go back to Path.
+type UncheckedMove struct {
+	Path, Trash string
+	Foreign     bool
+	Err         error
+}
+
+func (e *UncheckedMove) Error() string {
+	if e.Foreign {
+		return fmt.Sprintf("another entry took the place of %s as it was moved, and is in the trash as %s (%v)", e.Path, e.Trash, e.Err)
+	}
+	return fmt.Sprintf("%s was moved to the trash as %s, which could not be checked (%v)", e.Path, e.Trash, e.Err)
+}
+
+func (e *UncheckedMove) Unwrap() error { return e.Err }
 
 // reserve claims name in a freedesktop trash by creating its record, which
 // fails when another item holds the name. release takes the record back.

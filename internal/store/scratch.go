@@ -559,7 +559,8 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				kept = append(kept, e.Name)
 			}
-		} else if !trashLeft(to, e.Name, e.ID, final) {
+		} else if err := trashLeft(to, e.Name, e.ID, final); err != nil {
+			log.Printf("Kept %s, left by an interrupted copy: %v", e.Name, err)
 			kept = append(kept, e.Name)
 		}
 	}
@@ -581,19 +582,18 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 }
 
 // trashLeft moves name, a file with identity id that a copy left in to, to
-// the trash under the base of final, or of name when final is empty. It
-// reports whether the file went.
-func trashLeft(to *os.Root, name, id, final string) bool {
+// the trash under the base of final, or of name when final is empty.
+func trashLeft(to *os.Root, name, id, final string) error {
 	if final == "" {
 		final = name
 	}
 	path := filepath.Join(to.Name(), name)
 	trash, err := moveFileToTrash(path, id, filepath.Join(to.Name(), final))
 	if err != nil {
-		return false
+		return err
 	}
 	log.Printf("Moved %s, left by an interrupted copy, to the trash as %s", path, trash)
-	return true
+	return nil
 }
 
 // unchanged reports whether now is the file before was, with the same size
@@ -916,8 +916,12 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 			if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
 				return
 			}
-		case !attrs && trashLeft(to, name, FileID(current), final):
-			return
+		case !attrs:
+			err := trashLeft(to, name, FileID(current), final)
+			if err == nil {
+				return
+			}
+			log.Printf("Kept %s, left by a copy that failed: %v", name, err)
 		}
 	}
 	l.kept = append(l.kept, name)

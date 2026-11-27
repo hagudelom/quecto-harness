@@ -4,6 +4,12 @@
   import CopyButton from "./CopyButton.svelte";
 
   let failures = $state<TrashFailure[] | null>(null);
+
+  function status(failure: TrashFailure): string {
+    if (failure.foreign) return "Another entry went to the trash in its place";
+    if (failure.waiting) return "Not checked yet";
+    return failure.kept ? "Kept" : "Move failed";
+  }
   let error = $state("");
 
   onMount(() => {
@@ -32,14 +38,21 @@
     <p class="text-[12px] text-muted">{error}</p>
   {/if}
   {#if failures?.length}
-    <p class="text-[12px] text-muted">Folders kept instead of moved to the trash</p>
-    {#each failures as failure (failure.path)}
+    <p class="text-[12px] text-muted">Folders to check</p>
+    {#each failures as failure, i (i)}
       <div>
         <div class="flex items-center gap-1">
           <code class="min-w-0 select-all break-all">{failure.path}</code>
           <CopyButton text={failure.path} label="Copy folder path" />
         </div>
-        <p class="break-words text-[12px] text-muted">{failure.kept ? "Kept" : "Move failed"} ({failure.reason}).</p>
+        <p class="break-words text-[12px] text-muted">{status(failure)} ({failure.reason}).</p>
+        {#if failure.trash}
+          <p class="text-[12px] text-muted">{failure.foreign ? "That entry is now in the trash at:" : "It is in the trash at:"}</p>
+          <div class="flex items-center gap-1">
+            <code class="min-w-0 select-all break-all">{failure.trash}</code>
+            <CopyButton text={failure.trash} label="Copy trash path" />
+          </div>
+        {/if}
         {#if failure.record}
           <p class="text-[12px] text-muted">Repair or remove this record:</p>
           <div class="flex items-center gap-1">
@@ -50,6 +63,6 @@
       </div>
     {/each}
   {:else if !error}
-    <p class="text-[12px] text-muted">{failures ? "No failed moves to the trash." : "Checking folder status…"}</p>
+    <p class="text-[12px] text-muted">{failures ? "No folders to check." : "Checking folder status…"}</p>
   {/if}
 </div>

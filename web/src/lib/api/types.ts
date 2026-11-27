@@ -43,6 +43,11 @@ export interface TrashFailure {
   kept?: boolean;
   /** A damaged record that holds the folder until it is repaired. */
   record?: string;
+  /** Where a move put the folder, or, with foreign, another entry it took by mistake. */
+  trash?: string;
+  /** The move happened but its result could not be checked yet. */
+  waiting?: boolean;
+  foreign?: boolean;
 }
 
 export interface DeletionPreview {
