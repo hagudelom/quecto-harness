@@ -389,3 +389,22 @@ func TestHTTPRefusesAddress(t *testing.T) {
 		t.Fatal("accepted an ftp address")
 	}
 }
+
+// A session found ended on a notification ends the client as well, so no
+// later request goes out without a session.
+func TestHTTPEndedSessionOnANotification(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	c := start(t, Spec{HTTP: &HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}}, Options{})
+	h.mu.Lock()
+	h.session = "forgotten"
+	h.mu.Unlock()
+	_ = c.send(context.Background(), message{Method: "notifications/cancelled", Params: json.RawMessage(`{}`)})
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client did not end")
+	}
+	if !c.Expired() {
+		t.Error("the client did not mark the session ended")
+	}
+}

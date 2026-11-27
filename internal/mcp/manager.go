@@ -240,6 +240,9 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 			in.forget(client)
 			if client, err = in.ensure(ctx, m); err == nil {
 				fresh, _, lerr = client.ListTools(ctx)
+			} else {
+				// The renewal failed; that is the reason worth naming.
+				lerr = err
 			}
 		}
 		if lerr == nil {
@@ -418,6 +421,13 @@ func (in *instance) ensure(ctx context.Context, m *Manager) (*Client, error) {
 		in.mu.Lock()
 		in.starting = nil
 		close(done)
+		if err != nil && ctx.Err() != nil {
+			// The caller gave up; that says nothing about the server, which
+			// stays ready for the next try.
+			in.state = StateIdle
+			in.mu.Unlock()
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			in.state, in.lastErr = StateFailed, err.Error()
 			in.retryAt = time.Now().Add(backoff[min(in.failures, len(backoff)-1)])

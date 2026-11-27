@@ -183,7 +183,13 @@ func (c *Client) send(ctx context.Context, m message) error {
 	if err != nil {
 		return err
 	}
-	return c.t.Send(ctx, frame)
+	err = c.t.Send(ctx, frame)
+	if errors.Is(err, errSessionExpired) && !c.expired.Swap(true) {
+		// A session the server forgot is gone for good, whatever was being
+		// sent: the client ends, and a new one starts with a new initialize.
+		go c.t.Close()
+	}
+	return err
 }
 
 // call sends a request and waits for its answer. When ctx ends first the
@@ -205,10 +211,6 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	}()
 	if err := c.send(ctx, message{ID: json.RawMessage(strconv.FormatInt(id, 10)), Method: method, Params: raw}); err != nil {
 		if errors.Is(err, errSessionExpired) {
-			// A session the server forgot is gone for good: the client ends,
-			// and a new one starts with a new initialize.
-			c.expired.Store(true)
-			go c.t.Close()
 			return fmt.Errorf("%w: %w", ErrClosed, err)
 		}
 		return err
