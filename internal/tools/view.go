@@ -216,11 +216,9 @@ func ListDir(root, hidden, p string) (rel string, entries []Entry, err error) {
 	return rel, entries, nil
 }
 
-// FindFiles lists files under root whose path holds every word of q, ignoring
-// case, for a reader picking a file by name. A match in the file name ranks
-// above one in its folders, and a shorter path above a longer one. The walk
-// passes over the folders grep skips and stops after scanLimit files, and
-// over anything that leads into the state folder hidden.
+// FindFiles lists files under root whose path holds every word of q in any
+// case, a match in the name and a shorter path first. It skips what grep skips
+// and the state folder, and stops after scanLimit files.
 func FindFiles(root, hidden, q string, limit int) ([]string, error) {
 	r, err := viewer(root, hidden)
 	if err != nil {

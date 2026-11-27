@@ -78,10 +78,9 @@ func (u *Uploads) Prune() {
 	}
 }
 
-// Owns reports whether path is one file Save wrote, as it wrote it: a regular
-// file, not a link, in a folder named by a file id directly under the uploads
-// folder, which is not a link either. It reads the path as given, so a name
-// that only leads there does not count.
+// Owns reports whether path, read as given, is a regular file Save wrote in a
+// file id folder directly under the uploads folder, with no link on the way.
+// A name that only leads there does not count.
 func (u *Uploads) Owns(path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false

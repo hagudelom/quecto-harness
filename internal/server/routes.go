@@ -1122,15 +1122,16 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (*agent.Session
 	return sess, true
 }
 
-// projectOK refuses, with 409, a project inside the harness state folder,
-// and with 500 one that cannot be checked. It reports whether the request may
-// go on.
+// projectOK refuses a project that overlaps the state folder with 409, one
+// whose folder is gone with 404, and one that cannot be checked with 500. It
+// reports whether the request may go on.
 func (s *Server) projectOK(w http.ResponseWriter, project string) bool {
 	return s.checked(w, s.cfg.CheckProject(project))
 }
 
-// checked answers a refused overlap with 409 and a check that could not be
-// made with 500, and reports whether the request may go on.
+// checked answers a refused overlap with 409, a folder that is gone with 404
+// and a check that could not be made with 500, and reports whether the
+// request may go on.
 func (s *Server) checked(w http.ResponseWriter, err error) bool {
 	switch {
 	case err == nil:
@@ -1166,6 +1167,8 @@ func (s *Server) outsideState(w http.ResponseWriter, path string) bool {
 	return true
 }
 
+// writeEngineError answers a refusal from the engine or a project check. A
+// project folder that is gone gets 404 and a sentence written for a person.
 func writeEngineError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrNotLast),
