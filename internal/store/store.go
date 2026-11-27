@@ -677,7 +677,12 @@ func (s *Sessions) markPending(id string) error {
 		rel = relation{Parent: sum.Parent, Project: sum.Project}
 	}
 	s.led.Cleanup[id] = rel
+	archive := s.led.Archiving
+	if match := archivePattern.FindStringSubmatch(archive); match != nil && match[1] == id {
+		s.led.Archiving = ""
+	}
 	if err := s.writeLedgerLocked(false); err != nil {
+		s.led.Archiving = archive
 		delete(s.led.Cleanup, id)
 		return err
 	}
@@ -953,6 +958,12 @@ func (s *Sessions) archive(id, aside string) error {
 		}
 		if err != nil {
 			return err
+		}
+	}
+	// The ledger has one archive slot. Retire its marker before reusing it.
+	if previous := archivePattern.FindStringSubmatch(s.led.Archiving); previous != nil {
+		if err := s.clearFailedRemoval(previous[1]); err != nil {
+			return fmt.Errorf("finish archiving %s first: %w", previous[1], err)
 		}
 	}
 	s.led.Archiving = filepath.Base(aside)

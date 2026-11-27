@@ -1353,3 +1353,80 @@ func TestLostLedgersDoNotApplyAnAmbiguousMarkerToArchivedOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestArchiveRetriesThePreviousMarker(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := NewID(), NewID()
+	for _, id := range []string{first, second} {
+		if err := os.WriteFile(s.path(id), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.markPending(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker := filepath.Join(s.dir, first+".cleanup")
+	if err := os.Mkdir(marker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(marker, "keep")
+	if err := os.WriteFile(blocker, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := s.ArchiveUnreadable(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ArchiveUnreadable(second); err == nil || !strings.Contains(err.Error(), first) {
+		t.Fatalf("Second archive = %v", err)
+	}
+	if s.led.Archiving != filepath.Base(archive) {
+		t.Fatal("Lost the first archive")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ArchiveUnreadable(second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stale marker = %v", err)
+	}
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewCleanupSupersedesArchiveOfTheSameSession(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	archive := id + ".json.unreadable-1"
+	if err := os.WriteFile(filepath.Join(s.dir, archive), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.led.Archiving = archive
+	folder, release := lockedOutput(t, s.dir, id)
+	if err := s.markPending(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recordFailedRemoval(id); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(s.dir)
+	if err != nil || !s.Pending(id) {
+		t.Fatalf("New cleanup was released: %v", err)
+	}
+	release()
+	if _, err := s.FinishCleanup(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Output remains", err)
+	}
+}
