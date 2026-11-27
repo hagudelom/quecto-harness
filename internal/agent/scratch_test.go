@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/search"
@@ -202,6 +203,16 @@ func TestAMoveIsTheLaunchersAndOfTheApprovedFolder(t *testing.T) {
 	}
 	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.paths.Scratch), ""); err == nil {
 		t.Error("the scratch root was taken as a project")
+	}
+	above := filepath.Dir(h.paths.Scratch)
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(above), ""); err == nil {
+		t.Error("a folder holding the scratch root was taken as a project")
+	}
+	if _, _, err := h.engine.directoryRequest(s, moveCall(above), config.ModeAsk); err == nil {
+		t.Error("a card was offered for a move to a folder holding the scratch root")
+	}
+	if _, err := h.engine.AdmitFolder(above); err != nil {
+		t.Errorf("a folder holding the scratch root cannot be reached: %v", err)
 	}
 }
 

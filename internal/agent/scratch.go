@@ -283,6 +283,24 @@ func (e *Engine) AdmitFolder(arg string) (string, error) {
 	return real, nil
 }
 
+// AdmitProject is AdmitFolder for a folder a conversation moves to, which
+// also may not hold the scratch folders: its tree would reach them all.
+func (e *Engine) AdmitProject(arg string) (string, error) {
+	real, err := e.AdmitFolder(arg)
+	if err != nil {
+		return "", err
+	}
+	if e.HoldsScratch(real) {
+		return "", fmt.Errorf("%s holds the folders of conversations without a project, so a conversation cannot move to it: choose a folder inside it", real)
+	}
+	return real, nil
+}
+
+// HoldsScratch reports whether dir is the scratch root or a folder above it.
+func (e *Engine) HoldsScratch(dir string) bool {
+	return store.InScratchRoot(dir, e.scratch)
+}
+
 // directoryRequest builds the card for a directory tool, or reports that the
 // call needs none. refused is why a folder that cannot be used is turned
 // down without a card, outside full mode, so the tool never resolves it
@@ -300,7 +318,11 @@ func (e *Engine) directoryRequest(s *Session, call llm.ToolCall, mode config.Mod
 	case call.Function.Name == "change_directory" && s.Parent != "", mode == config.ModeFull:
 		return req, false, nil
 	}
-	real, err := e.AdmitFolder(path)
+	admit := e.AdmitFolder
+	if call.Function.Name == "change_directory" {
+		admit = e.AdmitProject
+	}
+	real, err := admit(path)
 	if err != nil {
 		return req, false, err
 	}
@@ -334,7 +356,7 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 	if err != nil {
 		return tools.Result{}, err
 	}
-	real, err := e.AdmitFolder(path)
+	real, err := e.AdmitProject(path)
 	if err != nil {
 		return tools.Result{}, err
 	}
