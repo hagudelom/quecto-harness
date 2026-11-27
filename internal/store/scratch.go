@@ -370,16 +370,18 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		}
 		return nil
 	})
-	if log != nil {
+	if log.f != nil {
 		log.f.Close()
 		if err == nil {
 			// The names each file used are gone by now unless a removal
 			// failed, which keeps the list for the next copy.
 			left, err = clearTemps(from, to, temps)
-			c.Interrupted = len(left)
-			c.InterruptedNames = left
 		}
 	}
+	left = append(left, log.kept...)
+	slices.Sort(left)
+	c.InterruptedNames = slices.Compact(left)
+	c.Interrupted = len(c.InterruptedNames)
 	return c, err
 }
 
@@ -407,11 +409,14 @@ type tempEntry struct {
 
 // tempLog appends to the list of names a copy makes, each line on disk
 // before the copy goes on.
-type tempLog struct{ f *os.File }
+type tempLog struct {
+	f    *os.File
+	kept []string
+}
 
 func openTemps(path string) (*tempLog, error) {
 	if path == "" {
-		return nil, nil
+		return &tempLog{}, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -424,7 +429,7 @@ func openTemps(path string) (*tempLog, error) {
 }
 
 func (l *tempLog) add(e tempEntry) error {
-	if l == nil {
+	if l.f == nil {
 		return nil
 	}
 	data, err := json.Marshal(e)
@@ -675,8 +680,8 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	defer to.Remove(tmp)
 	defer out.Close()
+	defer log.discard(to, tmp, out)
 	if err := logOpened(log, out, tmp, false); err != nil {
 		return 0, err
 	}
@@ -715,7 +720,7 @@ var errAttrs = errors.New("the file's extended attributes were not copied")
 
 // logCopied records the identity of the open destination that received the bytes.
 func logCopied(log *tempLog, file *os.File, rel string, attrs bool) error {
-	if log == nil {
+	if log.f == nil {
 		return nil
 	}
 	info, err := file.Stat()
@@ -795,7 +800,7 @@ func copiedEntries(path string) (map[string]tempEntry, error) {
 
 // logOpened puts a file just created on the list, by its identity.
 func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
-	if log == nil {
+	if log.f == nil {
 		return nil
 	}
 	info, err := f.Stat()
@@ -805,16 +810,31 @@ func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
 	return log.add(tempEntry{Name: name, ID: FileID(info), Partial: partial})
 }
 
-// fillNew creates rel, which must not exist, and copies src into it. A file
-// that does not fill whole is removed again.
+// discard removes the name only while it still refers to the open copy and
+// that file carries no extra metadata. Other names remain in the copy result.
+func (l *tempLog) discard(to *os.Root, name string, file *os.File) {
+	current, err := to.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	opened, statErr := file.Stat()
+	if err == nil && statErr == nil && os.SameFile(current, opened) && !hasAttrs(file) {
+		if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+	}
+	l.kept = append(l.kept, name)
+}
+
+// fillNew creates rel, which must not exist, and copies src into it.
 func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *tempLog, attrs bool) error {
 	out, err := to.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
 	if err := logOpened(log, out, rel, true); err != nil {
+		log.discard(to, rel, out)
 		out.Close()
-		to.Remove(rel)
 		return err
 	}
 	_, err = io.Copy(out, src)
@@ -827,13 +847,13 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err == nil {
 		err = logCopied(log, out, rel, attrs)
 	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
 	if err != nil {
-		if to.Remove(rel) == nil {
-			log.add(tempEntry{Name: rel, Done: true})
-		}
+		log.discard(to, rel, out)
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		log.kept = append(log.kept, rel)
 		return err
 	}
 	return nil
