@@ -437,3 +437,64 @@ func TestProjectDeletionRecoversTheCompleteLinesBeforeATornAppend(t *testing.T) 
 		t.Fatalf("Retained file = %s, %v", raw, err)
 	}
 }
+
+func TestConfirmedDeleteNamesAnAsideThatNeedsManualRecovery(t *testing.T) {
+	f := newFixture(t)
+	root := filepath.Join(t.TempDir(), "scratch")
+	f.engine.SetScratchRoot(root)
+	s, err := f.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	record := filepath.Join(f.cfg.Paths().Home, "scratch-owners", filepath.Base(dir))
+	raw, err := os.ReadFile(record + ".owner.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order store.RemovalOrder
+	if err := json.Unmarshal(raw, &order); err != nil {
+		t.Fatal(err)
+	}
+	order.Aside = ".removal-0123456789ab"
+	order.Reason = store.RemoveDeleted
+	raw, err = json.Marshal(order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, record+".remove.json", string(raw))
+	writeFileT(t, filepath.Join(dir, "note"), "keep")
+	aside := filepath.Join(filepath.Dir(dir), order.Aside)
+	if err := os.Rename(dir, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(t.TempDir(), "unavailable")
+	writeFileT(t, full, "keep")
+	saved := store.TrashHome
+	store.TrashHome = func() string { return full }
+	t.Cleanup(func() { store.TrashHome = saved })
+	route := "/api/sessions/" + s.ID
+	preview := decode(t, f.do(t, "GET", route+"/kept", nil))
+	w := f.do(t, "DELETE", route, preview)
+	body := decode(t, w)
+	if w.Code != http.StatusConflict || body["code"] != "aside_recovery" || !strings.Contains(w.Body.String(), aside) {
+		t.Fatalf("Manual recovery = %d %v", w.Code, body)
+	}
+	if _, err := os.Stat(record + ".remove.json"); err != nil {
+		t.Fatal(err)
+	}
+	rescued := filepath.Join(t.TempDir(), "saved")
+	if err := os.Rename(aside, rescued); err != nil {
+		t.Fatal(err)
+	}
+	preview = decode(t, f.do(t, "GET", route+"/kept", nil))
+	if w := f.do(t, "DELETE", route, preview); w.Code != http.StatusNoContent {
+		t.Fatalf("Retry = %d %s", w.Code, w.Body)
+	}
+	if got, err := os.ReadFile(filepath.Join(rescued, "note")); err != nil || string(got) != "keep" {
+		t.Fatalf("Saved contents = %q, %v", got, err)
+	}
+}

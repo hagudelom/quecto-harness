@@ -369,10 +369,8 @@ func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 	return o, err
 }
 
-// Remove moves folder to the trash now if its order holds: bound to its owner
-// record and this store, past its wait, with its recorded identity, unchanged
-// since the order and, after a copy, matching the copy. It returns where the
-// folder went, or why it stays.
+// Remove trashes the recorded folder after its wait if it is unchanged and
+// any required copy still matches. It returns the destination.
 func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -456,13 +454,23 @@ func (l *ScratchLedger) Trash(folder string) string {
 	return t.Trash
 }
 
+// AsideMoveError identifies the retained folder when its volume refuses the move.
+type AsideMoveError struct {
+	path string
+	err  error
+}
+
+func (e *AsideMoveError) Error() string {
+	return fmt.Sprintf("Could not move %s (%v). Move this folder to an unused location, then retry", e.path, e.err)
+}
+
+func (e *AsideMoveError) Unwrap() error { return e.err }
+
 var errFolderRestored = errors.New("its removal was cut short, so it is back under its own name and kept")
 
-// finishAside settles a folder a removal cut short left under the order's
-// private name. It goes back under its own name when that is free and stays
-// there with its order withdrawn, since the rename changed it after the order.
-// When the name is taken it goes to the trash. done is false when nothing is
-// aside and the folder is still under its name.
+// finishAside restores the recorded folder to its original name or trashes it
+// if that name is occupied. An absent aside with a visible source leaves
+// the order for Remove to evaluate.
 func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder, now time.Time) (trash string, done bool, err error) {
 	if !removalName.MatchString(order.Aside) {
 		return "", true, errors.New("the removal order names no private folder")
@@ -493,15 +501,17 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder, now 
 		}
 		return "", true, errFolderRestored
 	}
-	if !errors.Is(err, fs.ErrExist) {
-		return "", true, fmt.Errorf("%s is kept: %w", aside, err)
+	if errors.Is(err, fs.ErrExist) {
+		trash, err = moveToTrash(aside, owner.ID, owner.Folder)
+		if err == nil {
+			l.trashed(owner.Folder, trash, now)
+			return trash, true, nil
+		}
 	}
-	trash, err = moveToTrash(aside, owner.ID, owner.Folder)
-	if err != nil {
-		return "", true, fmt.Errorf("%s is kept: %w", aside, err)
+	if !owner.matchesFolder(aside) {
+		return "", true, err
 	}
-	l.trashed(owner.Folder, trash, now)
-	return trash, true, nil
+	return "", true, &AsideMoveError{path: aside, err: err}
 }
 
 // Sweep moves to the trash the folders whose removal orders hold and that no

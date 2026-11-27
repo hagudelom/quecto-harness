@@ -1223,7 +1223,10 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (*agent.Session
 }
 
 func writeEngineError(w http.ResponseWriter, err error) {
+	var aside *store.AsideMoveError
 	switch {
+	case errors.As(err, &aside):
+		writeJSON(w, http.StatusConflict, map[string]string{"code": "aside_recovery", "error": aside.Error()})
 	case errors.Is(err, agent.ErrBusy):
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "session_busy", "error": err.Error()})
 	case errors.Is(err, agent.ErrKeptChanged):

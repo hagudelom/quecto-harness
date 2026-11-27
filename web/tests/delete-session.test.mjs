@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { createServer } from "vite";
 
-test("A changed deletion needs a second confirmation before reporting recovery", async (t) => {
+async function loadDeletionDialog(t) {
   const vite = await createServer({
     server: { middlewareMode: true, hmr: false, watch: null },
     appType: "custom",
@@ -14,6 +14,11 @@ test("A changed deletion needs a second confirmation before reporting recovery",
   const { deleteSessionAsked } = await vite.ssrLoadModule("/src/lib/state/app.svelte.ts");
   const { dialog, answer } = await vite.ssrLoadModule("/src/lib/state/confirm.svelte.ts");
   const { toasts } = await vite.ssrLoadModule("/src/lib/state/toast.svelte.ts");
+  return { deleteSessionAsked, dialog, answer, toasts };
+}
+
+test("A changed deletion needs a second confirmation before reporting recovery", async (t) => {
+  const { deleteSessionAsked, dialog, answer, toasts } = await loadDeletionDialog(t);
   const requests = [];
   const initial = {
     kept: "/scratch",
@@ -62,4 +67,26 @@ test("A changed deletion needs a second confirmation before reporting recovery",
     { kept: "/scratch", deferred: false, carry_token: "second" },
   ]);
   assert.equal(toasts.items[0].text, "The recovery list is saved in /state/recovery.");
+});
+
+test("A refused folder move shows the recovery path before retrying", async (t) => {
+  const { deleteSessionAsked, dialog, answer } = await loadDeletionDialog(t);
+  const requests = [];
+  const message = "Move /scratch/.removal-0123456789ab to an unused location, then retry.";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push(init.method);
+    if (init.method === "DELETE") return Response.json({ error: message, code: "aside_recovery" }, { status: 409 });
+    return Response.json({ kept: "/scratch/work" });
+  });
+  const deletion = deleteSessionAsked("example", true);
+  await setImmediate();
+  answer(true);
+  await setImmediate();
+  assert.equal(dialog.current?.body, message);
+  answer(true);
+  await setImmediate();
+  assert.deepEqual(requests, ["GET", "DELETE", "GET"]);
+  assert.equal(dialog.current.title, "Delete this session?");
+  answer(false);
+  await deletion;
 });

@@ -249,11 +249,8 @@ func (e *Engine) LauncherGone(id string) bool {
 	return !live
 }
 
-// removeScratch moves the scratch folder a deleted conversation worked in to
-// the trash, on the removal order written for it. It is left while any
-// session names it, while a session file cannot be read, since that one may,
-// while the session folder is not the one opened, and when the order does
-// not hold.
+// removeScratch trashes an ordered folder only if the session store is intact
+// and every session is readable and has released the folder.
 func (e *Engine) removeScratch(dir string) {
 	if err := e.store.Replaced(); err != nil {
 		log.Printf("%s is left behind: %v", dir, err)

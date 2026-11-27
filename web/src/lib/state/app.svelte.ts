@@ -610,6 +610,15 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
       app.error = "";
       if (carry?.recovery) toast(`The recovery list is saved in ${carry.recovery}.`, "ok", true);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.code === "aside_recovery") {
+        const retry = await confirm({
+          title: "Move the folder before deleting this session",
+          body: sentence(err.message),
+          confirmLabel: "Try again",
+        });
+        if (retry) continue;
+        return;
+      }
       if (err instanceof ApiError && err.status === 409 && err.code === "kept_changed") {
         changed = sentence(err.message);
         continue;

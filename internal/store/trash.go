@@ -37,11 +37,8 @@ func TrashScratch(root, folder, id string) (string, error) {
 	return moveToTrash(folder, id, folder)
 }
 
-// moveToTrash moves the folder at path, if it still has identity id, into the
-// trash of its own volume with one rename, and returns where it went. It is
-// named and recorded as origin, where a restore puts it back. A rename keeps
-// the folder's contents, attributes and open files as they are. When any step
-// fails the folder stays where it is.
+// moveToTrash renames the folder with identity id into its own volume's trash.
+// The restore path is origin. The returned path names the folder in the trash.
 func moveToTrash(path, id, origin string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
