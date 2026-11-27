@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
+	"unsafe"
 )
 
 // homeTrash is the trash in the home folder, which macOS uses for the boot volume.
@@ -36,7 +38,35 @@ func trashOf(path string, info os.FileInfo) (trashCan, error) {
 	return trashCan{}, errNoTrash
 }
 
+// renameatx_np is called through libSystem, whose symbols macOS keeps stable,
+// rather than by system call number, which it does not promise.
+//
+//go:cgo_import_dynamic libc_renameatx_np renameatx_np "/usr/lib/libSystem.B.dylib"
+
+func libc_renameatx_np_trampoline()
+
+// libc_renameatx_np_trampoline_addr is set in assembly to the trampoline's address.
+var libc_renameatx_np_trampoline_addr uintptr
+
+//go:linkname syscall_syscall6 syscall.syscall6
+func syscall_syscall6(fn, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err syscall.Errno)
+
+// renameNoReplace renames from to to in one step that fails with fs.ErrExist
+// when to is taken. An unsupported flag or filesystem leaves both names alone.
 func renameNoReplace(from, to string) error {
-	const sysRenameatxNP, atFDCWD, renameExcl = 488, -2, 0x4
-	return exclusiveRename(sysRenameatxNP, atFDCWD, renameExcl, from, to)
+	const atFDCWD, renameExcl = -2, 0x4
+	a, err := syscall.BytePtrFromString(from)
+	if err != nil {
+		return err
+	}
+	b, err := syscall.BytePtrFromString(to)
+	if err != nil {
+		return err
+	}
+	cwd := uintptr(atFDCWD & 0xffffffff)
+	_, _, errno := syscall_syscall6(libc_renameatx_np_trampoline_addr, cwd, uintptr(unsafe.Pointer(a)), cwd, uintptr(unsafe.Pointer(b)), renameExcl, 0)
+	if errno != 0 {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
+	}
+	return nil
 }
