@@ -67,7 +67,7 @@
 
   // A snapshot, since a server read back from state is a proxy.
   function record(s: McpServer): McpServerRecord {
-    const { problem: _p, state: _s, error: _e, tools: _t, running: _r, ...rest } = $state.snapshot(s);
+    const { problem: _p, state: _s, error: _e, tools: _t, listed: _l, running: _r, ...rest } = $state.snapshot(s);
     return rest;
   }
 
