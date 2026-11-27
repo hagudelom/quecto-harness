@@ -520,6 +520,12 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 				continue
 			}
 		}
+		// The bytes are all that was compared, so a file with anything more
+		// is kept and named rather than removed with it.
+		if carriesMetadata(to, e.Name, info) {
+			kept = append(kept, e.Name)
+			continue
+		}
 		if !clean {
 			continue
 		}
@@ -551,6 +557,22 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return nil, err
 	}
 	return kept, nil
+}
+
+// carriesMetadata reports whether the file name in r, with identity info,
+// has an extended attribute, a resource fork or an access control list. A
+// file that cannot be checked counts as having one.
+func carriesMetadata(r *os.Root, name string, info os.FileInfo) bool {
+	f, err := r.Open(name)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	now, err := f.Stat()
+	if err != nil || !os.SameFile(now, info) {
+		return true
+	}
+	return hasAttrs(f)
 }
 
 type partialMatch uint8

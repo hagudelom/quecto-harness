@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,5 +70,37 @@ func TestAnACLIsNotLostToTheSweep(t *testing.T) {
 	out, err := exec.Command("ls", "-le", path).CombinedOutput()
 	if path == "" || err != nil || !strings.Contains(string(out), "everyone allow read") {
 		t.Fatalf("%q after the sweep: %s %v", path, out, err)
+	}
+}
+
+// A partial file the copy proved its own is kept and named when it carries a
+// resource fork, in the preview and in the cleanup, and the fork stays.
+func TestAPartialWithAResourceForkIsKept(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "new.txt"), "abcdef")
+	partial := filepath.Join(dst, "new.txt")
+	writeFile(t, partial, "abc")
+	if err := os.WriteFile(filepath.Join(partial, "..namedfork", "rsrc"), []byte("fork"), 0o600); err != nil {
+		t.Skipf("Cannot write a resource fork: %v", err)
+	}
+	info, err := os.Lstat(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	line, _ := json.Marshal(tempEntry{Name: "new.txt", ID: FileID(info), Partial: true})
+	writeFile(t, temps, string(line)+"\n")
+	from, _ := os.OpenRoot(src)
+	defer from.Close()
+	to, _ := os.OpenRoot(dst)
+	defer to.Close()
+	if names, err := InspectCarry(from, to, temps); err != nil || len(names) != 1 || names[0] != "new.txt" {
+		t.Errorf("preview = %v, %v, want the partial named", names, err)
+	}
+	if names, err := ClearCarry(from, to, temps); err != nil || len(names) != 1 || names[0] != "new.txt" {
+		t.Errorf("cleanup = %v, %v, want the partial kept", names, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(partial, "..namedfork", "rsrc")); err != nil || string(got) != "fork" {
+		t.Errorf("fork = %q, %v", got, err)
 	}
 }
