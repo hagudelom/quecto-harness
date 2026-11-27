@@ -468,3 +468,11 @@ func TestPlanModeInScratchReadsThroughAccess(t *testing.T) {
 		t.Errorf("plan mode with a project names request_directory:\n%s", got)
 	}
 }
+
+// change_directory is for a project the conversation is not in yet, so a
+// conversation already in one is not invited to move.
+func TestChangeDirectoryIsForAProjectNotYetIn(t *testing.T) {
+	if got := ToolChangeDirectory(); !strings.Contains(got, "an existing project this conversation is not in yet") {
+		t.Errorf("change_directory does not limit itself to a project not yet in:\n%s", got)
+	}
+}
