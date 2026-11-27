@@ -650,7 +650,62 @@ func TestALedgerThatCannotBeReadIsKept(t *testing.T) {
 	if _, err := Open(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(path + ".unreadable"); err != nil || string(got) != "{not json" {
+	if got, err := os.ReadFile(path + ".unreadable-1"); err != nil || string(got) != "{not json" {
 		t.Errorf("the ledger that did not parse = %q, %v, want it kept aside", got, err)
+	}
+}
+
+// Each ledger that does not parse is kept aside under a name of its own, so a
+// second one does not replace the first.
+func TestEachUnparsedLedgerIsKeptAside(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ledgerFile)
+	for _, body := range []string{"{first", "{second"} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aside, err := filepath.Glob(path + ".unreadable*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, p := range aside {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, string(raw))
+	}
+	slices.Sort(kept)
+	if !slices.Equal(kept, []string{"{first", "{second"}) {
+		t.Errorf("kept aside = %q, want both ledgers", kept)
+	}
+}
+
+// A ledger whose cleanup is the earlier list of ids is read, and the folders
+// it names are still removed.
+func TestALedgerWithACleanupListIsRead(t *testing.T) {
+	dir := t.TempDir()
+	id := NewID()
+	folder := filepath.Join(dir, id+".files")
+	if err := os.MkdirAll(filepath.Join(folder, "spill"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	led := `{"cleanup":["` + id + `"]}`
+	if err := os.WriteFile(filepath.Join(dir, ledgerFile), []byte(led), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Errorf("the folder the list named is still there: %v", err)
+	}
+	if aside, _ := filepath.Glob(filepath.Join(dir, ledgerFile+".unreadable*")); len(aside) != 0 {
+		t.Errorf("the ledger was set aside as unreadable: %v", aside)
 	}
 }

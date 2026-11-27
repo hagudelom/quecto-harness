@@ -421,9 +421,9 @@ func readLedger(path string) (ledger, error) {
 	if err != nil {
 		return l, fmt.Errorf("Read %s: %v: check the permissions on the file", path, err)
 	}
-	if err := json.Unmarshal(raw, &l); err != nil {
-		aside := path + ".unreadable"
-		if rerr := os.Rename(path, aside); rerr != nil {
+	if err := decodeLedger(raw, &l); err != nil {
+		aside, rerr := moveAside(path)
+		if rerr != nil {
 			return l, fmt.Errorf("Read %s: it is not valid JSON and cannot be moved aside: move or remove it", path)
 		}
 		log.Printf("sessions/%s: %v: moved to %s and started again", ledgerFile, err, filepath.Base(aside))
@@ -438,6 +438,51 @@ func readLedger(path string) (ledger, error) {
 		}
 	}
 	return l, nil
+}
+
+// decodeLedger reads a ledger, including one whose cleanup is a plain list of
+// ids, as it was first written. Such an entry takes the launcher recorded for
+// it, if any.
+func decodeLedger(raw []byte, l *ledger) error {
+	var file struct {
+		Parents map[string]relation `json:"parents"`
+		Cleanup json.RawMessage     `json:"cleanup"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return err
+	}
+	l.Parents = file.Parents
+	trimmed := strings.TrimSpace(string(file.Cleanup))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var ids []string
+		if err := json.Unmarshal(file.Cleanup, &ids); err != nil {
+			return err
+		}
+		l.Cleanup = map[string]relation{}
+		for _, id := range ids {
+			l.Cleanup[id] = file.Parents[id]
+		}
+		return nil
+	}
+	return json.Unmarshal(file.Cleanup, &l.Cleanup)
+}
+
+// moveAside renames a file to the first free name of the form
+// <name>.unreadable-<n>, so an earlier copy is never replaced.
+func moveAside(path string) (string, error) {
+	for n := 1; ; n++ {
+		aside := fmt.Sprintf("%s.unreadable-%d", path, n)
+		if _, err := os.Lstat(aside); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
+		return aside, os.Rename(path, aside)
+	}
 }
 
 // writeLedgerLocked saves the ledger. The caller holds ledMu.

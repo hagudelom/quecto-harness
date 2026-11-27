@@ -392,7 +392,8 @@ shows the card in its answered state.
   folder is gone, and a later delete or the next start removes the folder. A delete
   records its cleanup before it removes anything, and removes nothing if it cannot. An
   entry that names no session is dropped. A ledger that cannot be read stops the start;
-  one that does not parse is moved to `ledger.json.unreadable` and rebuilt.
+  one that does not parse is moved to the first free `ledger.json.unreadable-<n>` and
+  rebuilt. A cleanup written as a list of ids, as it first was, is still read.
 - **Size.** Tool output is capped at `output_limit_bytes`, but `write` content lives in
   the assistant's arguments, because a truncated argument makes the history unusable for a
   resend. A session that writes many large files grows large; the mitigation is a new
