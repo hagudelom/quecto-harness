@@ -744,8 +744,17 @@ func (l *ScratchLedger) entryNotice(name string) (failure *TrashFailure, settled
 	}
 	info, err := lstatMoved(r.Failure.Trash)
 	if errors.Is(err, fs.ErrNotExist) {
-		// The rename can occur between looking up its two names.
-		if _, sourceErr := os.Lstat(r.Failure.Path); !errors.Is(sourceErr, fs.ErrNotExist) {
+		// The rename can occur between looking up its two names. A source
+		// still in place with its identity was never moved, as after a crash
+		// between recording the move and making it.
+		source, sourceErr := os.Lstat(r.Failure.Path)
+		if sourceErr == nil {
+			if _, err := lstatMoved(r.Failure.Trash); errors.Is(err, fs.ErrNotExist) && isEntry(source, r.ExpectedID, false) {
+				return nil, true
+			}
+			return nil, false
+		}
+		if !errors.Is(sourceErr, fs.ErrNotExist) {
 			return nil, false
 		}
 		info, err = lstatMoved(r.Failure.Trash)

@@ -924,3 +924,31 @@ func TestASecondLinkGoesWithoutAnExclusiveRename(t *testing.T) {
 		})
 	}
 }
+
+// A move of a project file recorded before a crash and never made leaves the
+// file in place and nothing in the trash; the sweep drops its notice.
+func TestARecordedProjectMoveNeverMadeIsSettled(t *testing.T) {
+	home := useTrash(t)
+	root, dst, state := t.TempDir(), t.TempDir(), t.TempDir()
+	l := NewScratchLedger(state, root, "store")
+	dir := ownedOrder(t, l, root, dst, nil)
+	file := filepath.Join(dst, ".carry-111111111111")
+	writeFile(t, file, "edited")
+	notice := filepath.Join(state, filepath.Base(dir)+".0123456789abcdef01234567"+copyTrashSuffix)
+	if err := writeJSON(notice, trashFailureRecord{
+		Order: RemovalOrder{Folder: dir, Store: "store"}, ExpectedID: fileID(t, file),
+		Failure: TrashFailure{Path: file, Trash: filepath.Join(home, "note"), Waiting: true, Reason: "the move to this trash path has not been verified"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := l.TrashFailures(); err != nil || len(listed) != 0 {
+		t.Fatalf("Storage = %+v, %v", listed, err)
+	}
+	l.Sweep(nil, time.Now())
+	if _, err := os.Lstat(notice); !os.IsNotExist(err) {
+		t.Fatalf("The notice outlived the move it recorded: %v", err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "edited" {
+		t.Fatalf("The file = %q, %v", got, err)
+	}
+}

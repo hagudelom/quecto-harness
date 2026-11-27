@@ -225,12 +225,13 @@ its own volume with one rename, never deleted, so open files, modes, attributes,
 forks and access control lists stay with it. macOS uses `~/.Trash` on the home volume and
 `<top>/.Trashes/<uid>` on another. Linux uses the freedesktop home trash, or
 `$topdir/.Trash/$uid` or `$topdir/.Trash-$uid`, and writes the `.trashinfo` record first to
-reserve the name. A volume with no trash the account can use keeps the folder. The ledger saves the source and intended trash path
-before the rename. After the rename the entry in the trash is checked again: another entry moved by mistake goes back,
-and one that cannot go back is recorded with where it is in the trash. A trash entry that
-cannot be read leaves the order waiting, and a later removal settles it once the entry reads
-as the folder. If a later check finds a different entry, Storage names both paths for inspection.
-The ledger records the confirmed destination before clearing the order.
+reserve the name. A volume with no trash the account can use keeps the folder. The ledger
+saves the source and intended trash path before the rename. After the rename the entry in
+the trash is checked again: another entry moved by mistake goes back, and one that cannot go
+back is recorded with where it is in the trash. A trash entry that cannot be read leaves the
+order waiting, and a later removal settles it once the entry reads as the folder. If a later
+check finds a different entry, Storage names both paths for inspection. The ledger records
+the confirmed destination before clearing the order.
 
 **Retained folders.** The ledger keeps a notice beside the removal order for each folder
 that stays: a refused move, an order waiting for a check (a copy edited in the project, a
@@ -241,10 +242,12 @@ delete of its conversation or the start of its copy. `GET /api/storage` lists ev
 with `path` and `reason`, and `kept`, `waiting`, `foreign`, `trash` and `record` where they
 apply. `record` names a ledger record that holds the folder: a damaged owner record, order
 or notice, or an order a settled notice could not withdraw. Removing an owner record or an
-order keeps the folder, which is then listed as kept while it is on disk. The
-sweep forgets the records of a listed folder once it is gone, and the notice of another
-entry once it has left the trash. Copy cleanup records each file it sends to the trash beside the scratch
-copy journal. An unverified or misplaced entry stays listed after the copy finishes.
+order keeps the folder, which is then listed as kept while it is on disk. The sweep forgets
+the records of a listed folder once it is gone, and the notice of another entry once it has
+left the trash. Copy cleanup records each file it sends to the trash beside the scratch copy
+journal. An unverified or misplaced entry stays listed after the copy finishes. A recorded
+move whose file is still in place, with nothing at its trash path, was never made, and the
+sweep drops its notice.
 
 **Responses.** When deletion removes the session but leaves its folder,
 `DELETE /api/sessions/{id}` returns 200 with that notice. `DELETE /api/projects` deletes the
