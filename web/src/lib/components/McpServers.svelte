@@ -109,12 +109,12 @@
 
   /** Fields that choose among the tools a test listed, which leave that list
       standing. Anything else changes the server, and the list goes. */
-  const choiceFields = new Set(["allow", "enabled_tools", "disabled_tools"]);
+  const choiceFields = new Set<keyof McpServerRecord>(["allow", "enabled_tools", "disabled_tools"]);
 
   function edit(patch: Partial<McpServerRecord>) {
     if (!draft) return;
     draft = { ...draft, ...patch };
-    if (!Object.keys(patch).every((k) => choiceFields.has(k))) probe = null;
+    if (!Object.keys(patch).every((k) => choiceFields.has(k as keyof McpServerRecord))) probe = null;
   }
 
   /** Answers whether it is alright to move off what is on screen. */
@@ -610,16 +610,14 @@
           {/if}
         </div>
 
-        <div class="field-card">
-          <div class="flex items-center justify-between gap-4">
-            <h4 class="field-head">Tools</h4>
-            <span class="text-[12px] text-muted">
-              {draft.allow.length} of {tools.length || draft.allow.length} run without asking
-            </span>
-          </div>
-          {#if tools.length === 0 && draft.allow.length === 0}
-            <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
-          {:else}
+        {#if tools.length > 0 || draft.allow.length > 0}
+          <div class="field-card">
+            <div class="flex items-center justify-between gap-4">
+              <h4 class="field-head">Tools</h4>
+              <span class="text-[12px] text-muted">
+                {draft.allow.length} of {tools.length || draft.allow.length} run without asking
+              </span>
+            </div>
             <span class="text-[11.5px] text-muted">
               A highlighted tool runs without a card in allowlist mode. Ask mode still shows every call.
             </span>
@@ -634,6 +632,7 @@
                   class:border-line={!draft.allow.includes(t.name)}
                   class:bg-surface={!draft.allow.includes(t.name)}
                   class:text-ink-2={!draft.allow.includes(t.name)}
+                  class:opacity-45={!offered(t.name)}
                   title={t.description || t.name}
                   onclick={() => toggleAllow(t.name)}
                 >
@@ -641,8 +640,8 @@
                 </button>
               {/each}
             </div>
-          {/if}
-        </div>
+          </div>
+        {/if}
       </div>
 
       <footer class="flex shrink-0 items-center justify-end gap-2.5 border-t border-hair bg-panel px-6 py-3">
