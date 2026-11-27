@@ -525,13 +525,13 @@ func sameFolder(r *os.Root, seen os.FileInfo, id string) bool {
 	return id != "" && store.FileID(now) == id
 }
 
-// movedMeta is what the transcript shows of a move out of a scratch folder:
-// the copy's record, under the keys it is saved with.
+// movedMeta is what the transcript shows of a move out of a scratch folder.
+// Every key is written, zero or not, and the counts stay integers.
 func movedMeta(c *store.Carried) map[string]any {
-	raw, _ := json.Marshal(c)
-	var meta map[string]any
-	json.Unmarshal(raw, &meta)
-	return meta
+	return map[string]any{
+		"to": c.To, "copied": c.Copied, "there": c.There, "failed": c.Failed,
+		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped, "gone": c.Gone, "reason": c.Reason,
+	}
 }
 
 // askDirectory puts a directory tool's card to the user and waits for it.
