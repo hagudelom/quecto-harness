@@ -87,7 +87,11 @@ func TestSlowCatalogPreparationDoesNotDelayRemoval(t *testing.T) {
 	if err := os.WriteFile(path, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	started, release := pauseRead(m, path)
+	started, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	hold := sync.OnceFunc(func() { close(started); <-resume })
+	read := m.readKey
+	m.readKey = func(f *os.File) ([]byte, error) { hold(); return read(f) }
 	defer release()
 	in := m.instanceFor(s, "")
 	done := make(chan error, 1)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -64,7 +65,8 @@ type Manager struct {
 	linkKey          func(string, string) error
 	maintenance      sync.Once
 	keyMu            sync.Mutex
-	catalogKey       []byte
+	lease            *os.File
+	readKey          func(*os.File) ([]byte, error)
 	keyWarningLogged bool
 
 	// cacheMu orders cache publication and eviction. When both locks are
@@ -106,6 +108,7 @@ type instance struct {
 func NewManager(cacheDir, logDir, version string) *Manager {
 	return &Manager{
 		cacheDir: cacheDir, logDir: logDir, version: version, readFile: os.ReadFile, linkKey: os.Link,
+		readKey: func(f *os.File) ([]byte, error) { return io.ReadAll(io.LimitReader(f, 33)) },
 		servers: map[string]Server{}, inst: map[instKey]*instance{},
 		tools: map[instKey][]Tool{}, dirty: map[instKey]bool{}, generation: map[instKey]uint64{}, probed: map[string]catalogView{},
 	}
@@ -172,11 +175,20 @@ func (m *Manager) Configure(servers []Server) {
 	for _, in := range stop {
 		go in.stop()
 	}
-	if m.cacheDir != "" {
-		m.maintenance.Do(func() { m.cleanCatalogs(next) })
-		for _, name := range evict {
-			m.evictCatalogs(name)
+	if m.cacheDir != "" && !m.isClosed() {
+		if len(next) == 0 {
+			if _, err := os.Lstat(m.cacheDir); os.IsNotExist(err) {
+				return
+			}
 		}
+		m.withCatalogWrite(func(alone bool) {
+			m.maintenance.Do(func() { m.cleanCatalogs(next, alone) })
+			if alone {
+				for _, name := range evict {
+					m.evictCatalogs(name)
+				}
+			}
+		})
 	}
 }
 
@@ -375,13 +387,16 @@ func (m *Manager) publishList(in *instance, tools []Tool, generation uint64) err
 	m.tools[in.key] = tools
 	delete(m.dirty, in.key)
 	m.probed[in.key.server] = catalogView{Project: in.key.project, Tools: tools}
-	published := tmp != "" && os.Rename(tmp, m.catalogPath(in.key)) == nil
-	if status != "" {
-		_ = os.Rename(status, m.statusPath(in.key.server))
-	}
 	m.mu.Unlock()
-	if published && in.key.project != "" {
-		m.trimProjects(in.key.server, filepath.Base(m.catalogPath(in.key)))
+	if tmp != "" || status != "" {
+		m.withCatalogWrite(func(alone bool) {
+			key := m.catalogKeyFor(false)
+			published := m.publishCatalog(tmp, m.catalogPath(in.key), in.srv, in.key, key, alone)
+			m.publishCatalog(status, m.statusPath(in.key.server), in.srv, in.key, key, alone)
+			if published && in.key.project != "" {
+				m.trimProjects(in.srv, filepath.Base(m.catalogPath(in.key)))
+			}
+		})
 	}
 	return nil
 }
@@ -417,37 +432,50 @@ func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error
 
 // A failed key read is retried so disk caching resumes after a repair.
 func (m *Manager) cacheKey() []byte {
+	return m.catalogKeyFor(true)
+}
+
+func (m *Manager) catalogKeyFor(create bool) []byte {
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
-	if m.catalogKey != nil {
-		return m.catalogKey
-	}
-	key, err := m.loadCacheKey()
+	key, err := m.loadCacheKey(create)
 	if err != nil {
-		if !m.keyWarningLogged {
+		if !m.keyWarningLogged && !(errors.Is(err, os.ErrNotExist) && !create) {
 			log.Printf("MCP disk cache unavailable: %v. Check permissions on %s, move a damaged key aside, or use a filesystem that supports locks and atomic renames", err, filepath.Join(m.cacheDir, ".catalog-key"))
 			m.keyWarningLogged = true
 		}
 		return nil
 	}
-	m.catalogKey = key
+	m.keyWarningLogged = false
 	return key
 }
 
-// loadCacheKey publishes a complete private key before another process can read it.
-func (m *Manager) loadCacheKey() ([]byte, error) {
-	if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
-		return nil, err
+func privateKeyInfo(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && catalogOwned(info) && info.Mode().Perm()&0077 == 0
+}
+
+func privateCatalogDir(path string) error {
+	if err := checkCatalogVolume(path); err != nil {
+		return err
 	}
-	if err := checkCatalogVolume(m.cacheDir); err != nil {
-		return nil, err
-	}
-	dir, err := os.Stat(m.cacheDir)
+	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if !catalogOwned(dir) || dir.Mode().Perm()&0022 != 0 {
-		return nil, errors.New("catalog directory must be owned by this account and writable only by it")
+	if !info.IsDir() || !catalogOwned(info) || info.Mode().Perm() != 0700 {
+		return errors.New("catalog directory must be owned by this account with mode 0700")
+	}
+	return nil
+}
+
+func (m *Manager) loadCacheKey(create bool) ([]byte, error) {
+	if create {
+		if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	if err := privateCatalogDir(m.cacheDir); err != nil {
+		return nil, err
 	}
 	path := filepath.Join(m.cacheDir, ".catalog-key")
 	read := func() ([]byte, error) {
@@ -455,16 +483,38 @@ func (m *Manager) loadCacheKey() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() || !catalogOwned(info) || info.Mode().Perm()&0077 != 0 {
+		if !privateKeyInfo(info) {
 			return nil, errors.New("catalog key is not private to this account")
 		}
-		key, err := m.readFile(path)
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		opened, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(opened, info) || !privateKeyInfo(opened) {
+			return nil, errors.New("catalog key changed while opening it")
+		}
+		key, err := m.readKey(file)
 		if err == nil && len(key) != 32 {
 			return nil, errors.New("invalid catalog key")
 		}
-		return key, err
+		if err != nil {
+			return nil, err
+		}
+		current, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(opened, current) || !privateKeyInfo(current) {
+			return nil, errors.New("catalog key changed while reading it")
+		}
+		return key, nil
 	}
-	if key, err := read(); !errors.Is(err, os.ErrNotExist) {
+	if key, err := read(); !create || !errors.Is(err, os.ErrNotExist) {
 		return key, err
 	}
 	key := make([]byte, 32)
@@ -500,7 +550,10 @@ func (m *Manager) loadCacheKey() ([]byte, error) {
 }
 
 func (m *Manager) launchDigest(s Server, k instKey) string {
-	key := m.cacheKey()
+	return digestFor(m.cacheKey(), s, k)
+}
+
+func digestFor(key []byte, s Server, k instKey) string {
 	if key == nil {
 		return ""
 	}
@@ -527,8 +580,12 @@ func (m *Manager) readCache(s Server, k instKey) ([]Tool, bool) {
 	if m.cacheDir == "" || !catalogServer.MatchString(k.server) {
 		return nil, false
 	}
+	key := m.catalogKeyFor(false)
+	if key == nil {
+		return nil, false
+	}
 	c, ok := m.readCatalog(m.catalogPath(k))
-	if !ok || c.Launch != m.launchDigest(s, k) {
+	if !ok || c.Launch != digestFor(key, s, k) {
 		return nil, false
 	}
 	if k.project != "" {
@@ -983,7 +1040,9 @@ func (m *Manager) Probe(ctx context.Context, s Server, project string) (ServerIn
 	}
 	m.mu.Unlock()
 	if current && tmp != "" {
-		_ = os.Rename(tmp, m.statusPath(s.Name))
+		m.withCatalogWrite(func(alone bool) {
+			m.publishCatalog(tmp, m.statusPath(s.Name), s, k, m.catalogKeyFor(false), alone)
+		})
 	}
 	return c.Info, tools, notes, nil
 }
@@ -1004,6 +1063,12 @@ func (m *Manager) Close() {
 	}
 	m.inst = map[instKey]*instance{}
 	m.mu.Unlock()
+	m.cacheMu.Lock()
+	if m.lease != nil {
+		m.lease.Close()
+		m.lease = nil
+	}
+	m.cacheMu.Unlock()
 	var wg sync.WaitGroup
 	for _, in := range all {
 		wg.Add(1)

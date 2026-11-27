@@ -575,6 +575,7 @@ func TestToolsBelongToTheConfiguredLaunch(t *testing.T) {
 	if got := stateOf(offline, s.Name).Tools; len(got) != 0 {
 		t.Errorf("Catalog after restart with a different launch: %v", got)
 	}
+	offline.Close()
 	m.Configure([]Server{s})
 	if _, err := os.Stat(m.cachePath(s.Name)); !os.IsNotExist(err) {
 		t.Fatalf("Previous cache remains: %v", err)
@@ -726,7 +727,7 @@ func TestLaunchFingerprintIsPrivateToTheCache(t *testing.T) {
 	}
 }
 
-func TestCatalogKeyIsReusedAcrossStatusReads(t *testing.T) {
+func TestStatusWaitsForThePrivateKeyToReturn(t *testing.T) {
 	s := fakeServer("local")
 	m := newTestManager(t, s)
 	seedCache(t, m, s, "saved")
@@ -734,13 +735,17 @@ func TestCatalogKeyIsReusedAcrossStatusReads(t *testing.T) {
 	if err := os.Rename(path, path+".aside"); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "saved" {
-			t.Fatalf("Cached catalog = %v", got)
-		}
+	if got := stateOf(m, s.Name); got.Listed {
+		t.Fatalf("Listed with missing key: %+v", got)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("Status recreated the key: %v", err)
+	}
+	if err := os.Rename(path+".aside", path); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "saved" {
+		t.Fatal(got)
 	}
 }
 
@@ -845,6 +850,9 @@ func TestProjectStatusSurvivesRestartAndProbe(t *testing.T) {
 
 func TestCatalogMaintenancePreservesUnrelatedFiles(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	s := fakeServer("local")
 	data, err := json.Marshal(launchFields(s))
 	if err != nil {
@@ -909,6 +917,9 @@ func TestCatalogMaintenancePreservesUnrelatedFiles(t *testing.T) {
 
 func TestConcurrentCatalogCreatorsUseTheSameKey(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	start := make(chan struct{})
 	keys := make(chan []byte, 12)
 	for range cap(keys) {
@@ -973,6 +984,7 @@ func TestStartupDropsCatalogsOfRemovedServers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	m.Close()
 	other := NewManager(m.cacheDir, m.logDir, "test")
 	defer other.Close()
 	kept.Enabled = false
@@ -1032,6 +1044,7 @@ func TestCatalogNamesAndLaunchesSurviveRestart(t *testing.T) {
 		n.Configure(servers)
 		return n
 	}
+	m.Close()
 	n := fresh(upper, lower)
 	for _, s := range []Server{upper, lower} {
 		if got := stateOf(n, s.Name).Tools; len(got) != 1 || got[0] != s.Name {
@@ -1040,7 +1053,8 @@ func TestCatalogNamesAndLaunchesSurviveRestart(t *testing.T) {
 	}
 	alternate := upper.Clone()
 	alternate.Args = append(alternate.Args, "other")
-	fresh(alternate, lower)
+	n.Close()
+	fresh(alternate, lower).Close()
 	n = fresh(upper, lower)
 	if stateOf(n, upper.Name).Listed || !stateOf(n, lower.Name).Listed {
 		t.Fatal("Old launch survived or unrelated catalog was lost")

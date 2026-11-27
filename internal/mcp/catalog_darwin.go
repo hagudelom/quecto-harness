@@ -5,9 +5,11 @@ import (
 	"syscall"
 )
 
+var catalogStatfs = syscall.Statfs
+
 func checkCatalogVolume(path string) error {
 	var fs syscall.Statfs_t
-	if err := syscall.Statfs(path, &fs); err != nil {
+	if err := catalogStatfs(path, &fs); err != nil {
 		return err
 	}
 	const ignoreOwnership = 0x00200000 // MNT_IGNORE_OWNERSHIP
