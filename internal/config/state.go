@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // ErrStateOverlap is a project inside the harness state folder, or a
@@ -18,7 +19,8 @@ var ErrProjectGone = errors.New("the project folder is gone")
 
 // gone reports a project folder that no longer exists as ErrProjectGone.
 func gone(dir string) error {
-	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.IsDir()) {
 		return ErrProjectGone
 	}
 	return nil

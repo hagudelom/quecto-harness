@@ -78,9 +78,8 @@ func (u *Uploads) Prune() {
 	}
 }
 
-// Owns reports whether path, read as given, is a regular file Save wrote in a
-// file id folder directly under the uploads folder, with no link on the way.
-// A name that only leads there does not count.
+// Owns accepts the exact path to a regular file in a file ID directory
+// directly under the uploads directory. Both directories must be real directories.
 func (u *Uploads) Owns(path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false

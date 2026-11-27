@@ -262,3 +262,37 @@ func TestAProjectThatIsGoneAnswers404ToTheEngine(t *testing.T) {
 		}
 	}
 }
+
+func TestAFileReplacingAProjectDirectoryAnswers404(t *testing.T) {
+	for _, component := range []string{"project", "ancestor"} {
+		t.Run(component, func(t *testing.T) {
+			f := newFixture(t)
+			base := t.TempDir()
+			folder := filepath.Join(base, "project")
+			if err := os.Mkdir(folder, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.cfg.AddProject(folder); err != nil {
+				t.Fatal(err)
+			}
+			project, err := filepath.EvalSymlinks(folder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaced := folder
+			if component == "ancestor" {
+				replaced = base
+			}
+			if err := os.RemoveAll(replaced); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(replaced, []byte("replacement"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w := f.do(t, "POST", "/api/sessions", map[string]string{"project": project})
+			if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "The project folder is gone") {
+				t.Errorf("Create session after replacement = %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
