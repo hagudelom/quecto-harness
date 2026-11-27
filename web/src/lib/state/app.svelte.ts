@@ -577,7 +577,8 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
     const { kept, deferred, carry } = preview;
     let copy = "";
     if (carry?.unreadable) {
-      copy = ` The record of an interrupted copy into ${carry.destination}, ${carry.record}, could not be read. It is kept, and the files that copy left are not checked.`;
+      const status = carry.damaged_line ? `is damaged at line ${carry.damaged_line}` : "cannot be read";
+      copy = ` The copy record ${carry.record} ${status}. It is kept, and the files left in ${carry.destination} are not checked.`;
     } else if (carry) {
       copy = carry.unavailable
         ? ` The original destination, ${carry.destination}, is unavailable.`

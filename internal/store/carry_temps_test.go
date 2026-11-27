@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -350,6 +351,38 @@ func TestCopyReplayRechecksFilesEditedInPlace(t *testing.T) {
 			result := carryWith(t, src, dst, journal)
 			if result.Copied != 0 || result.There != 1 || result.Complete() {
 				t.Fatalf("Replay = %+v", result)
+			}
+		})
+	}
+}
+
+func TestCarryRecordKeepsCompleteEntriesAtEOF(t *testing.T) {
+	const entry = `{"name":"retained","kept":true}`
+	for _, tc := range []struct {
+		name, data string
+		count      int
+		damaged    bool
+	}{
+		{"Torn last line", entry + "\n" + `{"name":`, 1, false},
+		{"Torn first line", `{"name":`, 0, false},
+		{"Complete last line", entry, 1, false},
+		{"Damaged terminated line", entry + "\n{\n", 0, true},
+		{"Damaged interior line with torn tail", "{\n" + entry + "\n{", 0, true},
+		{"Wrong type at EOF", entry + "\n" + `{"name":42}`, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "carry")
+			writeFile(t, path, tc.data)
+			names, err := InspectCarry(nil, nil, path)
+			if tc.damaged {
+				if !errors.Is(err, ErrCarryRecord) || !strings.Contains(err.Error(), "damaged") {
+					t.Fatalf("Record error = %v", err)
+				}
+			} else if err != nil || len(names) != tc.count || (tc.count == 1 && names[0] != "retained") {
+				t.Fatalf("Names = %v, %v", names, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != tc.data {
+				t.Fatalf("Preview modified the record")
 			}
 		})
 	}

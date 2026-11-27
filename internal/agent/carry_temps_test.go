@@ -500,8 +500,12 @@ func TestDamagedCopyRecordRequiresItsOwnConfirmation(t *testing.T) {
 			if err != nil || preview.Carry == nil || !preview.Carry.Unreadable || preview.Token == "" {
 				t.Fatalf("Preview = %+v, %v", preview, err)
 			}
-			if err := h.engine.Delete(s.ID); err == nil {
-				t.Fatal("Deletion accepted without confirmation")
+			reason := "is damaged at line 1"
+			if kind == "dangling link" {
+				reason = "cannot be read"
+			}
+			if err := h.engine.Delete(s.ID); err == nil || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("Deletion diagnostic = %v, want %q", err, reason)
 			}
 			if err := h.engine.DeleteConfirmed(s.ID, preview); err != nil {
 				t.Fatal(err)
@@ -563,5 +567,50 @@ func TestDeleteOfMovedSessionForgetsMissingSource(t *testing.T) {
 	path := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(dir)+".owner.json")
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Owner record remains: %v", err)
+	}
+}
+
+func TestTornCopyRecordResumesAfterRestart(t *testing.T) {
+	for _, action := range []string{"resume", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			h := scratchHarness(t)
+			s, dir, left := cutOffCopy(t, h)
+			journal := h.engine.scratchLedger().Temps(dir)
+			valid, err := os.ReadFile(journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeText(t, journal, string(valid)+`{"name":".carry-ab`)
+			unknown := filepath.Join(h.project, ".carry-ab")
+			writeText(t, unknown, "keep")
+			e := h.reopen(t)
+			p, err := e.PreviewDelete(s.ID)
+			if err != nil || p.Carry != nil {
+				t.Fatalf("Preview = %+v, %v", p, err)
+			}
+			if action == "resume" {
+				run, err := e.Get(s.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !e.carry(run) {
+					t.Fatal("Copy did not resume")
+				}
+				assertScratchNote(t, left[1], "new")
+			} else {
+				if err := e.Delete(s.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(left[1]); !os.IsNotExist(err) {
+					t.Fatalf("Partial after deletion: %v", err)
+				}
+			}
+			for _, path := range []string{left[0], journal} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("Cleanup of %s: %v", path, err)
+				}
+			}
+			assertScratchNote(t, unknown, "keep")
+		})
 	}
 }

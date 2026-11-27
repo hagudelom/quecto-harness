@@ -49,6 +49,7 @@ export interface DeletionPreview {
     /** The copy's record, which could not be read and is kept. */
     record?: string;
     unreadable?: boolean;
+    damaged_line?: number;
   };
   carry_token?: string;
 }

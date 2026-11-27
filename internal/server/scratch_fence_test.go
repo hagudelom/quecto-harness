@@ -360,11 +360,15 @@ func TestProjectDeletionRequiresSeparateConsentForDamagedCopyRecord(t *testing.T
 	remove := func() *httptest.ResponseRecorder {
 		return f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
 	}
-	if w := remove(); w.Code != 500 || !strings.Contains(w.Body.String(), journal) || !f.cfg.HasProject(f.project) {
+	if w := remove(); w.Code != 500 || !strings.Contains(w.Body.String(), journal+" is damaged at line 1") || !f.cfg.HasProject(f.project) {
 		t.Fatalf("Project removal = %d %s", w.Code, w.Body)
 	}
 	route := "/api/sessions/" + doc.ID
 	preview := decode(t, f.do(t, "GET", route+"/kept", nil))
+	carry, ok := preview["carry"].(map[string]any)
+	if !ok || carry["damaged_line"] != float64(1) || carry["unreadable"] != true {
+		t.Fatalf("Damaged record preview = %v", preview)
+	}
 	if w := f.do(t, "DELETE", route, preview); w.Code != 204 {
 		t.Fatalf("Confirmed deletion = %d %s", w.Code, w.Body)
 	}
@@ -399,5 +403,37 @@ func TestLegacyConfirmationCannotAuthorizeDeferredRemoval(t *testing.T) {
 	}
 	if w := f.do(t, "DELETE", route, p); w.Code != 204 {
 		t.Fatalf("Current confirmation = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestProjectDeletionRecoversTheCompleteLinesBeforeATornAppend(t *testing.T) {
+	f := newFixture(t)
+	src := t.TempDir()
+	dst, err := os.Stat(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := &store.Session{ID: store.NewID(), Project: f.project, LeftIn: src, CarryTo: f.project, CarryToID: store.FileID(dst)}
+	if err := f.srv.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	ledger := filepath.Join(f.cfg.Paths().Home, "scratch-owners")
+	if err := os.MkdirAll(ledger, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(ledger, filepath.Base(src)+".carry")
+	writeFileT(t, filepath.Join(f.project, "note"), "retained")
+	writeFileT(t, journal, `{"name":"note","kept":true}`+"\n"+`{"name":".carry-ab`)
+	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	if w.Code != http.StatusOK || f.cfg.HasProject(f.project) {
+		t.Fatalf("Project removal = %d %s", w.Code, w.Body)
+	}
+	var record agent.CarryNotice
+	raw, err := os.ReadFile(journal + ".kept.json")
+	if err != nil || json.Unmarshal(raw, &record) != nil || !slices.Equal(record.Names, []string{"note"}) {
+		t.Fatalf("Recovery list = %s, %v", raw, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(f.project, "note")); err != nil || string(raw) != "retained" {
+		t.Fatalf("Retained file = %s, %v", raw, err)
 	}
 }

@@ -15,7 +15,12 @@ test("A changed deletion needs a second confirmation before reporting recovery",
   const { dialog, answer } = await vite.ssrLoadModule("/src/lib/state/confirm.svelte.ts");
   const { toasts } = await vite.ssrLoadModule("/src/lib/state/toast.svelte.ts");
   const requests = [];
-  const initial = { kept: "/scratch", deferred: true };
+  const initial = {
+    kept: "/scratch",
+    deferred: true,
+    carry_token: "first",
+    carry: { destination: "/project", count: 0, record: "/state/copy", unreadable: true, damaged_line: 3 },
+  };
   const updated = {
     kept: "/scratch",
     carry_token: "second",
@@ -37,6 +42,7 @@ test("A changed deletion needs a second confirmation before reporting recovery",
   const deletion = deleteSessionAsked("example", true);
   await setImmediate();
   assert.match(dialog.current.body, /no session uses it/);
+  assert.match(dialog.current.body, /is damaged at line 3/);
   assert.equal(deletes.length, 0);
   answer(true);
   await setImmediate();
@@ -52,7 +58,7 @@ test("A changed deletion needs a second confirmation before reporting recovery",
   answer(true);
   await deletion;
   assert.deepEqual(deletes, [
-    { kept: "/scratch", deferred: true },
+    { kept: "/scratch", deferred: true, carry_token: "first" },
     { kept: "/scratch", deferred: false, carry_token: "second" },
   ]);
   assert.equal(toasts.items[0].text, "The recovery list is saved in /state/recovery.");

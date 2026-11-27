@@ -652,7 +652,7 @@ func (e *Engine) carry(s *Session) bool {
 	settle := func() bool {
 		notice, err := e.checkCarry(s, true)
 		if notice != nil && notice.Unreadable {
-			return retry(fmt.Errorf("could not read the copy record %s", notice.Record))
+			return retry(fmt.Errorf("copy record %s %s", notice.Record, notice.recordStatus()))
 		}
 		if notice != nil {
 			c.Interrupted, c.InterruptedNames, c.DestinationUnavailable = notice.Count, notice.Names, notice.Unavailable
@@ -748,6 +748,14 @@ type CarryNotice struct {
 	Recovery      string   `json:"recovery,omitempty"`
 	Record        string   `json:"record,omitempty"`
 	Unreadable    bool     `json:"unreadable,omitempty"`
+	DamagedLine   int      `json:"damaged_line,omitempty"`
+}
+
+func (n *CarryNotice) recordStatus() string {
+	if n.DamagedLine > 0 {
+		return fmt.Sprintf("is damaged at line %d", n.DamagedLine)
+	}
+	return "cannot be read"
 }
 
 // DeletionPreview is what a delete leaves on disk, shown before it runs. Kept
@@ -821,7 +829,12 @@ func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 			names, err = store.InspectCarry(nil, nil, temps)
 		}
 		if errors.Is(err, store.ErrCarryRecord) {
-			return &CarryNotice{Destination: to.path, DestinationID: to.id, Record: temps, Unreadable: true}, nil
+			notice := &CarryNotice{Destination: to.path, DestinationID: to.id, Record: temps, Unreadable: true}
+			var damage *store.DamagedCarryRecord
+			if errors.As(err, &damage) {
+				notice.DamagedLine = damage.Line
+			}
+			return notice, nil
 		}
 		if err != nil {
 			return nil, err
@@ -883,7 +896,7 @@ func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) (keepRe
 		}
 		if notice != nil && notice.Unreadable {
 			if told == nil {
-				return false, fmt.Errorf("The record of an interrupted copy, %s, could not be read. Check its permissions, or delete this conversation on its own to keep the record", notice.Record)
+				return false, fmt.Errorf("The copy record %s %s. Restore a readable record or delete this conversation separately to keep it", notice.Record, notice.recordStatus())
 			}
 			return true, nil
 		}

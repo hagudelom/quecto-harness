@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -549,6 +548,18 @@ var ErrCarryDestination = errors.New("could not read the copy destination")
 // ErrCarryRecord marks a copy's list of names that could not be read.
 var ErrCarryRecord = errors.New("could not read the copy record")
 
+// DamagedCarryRecord identifies a complete entry that cannot be used for recovery.
+type DamagedCarryRecord struct {
+	Path string
+	Line int
+}
+
+func (e *DamagedCarryRecord) Error() string {
+	return fmt.Sprintf("copy record %s is damaged at line %d", e.Path, e.Line)
+}
+
+func (e *DamagedCarryRecord) Unwrap() error { return ErrCarryRecord }
+
 // InspectCarry lists unresolved names without changing the journal or its files.
 // With the destination unavailable, every outstanding name is reported.
 func InspectCarry(from, to *os.Root, path string) ([]string, error) {
@@ -830,17 +841,16 @@ func readCarryEntries(path string) ([]tempEntry, error) {
 		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
 	}
 	entries := []tempEntry{}
-	sc := bufio.NewScanner(bytes.NewReader(raw))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
+	for line := range bytes.Lines(raw) {
+		// An interrupted append may leave an incomplete JSON value at EOF.
+		if line[len(line)-1] != '\n' && !json.Valid(line) {
+			break
+		}
 		var e tempEntry
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Name == "" {
-			return nil, fmt.Errorf("%w: invalid entry in %s at line %d", ErrCarryRecord, path, len(entries)+1)
+		if len(line) > 1<<20 || json.Unmarshal(line, &e) != nil || e.Name == "" {
+			return nil, &DamagedCarryRecord{Path: path, Line: len(entries) + 1}
 		}
 		entries = append(entries, e)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("%w %s: %w", ErrCarryRecord, path, err)
 	}
 	return entries, nil
 }
