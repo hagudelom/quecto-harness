@@ -42,8 +42,7 @@ type httpTransport struct {
 	version string
 	closed  bool
 	// expired is set once the server answered that it no longer knows the
-	// session. Nothing more is sent on it: without its id a request would
-	// reach the server as a stranger's.
+	// session. Nothing more is sent, since a request would go out without an id.
 	expired bool
 }
 
@@ -72,8 +71,8 @@ func (h *httpTransport) setVersion(v string) {
 
 func (h *httpTransport) Send(ctx context.Context, frame []byte) error {
 	h.mu.Lock()
-	// An ended session is named first: a transport closing because of it
-	// still lets the caller renew rather than drop what it meant to send.
+	// An ended session is reported before a closed transport, so a caller
+	// whose request never went out renews rather than drops it.
 	if h.expired {
 		h.mu.Unlock()
 		return errSessionExpired

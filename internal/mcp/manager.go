@@ -233,23 +233,18 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	}
 	in := m.instanceFor(s, project)
 	client, err := in.ensure(ctx, m)
-	if err == nil && (dirty || !known) {
-		fresh, _, lerr := client.ListTools(ctx)
-		if errors.Is(lerr, errSessionExpired) && ctx.Err() == nil {
-			// As in Call: a session the server ended is renewed once.
-			in.forget(client)
-			if client, err = in.ensure(ctx, m); err == nil {
-				fresh, _, lerr = client.ListTools(ctx)
-			} else {
-				// The renewal failed; that is the reason worth naming.
-				lerr = err
+	if err == nil {
+		var fresh []Tool
+		fresh, _, err = client.ListTools(ctx)
+		if errors.Is(err, errSessionExpired) {
+			if client, err = in.renew(ctx, m, client); err == nil {
+				fresh, _, err = client.ListTools(ctx)
 			}
 		}
-		if lerr == nil {
+		if err == nil {
 			m.keepTools(s.Name, fresh)
 			return fresh, nil
 		}
-		err = lerr
 	}
 	if known {
 		return tools, nil
@@ -352,15 +347,8 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 	}
 	res, err := client.CallTool(cctx, tool, args)
 	if errors.Is(err, errSessionExpired) {
-		// The server answered that it no longer knows the session, so the
-		// call never ran there. A new session takes it once, as the
-		// protocol asks of a client whose session expired. The old client
-		// closes on its own; nothing waits for it.
-		in.forget(client)
-		if cctx.Err() != nil {
-			return Rendered{}, cctx.Err()
-		}
-		if client, err = in.ensure(cctx, m); err != nil {
+		// The server no longer knows the session, so the call never ran there.
+		if client, err = in.renew(cctx, m, client); err != nil {
 			if cctx.Err() != nil {
 				return Rendered{}, cctx.Err()
 			}
@@ -425,9 +413,8 @@ func (in *instance) ensure(ctx context.Context, m *Manager) (*Client, error) {
 		in.starting = nil
 		close(done)
 		if err != nil && ctx.Err() != nil {
-			// The caller gave up; that says nothing about the server, which
-			// stays ready for the next try.
-			in.state = StateIdle
+			// The caller gave up, which says nothing about the server.
+			in.idle()
 			in.mu.Unlock()
 			return nil, ctx.Err()
 		}
@@ -488,8 +475,8 @@ func (in *instance) watch(c *Client) {
 	}
 	in.client = nil
 	if c.Expired() {
-		// The server ended the session; that is no failure of the server.
-		in.state, in.lastErr, in.retryAt = StateIdle, "", time.Time{}
+		// The server ended the session without failing.
+		in.idle()
 		return
 	}
 	in.state = StateFailed
@@ -501,6 +488,16 @@ func (in *instance) watch(c *Client) {
 	in.failures++
 }
 
+// renew replaces a client whose session the server ended with a new one.
+// The caller sends its request again on the result once, and no more.
+func (in *instance) renew(ctx context.Context, m *Manager, old *Client) (*Client, error) {
+	in.forget(old)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return in.ensure(ctx, m)
+}
+
 // forget drops a client whose session the server ended, so the next call
 // starts a new session without a backoff. A client the instance no longer
 // holds is left alone, along with whatever state replaced it.
@@ -509,8 +506,14 @@ func (in *instance) forget(c *Client) {
 	defer in.mu.Unlock()
 	if in.client == c {
 		in.client = nil
-		in.state, in.lastErr, in.retryAt = StateIdle, "", time.Time{}
+		in.idle()
 	}
+}
+
+// idle leaves the instance ready to start, with no failure on record. The
+// caller holds in.mu.
+func (in *instance) idle() {
+	in.state, in.lastErr, in.retryAt = StateIdle, "", time.Time{}
 }
 
 // openLog opens the server's stderr log, moving a full one aside first so
