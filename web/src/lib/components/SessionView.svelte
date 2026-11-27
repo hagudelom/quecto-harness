@@ -4,11 +4,14 @@
   import PanelButton from "./PanelButton.svelte";
   import SidePanel from "./SidePanel.svelte";
   import Transcript from "./Transcript.svelte";
-  import { activeSession, app, NO_FOLDER, NO_FOLDER_LABEL, selectSession } from "../state/app.svelte";
+  import { activeSession, app, NO_FOLDER, NO_FOLDER_LABEL, selectSession, sessionsOf } from "../state/app.svelte";
   import { shortPath } from "../format";
   import { arriveComposer } from "../firstsend";
 
   const session = $derived(activeSession());
+  // Runs listed in the sidebar have outlived their launcher.
+  const listed = $derived(sessionsOf(app.projectPath).some((row) => row.id === app.sessionId));
+  const launcher = $derived(listed ? "" : (session?.parent ?? ""));
   const showPanel = $derived(app.panel);
   // Below this width the conversation and the panel cannot sit side by side,
   // so an open panel takes all of it.
@@ -25,18 +28,18 @@
      close the panel's sections, so the panel carries no tabs of its own. -->
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" bind:clientWidth={width}>
   <header class="session-head">
-    {#if session?.parent}
+    {#if launcher}
       <button
         class="icon-btn shrink-0"
         aria-label="Back to the conversation that launched this"
-        onclick={() => void selectSession(session.parent)}
+        onclick={() => void selectSession(launcher)}
       >
         <ArrowUUpLeft size={16} />
       </button>
     {/if}
     <div class="flex min-w-0 items-baseline gap-3">
       <h1 class="max-w-[420px] truncate text-[15px] font-medium">{session?.title ?? "Session"}</h1>
-      {#if session?.parent}
+      {#if launcher}
         <span class="shrink-0 text-[12.5px] text-muted">Working for another agent</span>
       {:else}
         <span class="session-path truncate text-[12.5px] text-muted"

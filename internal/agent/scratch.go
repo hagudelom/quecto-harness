@@ -173,6 +173,9 @@ func (e *Engine) keptBy(s *Session, told bool) string {
 			return ""
 		}
 		owner = parent
+		if scratch && told && e.siblingHolds(parent, s.ID, project) {
+			return project
+		}
 	}
 	switch {
 	case scratch && store.IsScratch(e.scratch, project):
@@ -188,6 +191,23 @@ func (e *Engine) keptBy(s *Session, told bool) string {
 		return e.scratchLedger().KeptCopy(leftIn, hold)
 	}
 	return ""
+}
+
+// siblingHolds checks the other runs that can still use an absent launcher's folder.
+func (e *Engine) siblingHolds(parent, id, folder string) bool {
+	for _, run := range e.store.Children(parent) {
+		if run.ID != id && run.Project == folder {
+			return true
+		}
+	}
+	for _, run := range e.liveSessions() {
+		if run.ID != id && run.Parent == parent {
+			if project, _ := run.Where(); project == folder {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // launcherGone reports whether the session id has no record and is not in

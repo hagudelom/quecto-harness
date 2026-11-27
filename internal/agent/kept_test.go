@@ -254,3 +254,40 @@ func TestStaleConfirmationLeavesTheInterruptedCopyAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOrphanedRunsShareTheirLaunchersFolder(t *testing.T) {
+	h := scratchHarness(t)
+	parent, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := parent.Where()
+	var ids []string
+	for range 2 {
+		child := newSession(store.NewID(), dir, h.agent.ID, h.agent.Model, "")
+		child.Parent, child.Scratch = parent.ID, true
+		if err := h.engine.commit(child); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, child.ID)
+	}
+	if err := os.Remove(filepath.Join(h.paths.Sessions, parent.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	e := h.reopen(t)
+	if kept, err := e.Kept(ids[0]); err != nil || kept != dir {
+		t.Fatalf("First run would keep %q, %v", kept, err)
+	}
+	if err := e.DeleteKeeping(ids[0], dir); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := e.Kept(ids[1]); err != nil || kept != "" {
+		t.Fatalf("Last run would keep %q, %v", kept, err)
+	}
+	if err := e.DeleteKeeping(ids[1], ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Folder after last deletion: %v", err)
+	}
+}
