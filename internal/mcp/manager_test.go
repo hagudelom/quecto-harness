@@ -293,6 +293,49 @@ func TestManagerRenewsASessionEndedUnderAList(t *testing.T) {
 	}
 }
 
+// A 404 on notifications/initialized ends a session that was never used, so
+// the start runs initialize once more rather than counting a failure.
+func TestManagerStartsAgainWhenInitializedIsRefused(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.lost = 1
+	m := newTestManager(t, httpServer(srv))
+	ctx := context.Background()
+	if _, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"a"}`), time.Minute); err != nil {
+		t.Fatalf("call = %v", err)
+	}
+	if st := stateOf(m, "remote"); st.State != StateRunning || st.Error != "" {
+		t.Errorf("state = %+v, want running", st)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inits != 2 {
+		t.Errorf("initializes = %d, want 2", h.inits)
+	}
+}
+
+// Probe gets the same one more initialize, and no more than one.
+func TestManagerProbeStartsAgainWhenInitializedIsRefused(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	ctx := context.Background()
+	h.lost = 1
+	if _, tools, _, err := m.Probe(ctx, s, ""); err != nil || len(tools) != 4 {
+		t.Fatalf("probe = %d tools, %v", len(tools), err)
+	}
+	h.mu.Lock()
+	h.lost, h.inits = 3, 0
+	h.mu.Unlock()
+	if _, _, _, err := m.Probe(ctx, s, ""); !errors.Is(err, errSessionExpired) {
+		t.Fatalf("probe with every session lost = %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inits != 2 {
+		t.Errorf("initializes = %d, want 2", h.inits)
+	}
+}
+
 // A late 404 from a client already replaced leaves the instance as the new
 // client's start left it: a refused initialize keeps its retry wait.
 func TestManagerKeepsTheWaitAfterALateEndedSession(t *testing.T) {

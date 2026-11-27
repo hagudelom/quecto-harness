@@ -66,8 +66,17 @@ type Client struct {
 }
 
 // Start connects to a server and runs the initialize exchange. A server that
-// does not finish it before ctx ends is stopped.
+// does not finish it before ctx ends is stopped. One that ends the session
+// before the exchange is over gets one more try with a new session.
 func Start(ctx context.Context, spec Spec, o Options) (*Client, error) {
+	c, err := connect(ctx, spec, o)
+	if errors.Is(err, errSessionExpired) {
+		c, err = connect(ctx, spec, o)
+	}
+	return c, err
+}
+
+func connect(ctx context.Context, spec Spec, o Options) (*Client, error) {
 	var t transport
 	switch {
 	case spec.Stdio != nil:

@@ -255,6 +255,9 @@ type httpFake struct {
 	// initStatus, when set, is the status every initialize is refused with.
 	initStatus int
 	inits      int
+	// lost is how many notifications/initialized are answered 404, as by a
+	// server that forgets a session as soon as it hands it out.
+	lost int
 }
 
 func newHTTPFake(t *testing.T) (*httpFake, *httptest.Server) {
@@ -316,7 +319,13 @@ func (h *httpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if m.Method != "initialize" {
-		if stale || r.Header.Get("Mcp-Session-Id") != session {
+		h.mu.Lock()
+		lose := m.Method == "notifications/initialized" && h.lost > 0
+		if lose {
+			h.lost--
+		}
+		h.mu.Unlock()
+		if lose || stale || r.Header.Get("Mcp-Session-Id") != session {
 			http.Error(w, "unknown session", http.StatusNotFound)
 			return
 		}
