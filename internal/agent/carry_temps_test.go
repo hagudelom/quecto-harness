@@ -397,3 +397,28 @@ func TestUnreadableDestinationCanBeConfirmed(t *testing.T) {
 		})
 	}
 }
+
+func TestBodylessDeleteArchivesACopyThatLostItsDestination(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	writeText(t, left[1]+".new", "mine")
+	if err := os.Rename(left[1]+".new", left[1]); err != nil {
+		t.Fatal(err)
+	}
+	if !h.engine.carry(s) || s.Carried.Interrupted != 1 {
+		t.Fatal("Copy did not record its partial file")
+	}
+	if err := os.Rename(h.project, h.project+".away"); err != nil {
+		t.Fatal(err)
+	}
+	e := h.reopen(t)
+	if err := e.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	var record CarryNotice
+	raw, err := os.ReadFile(e.scratchLedger().Temps(dir) + ".kept.json")
+	if err != nil || json.Unmarshal(raw, &record) != nil || !slices.Equal(record.Names, []string{"new.txt"}) {
+		t.Fatalf("Recovery record = %q, %v", raw, err)
+	}
+	assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
+}

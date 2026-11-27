@@ -761,6 +761,13 @@ func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 	n := &CarryNotice{Destination: to.path, DestinationID: to.id}
 	if c != nil {
 		n.Names, n.Count, n.Unavailable = c.InterruptedNames, c.Interrupted, c.DestinationUnavailable
+		if n.Count > 0 && !n.Unavailable {
+			if dst := to.openDestination(); dst != nil {
+				dst.Close()
+			} else {
+				n.Unavailable = true
+			}
+		}
 	} else {
 		if _, err := os.Lstat(temps); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -792,15 +799,25 @@ type carryFolder struct {
 	seen     os.FileInfo
 }
 
-func checkPendingCarry(from, to carryFolder, temps string, clean bool) ([]string, error) {
-	dst, err := os.OpenRoot(to.path)
+// openDestination returns the original directory when its identity can still be checked.
+func (folder carryFolder) openDestination() *os.Root {
+	root, err := os.OpenRoot(folder.path)
 	if err != nil {
+		return nil
+	}
+	if !sameFolder(root, folder.seen, folder.id) {
+		root.Close()
+		return nil
+	}
+	return root
+}
+
+func checkPendingCarry(from, to carryFolder, temps string, clean bool) ([]string, error) {
+	dst := to.openDestination()
+	if dst == nil {
 		return nil, store.ErrCarryDestination
 	}
 	defer dst.Close()
-	if !sameFolder(dst, to.seen, to.id) {
-		return nil, store.ErrCarryDestination
-	}
 	var src *os.Root
 	if r, err := os.OpenRoot(from.path); err == nil {
 		defer r.Close()
@@ -832,6 +849,9 @@ func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
 			data, err := json.MarshalIndent(notice, "", "  ")
 			if err != nil {
 				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(notice.Recovery), 0700); err != nil {
+				return fmt.Errorf("Create the recovery folder: %w", err)
 			}
 			return config.WriteAtomic(notice.Recovery, data, 0600)
 		}
