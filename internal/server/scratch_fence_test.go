@@ -1,0 +1,75 @@
+package server
+
+import (
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+// A project that holds the scratch folders, as a home folder does, stays
+// usable, but its mentions and its file panel pass over the scratch folders
+// of other conversations. A scratch folder's files are found only for the
+// conversation it belongs to.
+func TestScratchFoldersOfOtherConversationsAreNotListed(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(f.project, "scratch-workspaces"))
+	if _, err := f.engine.AdmitFolder(f.project); err != nil {
+		t.Errorf("a folder holding the scratch folders is refused: %v", err)
+	}
+	mk := func() (id, dir string) {
+		body := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
+		id, _ = body["id"].(string)
+		dir, _ = body["project"].(string)
+		return id, dir
+	}
+	aID, aDir := mk()
+	bID, bDir := mk()
+	os.WriteFile(filepath.Join(aDir, "a-notes.md"), []byte("x"), 0o600)
+	os.WriteFile(filepath.Join(bDir, "b-notes.md"), []byte("x"), 0o600)
+	os.WriteFile(filepath.Join(f.project, "notes.md"), []byte("x"), 0o600)
+
+	files := func(project, session string) (int, []string) {
+		q := url.Values{"project": {project}, "q": {"notes"}}
+		if session != "" {
+			q.Set("session", session)
+		}
+		w := f.do(t, "GET", "/api/projects/files?"+q.Encode(), nil)
+		if w.Code != http.StatusOK {
+			return w.Code, nil
+		}
+		var out []string
+		for _, v := range decode(t, w)["files"].([]any) {
+			out = append(out, filepath.Base(v.(string)))
+		}
+		slices.Sort(out)
+		return w.Code, out
+	}
+	if code, _ := files(aDir, ""); code != http.StatusNotFound {
+		t.Errorf("a scratch folder with no session = %d, want 404", code)
+	}
+	if code, _ := files(aDir, bID); code != http.StatusNotFound {
+		t.Errorf("a scratch folder for another session = %d, want 404", code)
+	}
+	if _, got := files(aDir, aID); !slices.Equal(got, []string{"a-notes.md"}) {
+		t.Errorf("the conversation's own folder lists %v", got)
+	}
+	if _, got := files(f.project, ""); !slices.Equal(got, []string{"notes.md"}) {
+		t.Errorf("the project lists %v, want no scratch folder's files", got)
+	}
+
+	s, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := decode(t, f.do(t, "GET", "/api/sessions/"+s.ID+"/dir?path=scratch-workspaces", nil))
+	if entries, _ := list["entries"].([]any); len(entries) != 0 {
+		t.Errorf("the panel lists %v in the scratch folders", entries)
+	}
+	inner := "scratch-workspaces/" + filepath.Base(bDir)
+	if w := f.do(t, "GET", "/api/sessions/"+s.ID+"/dir?path="+url.QueryEscape(inner), nil); w.Code != http.StatusForbidden {
+		t.Errorf("another conversation's folder in the panel = %d, want 403", w.Code)
+	}
+}

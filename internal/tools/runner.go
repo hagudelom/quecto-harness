@@ -51,6 +51,10 @@ type Runner struct {
 	// one is not outside the project.
 	Folders []string
 
+	// Fence is the scratch folders of other conversations, which no tool
+	// reaches even when the project contains them.
+	Fence Fence
+
 	// Spill is the folder where a command whose output was cut saves all of
 	// it. read and grep reach it by absolute path; empty saves nothing.
 	Spill string
@@ -71,6 +75,43 @@ func (r *Runner) Hide(dir string) {
 	if abs, err := filepath.Abs(dir); err == nil {
 		r.Hidden = realPath(abs)
 	}
+}
+
+// Fence names the folder that holds every conversation's scratch folder, Root,
+// and the ones in it this conversation may reach, Own. The rest are fenced.
+type Fence struct {
+	Root string
+	Own  []string
+}
+
+// FenceOff sets the fence, resolved the way Root is.
+func (r *Runner) FenceOff(f Fence) {
+	r.Fence = Fence{}
+	if f.Root == "" {
+		return
+	}
+	if abs, err := filepath.Abs(f.Root); err == nil {
+		r.Fence.Root = realPath(abs)
+	}
+	for _, o := range f.Own {
+		if abs, err := filepath.Abs(o); err == nil && o != "" {
+			r.Fence.Own = append(r.Fence.Own, realPath(abs))
+		}
+	}
+}
+
+// fenced reports whether p lies in another conversation's scratch folder: in
+// the fence's root, below it, and in none of the folders it allows.
+func (r *Runner) fenced(p string) bool {
+	if r.Fence.Root == "" || p == r.Fence.Root || !config.Within(r.Fence.Root, p) {
+		return false
+	}
+	for _, o := range r.Fence.Own {
+		if config.Within(o, p) {
+			return false
+		}
+	}
+	return true
 }
 
 // SpillTo sets the folder cut-off output is saved to. It may not exist yet;

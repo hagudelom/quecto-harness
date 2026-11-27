@@ -45,6 +45,9 @@ func (r *Runner) resolve(p string) (string, error) {
 	if r.Hidden != "" && config.Within(r.Hidden, resolved) {
 		return "", hiddenPath(arg)
 	}
+	if r.fenced(resolved) {
+		return "", fmt.Errorf("path is in another conversation's folder, which no tool reaches: %s", arg)
+	}
 	return resolved, nil
 }
 
@@ -101,12 +104,13 @@ func (r *Runner) resolveRead(p string) (string, error) {
 }
 
 // reachable reports whether a path the walk came to may be read: outside the
-// state directory, or inside the saved output.
+// state directory and other conversations' folders, or inside the saved
+// output.
 func (r *Runner) reachable(p string) bool {
 	if r.Spill != "" && config.Within(r.Spill, p) {
 		return true
 	}
-	return r.Hidden == "" || !config.Within(r.Hidden, p)
+	return (r.Hidden == "" || !config.Within(r.Hidden, p)) && !r.fenced(p)
 }
 
 // realPath follows the links in the part of p that exists.

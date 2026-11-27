@@ -616,7 +616,7 @@ func (s *Server) getProjectFile(w http.ResponseWriter, r *http.Request) {
 	}
 	arg := r.URL.Query().Get("path")
 	project, _ := sess.Where()
-	v, err := tools.ViewFile(project, arg, viewLimit)
+	v, err := tools.ViewFile(project, arg, viewLimit, s.engine.Fence(sess))
 	switch {
 	case errors.Is(err, tools.ErrOutside):
 		writeError(w, http.StatusForbidden, "That path is outside the project")
@@ -674,7 +674,7 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project, _ := sess.Where()
-	rel, entries, err := tools.ListDir(project, r.URL.Query().Get("path"))
+	rel, entries, err := tools.ListDir(project, r.URL.Query().Get("path"), s.engine.Fence(sess))
 	switch {
 	case errors.Is(err, tools.ErrOutside):
 		writeError(w, http.StatusForbidden, "That path is outside the project")
@@ -691,16 +691,27 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 
 // getProjectFiles finds files in a project by name, for the composer's @
 // mentions. It takes the project rather than a session, since the message
-// that mentions a file may be the one that creates the session.
+// that mentions a file may be the one that creates the session. A folder
+// made for a conversation without a project is searched only for the
+// session named beside it, the one it was made for.
 func (s *Server) getProjectFiles(w http.ResponseWriter, r *http.Request) {
 	project := r.URL.Query().Get("project")
-	// A conversation without a project mentions files in the folder the
-	// harness made for it, which is in no project list.
-	if !s.cfg.HasProject(project) && !store.IsScratch(s.engine.ScratchRoot(), project) {
+	var sess *agent.Session
+	if id := r.URL.Query().Get("session"); id != "" {
+		if got, err := s.engine.Get(id); err == nil {
+			sess = got
+		}
+	}
+	own := false
+	if sess != nil {
+		where, scratch := sess.Where()
+		own = scratch && where == project
+	}
+	if !s.cfg.HasProject(project) && !own {
 		writeError(w, http.StatusNotFound, "No project at that path: add it first")
 		return
 	}
-	files, err := tools.FindFiles(project, r.URL.Query().Get("q"), 30)
+	files, err := tools.FindFiles(project, r.URL.Query().Get("q"), 30, s.engine.Fence(sess))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "List the project files: "+err.Error())
 		return

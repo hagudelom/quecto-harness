@@ -867,7 +867,9 @@ export interface HarnessApi {
       for a path outside the project, a folder, or a file that is not there. */
   readFile(id: string, path: string): Promise<ProjectFile>;
   /** Files in a project whose path holds every word of q, best first. */
-  findFiles(project: string, q: string): Promise<string[]>;
+  /** session names the conversation a folder without a project was made
+      for, which is the only one its files are found for. */
+  findFiles(project: string, q: string, session?: string): Promise<string[]>;
   /** One folder in the session's project, folders first. */
   listDir(id: string, path: string): Promise<ProjectDir>;
   /** Where an image in the session's project is served from. */

@@ -50,12 +50,14 @@ type View struct {
 }
 
 // ViewFile reads a file under root the way a tool argument is resolved, and
-// nothing outside root. Text past limit is reported as large.
-func ViewFile(root, p string, limit int64) (View, error) {
+// nothing outside root or behind the fence. Text past limit is reported as
+// large.
+func ViewFile(root, p string, limit int64, fence Fence) (View, error) {
 	r, err := NewRunner(root, config.Config{})
 	if err != nil {
 		return View{}, err
 	}
+	r.FenceOff(fence)
 	abs, err := r.resolveInside(p)
 	if err != nil {
 		return View{}, ErrOutside
@@ -108,13 +110,14 @@ type Entry struct {
 }
 
 // ListDir lists one folder under root, folders first and then files, each by
-// name without regard to case. rel is the folder relative to root, empty for
-// root itself.
-func ListDir(root, p string) (rel string, entries []Entry, err error) {
+// name without regard to case, leaving out what is behind the fence. rel is
+// the folder relative to root, empty for root itself.
+func ListDir(root, p string, fence Fence) (rel string, entries []Entry, err error) {
 	r, err := NewRunner(root, config.Config{})
 	if err != nil {
 		return "", nil, err
 	}
+	r.FenceOff(fence)
 	if strings.TrimSpace(p) == "" {
 		p = "."
 	}
@@ -142,6 +145,9 @@ func ListDir(root, p string) (rel string, entries []Entry, err error) {
 	}
 	entries = make([]Entry, 0, len(list))
 	for _, d := range list {
+		if r.fenced(filepath.Join(abs, d.Name())) {
+			continue
+		}
 		e := Entry{Name: d.Name(), Dir: d.IsDir()}
 		// A link is listed as what it points to, so a linked folder opens.
 		if d.Type()&fs.ModeSymlink != 0 {
@@ -168,12 +174,14 @@ func ListDir(root, p string) (rel string, entries []Entry, err error) {
 // FindFiles lists files under root whose path holds every word of q, ignoring
 // case, for a reader picking a file by name. A match in the file name ranks
 // above one in its folders, and a shorter path above a longer one. The walk
-// passes over the folders grep skips and stops after scanLimit files.
-func FindFiles(root, q string, limit int) ([]string, error) {
+// passes over the folders grep skips and those behind the fence, and stops
+// after scanLimit files.
+func FindFiles(root, q string, limit int, fence Fence) ([]string, error) {
 	r, err := NewRunner(root, config.Config{})
 	if err != nil {
 		return nil, err
 	}
+	r.FenceOff(fence)
 	const scanLimit = 50000
 	words := strings.Fields(strings.ToLower(q))
 	type hit struct {
@@ -191,7 +199,7 @@ func FindFiles(root, q string, limit int) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != r.Root && slices.Contains(skipDirs, d.Name()) {
+			if p != r.Root && (slices.Contains(skipDirs, d.Name()) || r.fenced(p)) {
 				return fs.SkipDir
 			}
 			return nil

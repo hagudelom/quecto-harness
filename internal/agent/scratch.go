@@ -28,6 +28,25 @@ func (e *Engine) SetScratchRoot(root string) { e.scratch = root }
 // ScratchRoot is the folder SetScratchRoot named.
 func (e *Engine) ScratchRoot() string { return e.scratch }
 
+// Fence is what keeps the tools of s, or of no session when s is nil, out
+// of the scratch folders of other conversations. s reaches its own folder,
+// and the one a move left, which holds what the move did not copy.
+func (e *Engine) Fence(s *Session) tools.Fence {
+	f := tools.Fence{Root: e.scratch}
+	if s == nil || e.scratch == "" {
+		return f
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Scratch {
+		f.Own = append(f.Own, s.Project)
+	}
+	if s.LeftIn != "" {
+		f.Own = append(f.Own, s.LeftIn)
+	}
+	return f
+}
+
 // CreateScratch starts a conversation in a new folder of its own, for work
 // that needs no existing project. The record is on disk before the id is
 // handed out; a folder whose record could not be written is removed again.

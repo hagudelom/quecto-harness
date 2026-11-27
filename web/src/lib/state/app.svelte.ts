@@ -582,7 +582,7 @@ export async function findFiles(q: string): Promise<string[]> {
   const project = workFolder();
   if (!project) return [];
   try {
-    return await api.findFiles(project, q);
+    return await api.findFiles(project, q, activeSession()?.id ?? "");
   } catch {
     return [];
   }

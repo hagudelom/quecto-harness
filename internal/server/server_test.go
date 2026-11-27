@@ -2766,11 +2766,11 @@ func TestAConversationWithoutAProject(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	files := decode(t, f.do(t, "GET", "/api/projects/files?project="+url.QueryEscape(dir)+"&q=notes", nil))
+	id, _ := body["id"].(string)
+	files := decode(t, f.do(t, "GET", "/api/projects/files?project="+url.QueryEscape(dir)+"&q=notes&session="+id, nil))
 	if list, _ := files["files"].([]any); len(list) != 1 {
 		t.Errorf("mentions = %v", files)
 	}
-	id, _ := body["id"].(string)
 	dirList := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/dir", nil))
 	if entries, _ := dirList["entries"].([]any); len(entries) != 1 {
 		t.Errorf("the panel lists %v", dirList)

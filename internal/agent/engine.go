@@ -1367,6 +1367,7 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 	runner.Folders = slices.Clone(s.Folders)
 	s.mu.Unlock()
 	runner.Hide(e.cfg.Paths().Home)
+	runner.FenceOff(e.Fence(s))
 	runner.Seen = s.seen
 	runner.SpillTo(e.store.SpillDir(s.ID))
 	if e.mcp != nil {

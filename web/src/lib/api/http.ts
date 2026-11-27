@@ -1694,9 +1694,10 @@ class HttpApi implements HarnessApi {
     };
   }
 
-  async findFiles(project: string, q: string): Promise<string[]> {
+  async findFiles(project: string, q: string, session = ""): Promise<string[]> {
+    const own = session ? `&session=${encodeURIComponent(session)}` : "";
     const wire = await call<{ files?: unknown[] | null }>(
-      `/projects/files?project=${encodeURIComponent(project)}&q=${encodeURIComponent(q)}`,
+      `/projects/files?project=${encodeURIComponent(project)}&q=${encodeURIComponent(q)}${own}`,
     );
     return (wire.files ?? []).filter((f): f is string => typeof f === "string" && f !== "");
   }
