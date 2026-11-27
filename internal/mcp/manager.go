@@ -56,6 +56,9 @@ type Manager struct {
 	logDir   string
 	version  string
 
+	// cacheMu orders cache publication and eviction. When both locks are
+	// needed, cacheMu is taken first.
+	cacheMu    sync.Mutex
 	mu         sync.Mutex
 	servers    map[string]Server
 	order      []string
@@ -107,6 +110,8 @@ func launchFields(s Server) Server {
 // disabled or relaunched differently are stopped; the next turn that needs
 // one starts it again.
 func (m *Manager) Configure(servers []Server) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
 	m.mu.Lock()
 	next := map[string]Server{}
 	var order []string
@@ -115,6 +120,7 @@ func (m *Manager) Configure(servers []Server) {
 		order = append(order, s.Name)
 	}
 	sort.Strings(order)
+	var evict []string
 	for name := range m.servers {
 		replacement, ok := next[name]
 		if !ok || !reflect.DeepEqual(launchFields(m.servers[name]), launchFields(replacement)) {
@@ -122,9 +128,7 @@ func (m *Manager) Configure(servers []Server) {
 			delete(m.tools, name)
 			delete(m.dirty, name)
 			delete(m.generation, name)
-			if m.cacheDir != "" {
-				_ = os.Remove(m.cachePath(name))
-			}
+			evict = append(evict, name)
 		}
 	}
 	var stop []*instance
@@ -139,6 +143,11 @@ func (m *Manager) Configure(servers []Server) {
 	m.mu.Unlock()
 	for _, in := range stop {
 		go in.stop()
+	}
+	if m.cacheDir != "" {
+		for _, name := range evict {
+			_ = os.Remove(m.cachePath(name))
+		}
 	}
 }
 
@@ -245,42 +254,90 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	m.mu.Lock()
 	current, ok := m.servers[s.Name]
 	tools, known := m.tools[s.Name]
-	dirty := m.dirty[s.Name]
+	dirty, closed := m.dirty[s.Name], m.closed
 	m.mu.Unlock()
+	if closed {
+		return nil, errStopping
+	}
 	if !ok || !current.Usable() || !reflect.DeepEqual(launchFields(current), launchFields(s)) {
-		return nil, errors.New("the server configuration changed")
+		return nil, errConfigChanged
 	}
 	if known && !dirty {
 		return tools, nil
 	}
 	in := m.instanceFor(s, project)
 	if in == nil {
-		return nil, errors.New("the server configuration changed")
+		if m.isClosed() {
+			return nil, errStopping
+		}
+		return nil, errConfigChanged
 	}
 	fresh, generation, err := in.list(ctx, m)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.inst[in.key] != in {
-		return nil, errors.New("the server configuration changed")
-	}
 	if err == nil {
 		if fresh == nil {
 			fresh = []Tool{}
 		}
-		if m.generation[s.Name] == generation {
-			m.tools[s.Name] = fresh
-			delete(m.dirty, s.Name)
-			m.writeCache(s, fresh)
+		if err := m.publishList(in, fresh, generation); err != nil {
+			return nil, err
 		}
 		return fresh, nil
+	}
+	m.mu.Lock()
+	saved, ok := m.tools[s.Name]
+	stateErr := m.instanceErrorLocked(in)
+	m.mu.Unlock()
+	if stateErr != nil {
+		return nil, stateErr
+	}
+	if ok {
+		return saved, nil
+	}
+	cached, ok := m.readCache(s)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if stateErr := m.instanceErrorLocked(in); stateErr != nil {
+		return nil, stateErr
 	}
 	if saved, ok := m.tools[s.Name]; ok {
 		return saved, nil
 	}
-	if cached, ok := m.readCache(s); ok {
+	if ok {
 		return cached, nil
 	}
 	return nil, err
+}
+
+var (
+	errStopping      = errors.New("the harness is stopping")
+	errConfigChanged = errors.New("the server configuration changed")
+)
+
+func (m *Manager) instanceErrorLocked(in *instance) error {
+	if m.closed {
+		return errStopping
+	}
+	if m.inst[in.key] != in {
+		return errConfigChanged
+	}
+	return nil
+}
+
+func (m *Manager) publishList(in *instance, tools []Tool, generation uint64) error {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	m.mu.Lock()
+	err := m.instanceErrorLocked(in)
+	name := in.key.server
+	current := err == nil && m.generation[name] == generation
+	if current {
+		m.tools[name] = tools
+		delete(m.dirty, name)
+	}
+	m.mu.Unlock()
+	if current {
+		m.writeCache(in.srv, tools)
+	}
+	return err
 }
 
 func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error) {
@@ -454,7 +511,7 @@ func (in *instance) ensure(ctx context.Context, m *Manager) (*Client, error) {
 		}
 		if m.isClosed() {
 			in.mu.Unlock()
-			return nil, errors.New("the harness is stopping")
+			return nil, errStopping
 		}
 		if in.state == StateFailed && time.Now().Before(in.retryAt) {
 			err := errors.New(in.lastErr)
@@ -656,15 +713,17 @@ func (m *Manager) Status() []ServerStatus {
 		byServer[k.server] = append(byServer[k.server], in)
 	}
 	known := map[string][]Tool{}
+	missing := map[string]Server{}
 	for _, name := range order {
 		tools, ok := m.tools[name]
 		if !ok {
 			tools, ok = m.probed[name]
 		}
-		if !ok {
-			tools, _ = m.readCache(m.servers[name])
+		if ok {
+			known[name] = tools
+		} else {
+			missing[name] = m.servers[name]
 		}
-		known[name] = tools
 	}
 	m.mu.Unlock()
 
@@ -672,6 +731,9 @@ func (m *Manager) Status() []ServerStatus {
 	for _, n := range order {
 		st := ServerStatus{Name: n, State: StateIdle, Tools: []string{}}
 		tools := known[n]
+		if server, ok := missing[n]; ok {
+			tools, _ = m.readCache(server)
+		}
 		for _, t := range tools {
 			st.Tools = append(st.Tools, t.Name)
 		}

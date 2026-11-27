@@ -617,3 +617,14 @@ func TestListChangedDuringListIsFetchedNextTurn(t *testing.T) {
 		t.Errorf("Second offer = %s", wires(got))
 	}
 }
+
+func TestClosedManagerExplainsWhyToolsAreUnavailable(t *testing.T) {
+	s := fakeServer("fake")
+	m := newTestManager(t, s)
+	m.Tools(context.Background(), "")
+	m.Close()
+	tools, notes := m.Tools(context.Background(), "")
+	if len(tools) != 0 || !strings.Contains(strings.Join(notes, " "), "stopping") {
+		t.Fatalf("Closed manager: %d tools, %v", len(tools), notes)
+	}
+}
