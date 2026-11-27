@@ -891,7 +891,12 @@ func (l *ScratchLedger) trashed(folder, path, trash string, at time.Time) (strin
 		return "", &failedTrashMove{failure: failure, cause: err}
 	}
 	log.Printf("Moved %s to the trash as %s", path, trash)
-	l.forget(folder)
+	l.clearTrashFailure(folder)
+	if err := l.withdraw(folder); err != nil {
+		log.Printf("Could not withdraw the order for %s, moved to %s: %v", folder, trash, err)
+		return trash, nil
+	}
+	os.Remove(l.ownerPath(folder))
 	return trash, nil
 }
 

@@ -151,3 +151,26 @@ func TestAKeptNoticeShowsTheOrderThatHoldsIt(t *testing.T) {
 		t.Fatalf("Notice = %+v", notice)
 	}
 }
+
+// A folder moved to the trash is not listed as waiting for a check when its
+// order cannot be withdrawn afterwards.
+func TestAConfirmedMoveIsNotListedWhenItsOrderStays(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Needs chflags to lock the order")
+	}
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(time.Minute))
+	if out, err := exec.Command("chflags", "uchg", l.orderPath(dir)).CombinedOutput(); err != nil {
+		t.Skipf("Cannot lock the order: %s", out)
+	}
+	t.Cleanup(func() { exec.Command("chflags", "nouchg", l.orderPath(dir)).Run() })
+	trash, err := l.Remove(dir, time.Now())
+	if err != nil || trash == "" || l.Trash(dir) != trash {
+		t.Fatalf("Removal = %s, %v", trash, err)
+	}
+	if listed, err := l.TrashFailures(); err != nil || len(listed) != 0 {
+		t.Fatalf("Storage = %+v, %v", listed, err)
+	}
+}
