@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,12 +56,13 @@ type Manager struct {
 	logDir   string
 	version  string
 
-	mu      sync.Mutex
-	servers map[string]Server
-	order   []string
-	inst    map[instKey]*instance
-	tools   map[string][]Tool
-	dirty   map[string]bool
+	mu         sync.Mutex
+	servers    map[string]Server
+	order      []string
+	inst       map[instKey]*instance
+	tools      map[string][]Tool
+	dirty      map[string]bool
+	generation map[string]uint64
 	// probed is what Test listed on a session of its own, shown in the
 	// settings until a running session lists. Offers never read it.
 	probed map[string][]Tool
@@ -78,6 +80,7 @@ type instance struct {
 	state    State
 	lastErr  string
 	failures int
+	expired  bool
 	retryAt  time.Time
 	starting chan struct{}
 	stopping bool
@@ -90,7 +93,7 @@ func NewManager(cacheDir, logDir, version string) *Manager {
 	return &Manager{
 		cacheDir: cacheDir, logDir: logDir, version: version,
 		servers: map[string]Server{}, inst: map[instKey]*instance{},
-		tools: map[string][]Tool{}, dirty: map[string]bool{}, probed: map[string][]Tool{},
+		tools: map[string][]Tool{}, dirty: map[string]bool{}, generation: map[string]uint64{}, probed: map[string][]Tool{},
 	}
 }
 
@@ -112,10 +115,16 @@ func (m *Manager) Configure(servers []Server) {
 		order = append(order, s.Name)
 	}
 	sort.Strings(order)
-	for name := range m.probed {
+	for name := range m.servers {
 		replacement, ok := next[name]
 		if !ok || !reflect.DeepEqual(launchFields(m.servers[name]), launchFields(replacement)) {
 			delete(m.probed, name)
+			delete(m.tools, name)
+			delete(m.dirty, name)
+			delete(m.generation, name)
+			if m.cacheDir != "" {
+				_ = os.Remove(m.cachePath(name))
+			}
 		}
 	}
 	var stop []*instance
@@ -234,76 +243,112 @@ func describe(t Tool) string {
 // the cache on disk when the server cannot be reached.
 func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool, error) {
 	m.mu.Lock()
+	current, ok := m.servers[s.Name]
 	tools, known := m.tools[s.Name]
 	dirty := m.dirty[s.Name]
 	m.mu.Unlock()
+	if !ok || !current.Usable() || !reflect.DeepEqual(launchFields(current), launchFields(s)) {
+		return nil, errors.New("the server configuration changed")
+	}
 	if known && !dirty {
 		return tools, nil
 	}
 	in := m.instanceFor(s, project)
-	client, err := in.ensure(ctx, m)
+	if in == nil {
+		return nil, errors.New("the server configuration changed")
+	}
+	fresh, generation, err := in.list(ctx, m)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inst[in.key] != in {
+		return nil, errors.New("the server configuration changed")
+	}
 	if err == nil {
-		var fresh []Tool
-		fresh, _, err = client.ListTools(ctx)
-		if errors.Is(err, errSessionExpired) {
-			if client, err = in.renew(ctx, m, client); err == nil {
-				fresh, _, err = client.ListTools(ctx)
-			}
+		if fresh == nil {
+			fresh = []Tool{}
 		}
-		if err == nil {
-			m.keepTools(s.Name, fresh)
-			return fresh, nil
+		if m.generation[s.Name] == generation {
+			m.tools[s.Name] = fresh
+			delete(m.dirty, s.Name)
+			m.writeCache(s, fresh)
 		}
+		return fresh, nil
 	}
-	if known {
-		return tools, nil
+	if saved, ok := m.tools[s.Name]; ok {
+		return saved, nil
 	}
-	if cached, ok := m.readCache(s.Name); ok {
+	if cached, ok := m.readCache(s); ok {
 		return cached, nil
 	}
 	return nil, err
 }
 
-func (m *Manager) keepTools(server string, tools []Tool) {
-	if tools == nil {
-		tools = []Tool{}
+func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error) {
+	client, err := in.ensure(ctx, m)
+	if err != nil {
+		return nil, 0, err
 	}
-	m.mu.Lock()
-	m.tools[server] = tools
-	delete(m.dirty, server)
-	m.mu.Unlock()
-	m.writeCache(server, tools)
+	for attempt := 0; ; attempt++ {
+		m.mu.Lock()
+		generation := m.generation[in.key.server]
+		m.mu.Unlock()
+		tools, _, err := client.ListTools(ctx)
+		if err == nil {
+			in.succeeded(client)
+			return tools, generation, nil
+		}
+		if !errors.Is(err, errSessionExpired) {
+			return nil, 0, err
+		}
+		if attempt == 1 {
+			in.forget(client)
+			return nil, 0, err
+		}
+		client, err = in.renew(ctx, m, client)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
+func launchDigest(s Server) string {
+	data, _ := json.Marshal(launchFields(s))
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func (m *Manager) cachePath(server string) string {
 	return filepath.Join(m.cacheDir, server+".json")
 }
 
-func (m *Manager) readCache(server string) ([]Tool, bool) {
-	raw, err := os.ReadFile(m.cachePath(server))
+func (m *Manager) readCache(s Server) ([]Tool, bool) {
+	if m.cacheDir == "" {
+		return nil, false
+	}
+	raw, err := os.ReadFile(m.cachePath(s.Name))
 	if err != nil {
 		return nil, false
 	}
 	var c struct {
-		Tools []Tool `json:"tools"`
+		Launch string `json:"launch"`
+		Tools  []Tool `json:"tools"`
 	}
-	if json.Unmarshal(raw, &c) != nil || c.Tools == nil {
+	if json.Unmarshal(raw, &c) != nil || c.Launch != launchDigest(s) || c.Tools == nil {
 		return nil, false
 	}
 	return c.Tools, true
 }
 
-func (m *Manager) writeCache(server string, tools []Tool) {
+func (m *Manager) writeCache(s Server, tools []Tool) {
 	if m.cacheDir == "" {
 		return
 	}
-	data, err := json.MarshalIndent(map[string]any{"tools": tools}, "", "  ")
+	data, err := json.MarshalIndent(map[string]any{"launch": launchDigest(s), "tools": tools}, "", "  ")
 	if err != nil || os.MkdirAll(m.cacheDir, 0o700) != nil {
 		return
 	}
-	tmp := m.cachePath(server) + ".tmp"
+	tmp := m.cachePath(s.Name) + ".tmp"
 	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, m.cachePath(server))
+		_ = os.Rename(tmp, m.cachePath(s.Name))
 	}
 }
 
@@ -314,12 +359,14 @@ func (m *Manager) instanceFor(s Server, project string) *instance {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	current, ok := m.servers[s.Name]
+	if m.closed || !ok || !current.Usable() || !reflect.DeepEqual(launchFields(current), launchFields(s)) {
+		return nil
+	}
 	in := m.inst[k]
 	if in == nil {
 		in = &instance{key: k, srv: s.Clone(), state: StateIdle}
-		if !m.closed {
-			m.inst[k] = in
-		}
+		m.inst[k] = in
 	}
 	return in
 }
@@ -335,6 +382,9 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 		return Rendered{}, fmt.Errorf("MCP server %s is not configured or is turned off", server)
 	}
 	in := m.instanceFor(s, project)
+	if in == nil {
+		return Rendered{}, fmt.Errorf("MCP server %s is %w", server, ErrNotRunning)
+	}
 	client, err := in.ensure(ctx, m)
 	if err != nil {
 		return Rendered{}, fmt.Errorf("MCP server %s is %w: %s", server, ErrNotRunning, err)
@@ -359,6 +409,9 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 			return Rendered{}, fmt.Errorf("MCP server %s is %w: %s", server, ErrNotRunning, err)
 		}
 		res, err = client.CallTool(cctx, tool, args)
+		if errors.Is(err, errSessionExpired) {
+			in.forget(client)
+		}
 	}
 	if err != nil {
 		switch {
@@ -371,6 +424,7 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 		}
 		return Rendered{}, fmt.Errorf("%s on %s failed: %s", tool, server, err)
 	}
+	in.succeeded(client)
 	return Render(res), nil
 }
 
@@ -423,9 +477,7 @@ func (in *instance) ensure(ctx context.Context, m *Manager) (*Client, error) {
 			return nil, ctx.Err()
 		}
 		if err != nil {
-			in.state, in.lastErr = StateFailed, err.Error()
-			in.retryAt = time.Now().Add(backoff[min(in.failures, len(backoff)-1)])
-			in.failures++
+			in.failed(err.Error())
 			in.mu.Unlock()
 			return nil, err
 		}
@@ -434,7 +486,7 @@ func (in *instance) ensure(ctx context.Context, m *Manager) (*Client, error) {
 			c.Close()
 			return nil, errors.New("it is being stopped")
 		}
-		in.client, in.state, in.lastErr, in.failures = c, StateRunning, "", 0
+		in.client, in.state, in.lastErr = c, StateRunning, ""
 		in.mu.Unlock()
 		go in.watch(m, c)
 		return c, nil
@@ -451,12 +503,9 @@ func (in *instance) start(ctx context.Context, m *Manager) (*Client, error) {
 			spec.Stdio.Stderr = in.log
 		}
 	}
-	name := in.key.server
 	c, err := Start(sctx, spec, Options{Version: m.version, OnNotify: func(method string, _ json.RawMessage) {
 		if method == "notifications/tools/list_changed" {
-			m.mu.Lock()
-			m.dirty[name] = true
-			m.mu.Unlock()
+			m.invalidate(in)
 		}
 	}})
 	if err != nil {
@@ -470,7 +519,7 @@ func (in *instance) start(ctx context.Context, m *Manager) (*Client, error) {
 
 // watch marks the instance failed when its connection ends without being
 // asked to, so the next call starts it again after the backoff. A session the
-// server ended is no failure, and the next offer lists its tools again.
+// server ended invalidates its list. Consecutive expirations enter backoff.
 func (in *instance) watch(m *Manager, c *Client) {
 	<-c.Done()
 	in.mu.Lock()
@@ -478,23 +527,52 @@ func (in *instance) watch(m *Manager, c *Client) {
 		in.mu.Unlock()
 		return
 	}
-	in.client = nil
+	defer in.mu.Unlock()
 	if c.Expired() {
-		in.idle()
-		in.mu.Unlock()
-		m.mu.Lock()
-		m.dirty[in.key.server] = true
-		m.mu.Unlock()
+		m.invalidate(in)
+		in.expire()
 		return
 	}
-	defer in.mu.Unlock()
-	in.state = StateFailed
-	in.lastErr = "it stopped"
+	in.client = nil
+	reason := "it stopped"
 	if err := c.Err(); err != nil {
-		in.lastErr = strings.TrimPrefix(err.Error(), ErrClosed.Error()+": ")
+		reason = strings.TrimPrefix(err.Error(), ErrClosed.Error()+": ")
 	}
+	in.failed(reason)
+}
+
+func (m *Manager) invalidate(in *instance) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inst[in.key] == in {
+		m.dirty[in.key.server] = true
+		m.generation[in.key.server]++
+	}
+}
+
+func (in *instance) failed(reason string) {
+	in.state, in.lastErr = StateFailed, reason
 	in.retryAt = time.Now().Add(backoff[min(in.failures, len(backoff)-1)])
 	in.failures++
+	in.expired = false
+}
+
+func (in *instance) succeeded(c *Client) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.client == c {
+		in.failures, in.expired = 0, false
+	}
+}
+
+func (in *instance) expire() {
+	in.client = nil
+	if in.expired {
+		in.failed(errSessionExpired.Error())
+		return
+	}
+	in.expired = true
+	in.idle()
 }
 
 // renew replaces a client whose session the server ended with a new one.
@@ -502,9 +580,7 @@ func (in *instance) watch(m *Manager, c *Client) {
 // new session may list other tools, so the next offer lists again.
 func (in *instance) renew(ctx context.Context, m *Manager, old *Client) (*Client, error) {
 	in.forget(old)
-	m.mu.Lock()
-	m.dirty[in.key.server] = true
-	m.mu.Unlock()
+	m.invalidate(in)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -512,14 +588,13 @@ func (in *instance) renew(ctx context.Context, m *Manager, old *Client) (*Client
 }
 
 // forget drops a client whose session the server ended, so the next call
-// starts a new session without a backoff. A client the instance no longer
+// can renew it or wait after repeated expirations. A client the instance no longer
 // holds is left alone, along with whatever state replaced it.
 func (in *instance) forget(c *Client) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	if in.client == c {
-		in.client = nil
-		in.idle()
+		in.expire()
 	}
 }
 
@@ -581,21 +656,22 @@ func (m *Manager) Status() []ServerStatus {
 		byServer[k.server] = append(byServer[k.server], in)
 	}
 	known := map[string][]Tool{}
-	for k, v := range m.probed {
-		known[k] = v
-	}
-	for k, v := range m.tools {
-		known[k] = v
+	for _, name := range order {
+		tools, ok := m.tools[name]
+		if !ok {
+			tools, ok = m.probed[name]
+		}
+		if !ok {
+			tools, _ = m.readCache(m.servers[name])
+		}
+		known[name] = tools
 	}
 	m.mu.Unlock()
 
 	out := make([]ServerStatus, 0, len(order))
 	for _, n := range order {
 		st := ServerStatus{Name: n, State: StateIdle, Tools: []string{}}
-		tools, ok := known[n]
-		if !ok {
-			tools, _ = m.readCache(n)
-		}
+		tools := known[n]
 		for _, t := range tools {
 			st.Tools = append(st.Tools, t.Name)
 		}

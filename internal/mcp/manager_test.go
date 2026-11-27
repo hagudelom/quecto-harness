@@ -106,12 +106,13 @@ func TestManagerDiskCache(t *testing.T) {
 	dir := t.TempDir()
 	cache := filepath.Join(dir, "mcp")
 	m := NewManager(cache, dir, "test")
-	m.Configure([]Server{fakeServer("fake")})
+	_, srv := newHTTPFake(t)
+	broken := httpServer(srv)
+	broken.Name = "fake"
+	m.Configure([]Server{broken})
 	m.Tools(context.Background(), "")
 	m.Close()
-
-	broken := fakeServer("fake")
-	broken.Command = "/no/such/server"
+	srv.Close()
 	other := broken
 	other.Name = "other"
 	m2 := NewManager(cache, dir, "test")
@@ -132,7 +133,7 @@ func TestManagerRefreshesTheDiskListAfterAnOutage(t *testing.T) {
 	h.initStatus = http.StatusServiceUnavailable
 	s := httpServer(srv)
 	m := newTestManager(t, s)
-	m.writeCache(s.Name, []Tool{{Name: "saved"}})
+	m.writeCache(s, []Tool{{Name: "saved"}})
 	ctx := context.Background()
 	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__saved" {
 		t.Fatalf("offer during the outage = %s", wires(offered))
@@ -551,5 +552,68 @@ func TestManagerOffersTheRunningListAfterAFirstTest(t *testing.T) {
 	}
 	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
 		t.Fatalf("offer = %s, want the running session's", wires(offered))
+	}
+}
+
+func TestToolsBelongToTheConfiguredLaunch(t *testing.T) {
+	a, first := newHTTPFake(t)
+	b, second := newHTTPFake(t)
+	a.catalog, b.catalog = []string{"alpha"}, []string{"beta"}
+	m := newTestManager(t, httpServer(first))
+	ctx := context.Background()
+	if got, _ := m.Tools(ctx, ""); wires(got) != "mcp__remote__alpha" {
+		t.Fatal(wires(got))
+	}
+	s := httpServer(second)
+	offline := NewManager(m.cacheDir, m.logDir, "test")
+	offline.Configure([]Server{s})
+	defer offline.Close()
+	if got := stateOf(offline, s.Name).Tools; len(got) != 0 {
+		t.Errorf("Catalog after restart with a different launch: %v", got)
+	}
+	m.Configure([]Server{s})
+	if _, _, _, err := m.Probe(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "beta" {
+		t.Errorf("Settings after replacement: %v", got)
+	}
+	if got, _ := m.Tools(ctx, ""); wires(got) != "mcp__remote__beta" {
+		t.Errorf("Offer after replacement: %s", wires(got))
+	}
+}
+
+func TestReplacementSessionExpiryWaits(t *testing.T) {
+	for _, method := range []string{"tools/list", "tools/call"} {
+		t.Run(method, func(t *testing.T) {
+			h, srv := newHTTPFake(t)
+			h.expireMethod = method
+			m := newTestManager(t, httpServer(srv))
+			request := func() {
+				if method == "tools/list" {
+					m.Tools(context.Background(), "")
+				} else {
+					m.Call(context.Background(), "", "remote", "echo", nil, time.Second)
+				}
+			}
+			request()
+			request()
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.inits != 2 || stateOf(m, "remote").State != StateFailed {
+				t.Errorf("Initializations = %d, state = %v", h.inits, stateOf(m, "remote").State)
+			}
+		})
+	}
+}
+
+func TestListChangedDuringListIsFetchedNextTurn(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"old"}
+	h.notifyDuringList = true
+	m := newTestManager(t, httpServer(srv))
+	m.Tools(context.Background(), "")
+	if got, _ := m.Tools(context.Background(), ""); wires(got) != "mcp__remote__updated" {
+		t.Errorf("Second offer = %s", wires(got))
 	}
 }
