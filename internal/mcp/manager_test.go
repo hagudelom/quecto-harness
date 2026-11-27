@@ -126,6 +126,32 @@ func TestManagerDiskCache(t *testing.T) {
 	}
 }
 
+func TestManagerRefreshesTheDiskListAfterAnOutage(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"unused", "tested", "running"}
+	h.initStatus = http.StatusServiceUnavailable
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	m.writeCache(s.Name, []Tool{{Name: "saved"}})
+	ctx := context.Background()
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__saved" {
+		t.Fatalf("offer during the outage = %s", wires(offered))
+	}
+	h.mu.Lock()
+	h.initStatus = 0
+	h.mu.Unlock()
+	if _, _, _, err := m.Probe(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "tested" {
+		t.Errorf("settings after Test = %v, want [tested]", got)
+	}
+	waitFor(t, func() bool {
+		offered, _ := m.Tools(ctx, "")
+		return wires(offered) == "mcp__remote__running"
+	})
+}
+
 func TestManagerPerProject(t *testing.T) {
 	s := fakeServer("fake")
 	s.Cwd = "{project}"
@@ -236,6 +262,38 @@ func TestManagerProbe(t *testing.T) {
 	}
 	if st := stateOf(m, "fake"); st.State != StateIdle || len(st.Tools) != 4 {
 		t.Fatalf("probe should fill the list and leave nothing running: %+v", st)
+	}
+}
+
+// A test result belongs to the launch settings that produced it.
+func TestManagerDropsProbeWhenTheLaunchChanges(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"first"}
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	ctx := context.Background()
+	if _, _, _, err := m.Probe(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.Allow = []string{"first"}
+	m.Configure([]Server{s})
+	if got := stateOf(m, s.Name).Tools; len(got) != 1 || got[0] != "first" {
+		t.Fatalf("tools after an allow change = %v", got)
+	}
+	original := s
+	s.URL += "/changed"
+	m.Configure([]Server{s})
+	if got := stateOf(m, s.Name).Tools; len(got) != 0 {
+		t.Errorf("tools after a URL change = %v", got)
+	}
+	m.Configure([]Server{original})
+	if _, _, _, err := m.Probe(ctx, original, ""); err != nil {
+		t.Fatal(err)
+	}
+	m.Configure(nil)
+	m.Configure([]Server{original})
+	if got := stateOf(m, original.Name).Tools; len(got) != 0 {
+		t.Errorf("tools after removal and re-addition = %v", got)
 	}
 }
 

@@ -112,6 +112,12 @@ func (m *Manager) Configure(servers []Server) {
 		order = append(order, s.Name)
 	}
 	sort.Strings(order)
+	for name := range m.probed {
+		replacement, ok := next[name]
+		if !ok || !reflect.DeepEqual(launchFields(m.servers[name]), launchFields(replacement)) {
+			delete(m.probed, name)
+		}
+	}
 	var stop []*instance
 	for k, in := range m.inst {
 		s, ok := next[k.server]
@@ -253,11 +259,6 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 		return tools, nil
 	}
 	if cached, ok := m.readCache(s.Name); ok {
-		m.mu.Lock()
-		if _, has := m.tools[s.Name]; !has {
-			m.tools[s.Name] = cached
-		}
-		m.mu.Unlock()
 		return cached, nil
 	}
 	return nil, err
@@ -640,16 +641,11 @@ func (m *Manager) Probe(ctx context.Context, s Server, project string) (ServerIn
 	}
 	// Test's session is its own and may list other tools than the session
 	// turns run on, so its list is kept for the settings alone.
-	if s.Name != "" {
-		if cur, ok := m.Server(s.Name); ok && reflect.DeepEqual(launchFields(cur), launchFields(s)) {
-			if tools == nil {
-				tools = []Tool{}
-			}
-			m.mu.Lock()
-			m.probed[s.Name] = tools
-			m.mu.Unlock()
-		}
+	m.mu.Lock()
+	if cur, ok := m.servers[s.Name]; ok && s.Name != "" && reflect.DeepEqual(launchFields(cur), launchFields(s)) {
+		m.probed[s.Name] = tools
 	}
+	m.mu.Unlock()
 	return c.Info, tools, notes, nil
 }
 
