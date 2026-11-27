@@ -714,6 +714,9 @@ var errTooLarge = errors.New("the file is past the copy limit")
 // stand for a volume without hard links.
 var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(oldname, newname) }
 
+// syncCopy flushes the temporary file before its final name is published.
+var syncCopy = (*os.File).Sync
+
 // linkUnsupported reports whether a link failed because the volume takes
 // none, as exFAT, FAT and many network shares do.
 func linkUnsupported(err error) bool {
@@ -747,13 +750,11 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	}
 	defer out.Close()
 	var linked string
-	// unneeded is the temporary file as last seen when nothing but this copy
-	// held it: before the link, or once its bytes are under the final name.
-	var unneeded os.FileInfo
+	var duplicated os.FileInfo
 	defer func() {
 		// Replay needs both names when the completed link could not be recorded.
 		if linked == "" || err == nil {
-			log.discard(to, tmp, out, rel, unneeded)
+			log.discard(to, tmp, out, rel, duplicated)
 		}
 	}()
 	if err := logOpened(log, out, tempEntry{Name: tmp, LinkName: rel}); err != nil {
@@ -764,10 +765,9 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 		err = errTooLarge
 	}
 	if err == nil {
-		err = out.Sync()
+		err = syncCopy(out)
 	}
 	if err != nil {
-		unneeded, _ = out.Stat()
 		return 0, err
 	}
 	attrs := hasAttrs(in)
@@ -777,7 +777,7 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 			before, _ := out.Stat()
 			err = fillNew(to, rel, out, info.Mode().Perm(), log, attrs)
 			if err == nil {
-				unneeded = before
+				duplicated = before
 			}
 		}
 	} else if err == nil {
@@ -900,9 +900,9 @@ func sameCopyLink(to *os.Root, name, final string, info os.FileInfo) bool {
 	return err == nil && os.SameFile(info, target)
 }
 
-// discard removes a redundant link, or a temporary file still as unneeded
-// shows it. A sole file goes to the trash or stays under its name.
-func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, unneeded os.FileInfo) {
+// discard removes a redundant link or an unchanged temporary file duplicated
+// under its final name. A sole file goes to the trash or stays under its name.
+func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, duplicated os.FileInfo) {
 	current, err := to.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
@@ -912,7 +912,7 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 		linked := sameCopyLink(to, name, final, current)
 		attrs := !linked && hasAttrs(file)
 		switch {
-		case linked || !attrs && unchanged(unneeded, current):
+		case linked || !attrs && unchanged(duplicated, current):
 			if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
 				return
 			}

@@ -613,3 +613,22 @@ func TestAFilePastTheRoomLeavesNothingBehind(t *testing.T) {
 		t.Errorf("Kept %v", log.kept)
 	}
 }
+
+func TestFailedCopySyncPreservesAnEarlierEdit(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "source")
+	from, to := openRoots(t, src, dst)
+	saved := syncCopy
+	t.Cleanup(func() { syncCopy = saved })
+	syncCopy = func(out *os.File) error {
+		writeFile(t, out.Name(), "edited")
+		return syscall.EIO
+	}
+	if _, err := copyOne(from, to, "note", carryFile, &tempLog{}); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Copy error = %v", err)
+	}
+	if got := trashedFile(t, home, "note"); got != "edited" {
+		t.Fatalf("Recoverable contents = %q", got)
+	}
+}
