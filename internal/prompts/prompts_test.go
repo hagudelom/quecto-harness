@@ -438,10 +438,16 @@ func TestSystemDescribesAMoveOutOfAScratchFolder(t *testing.T) {
 		From:    "/scratch/a",
 		Carried: store.Carried{To: "/src/x", Copied: 3, Dependencies: 1},
 	}})
-	for _, want := range []string{"ran in a scratch folder, /scratch/a.", "the app copied 3 files from that folder", "1 dependency folders"} {
+	for _, want := range []string{"a folder the app made for it, /scratch/a, before it moved to /src/x.",
+		"The app copied 3 files from it to /src/x", "1 dependency folders", "The app keeps that folder"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("system prompt lacks %q:\n%s", want, got)
 		}
+	}
+	full := System(SystemVars{Project: "/src/x", OS: "darwin", Moved: &Moved{
+		From: "/scratch/a", Carried: store.Carried{To: "/src/x", Copied: 3}}})
+	if strings.Contains(full, "keeps that folder") {
+		t.Errorf("a full copy is said to keep the folder:\n%s", full)
 	}
 }
 

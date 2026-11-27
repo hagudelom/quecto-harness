@@ -427,7 +427,7 @@ func buildSchemas() []llm.Tool {
 			Parameters: mustSchema(map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the folder to move to."},
+					"path": map[string]any{"type": "string"},
 				},
 				"required":             []string{"path"},
 				"additionalProperties": false,
@@ -439,7 +439,7 @@ func buildSchemas() []llm.Tool {
 			Parameters: mustSchema(map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the folder. Leave it out for the user to pick one."},
+					"path": map[string]any{"type": "string"},
 				},
 				"additionalProperties": false,
 			}),
