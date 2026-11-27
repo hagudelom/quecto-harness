@@ -216,6 +216,18 @@ refuses only the scratch root and what is in it. `bash`, the background processe
 starts, and MCP tools are not confined by the fence: a command the permission policy lets
 run reaches whatever the user's account can, other conversations' folders included.
 
+**Scratch removal.** A scratch folder goes when its conversation is deleted, or seven days
+after a move copied every file out of it, on a removal order bound to the owner record
+written when the folder was made. The order holds while the folder has its recorded
+identity, nothing in it changed after the order, and, after a copy, every file still matches
+its copy. These checks decide when a folder goes. The folder is then moved into the trash of
+its own volume with one rename, never deleted, so open files, modes, attributes, resource
+forks and access control lists stay with it. macOS uses `~/.Trash` on the home volume and
+`<top>/.Trashes/<uid>` on another. Linux uses the freedesktop home trash, or
+`$topdir/.Trash/$uid` or `$topdir/.Trash-$uid`, and writes the `.trashinfo` record first to
+reserve the name. A volume with no trash the account can use keeps the folder. The ledger
+records where each folder went.
+
 ## 7. internal/perms
 
 The broker **decides and blocks**. `Evaluate` applies the static policy without blocking;

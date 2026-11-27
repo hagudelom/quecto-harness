@@ -199,7 +199,7 @@ export const app = $state({
   detectKind: "",
   modelsError: "",
   modelsKind: "",
-  // Whether deleting a conversation without a project removes its folder.
+  // Whether deleting a conversation without a project moves its folder to the trash.
   removesFolders: false,
 });
 
@@ -593,13 +593,13 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
         (scratch
           ? kept
             ? deferred
-              ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, can be removed with its contents once every session file can be read and no session uses it.`
-              : `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
-            : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+              ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, can be moved to the trash with its contents once every session file can be read and no session uses it.`
+              : `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, stays where it is.`
+            : "Its transcript is removed from disk. This cannot be undone. The folder made for it, with every file in it, is moved to the trash. If its volume has no trash, the folder stays where it is."
           : kept
             ? deferred
-              ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, can be removed once every session file can be read, no session uses it, and its files still match their copies.`
-              : `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
+              ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, can be moved to the trash once every session file can be read, no session uses it, and its files still match their copies.`
+              : `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, stays where it is.`
             : "Its transcript is removed from disk. This cannot be undone.") + copy,
       files: carry?.names,
       confirmLabel: "Delete",

@@ -59,6 +59,13 @@ them. To back them up, copy that folder while the harness is stopped. On
 Windows, deleting a conversation keeps its folder, since the harness cannot
 confirm it is the same folder it made.
 
+On macOS and Linux the harness never deletes one of these folders. Once no
+conversation needs it, the folder is moved to the trash of its own volume:
+`~/.Trash`, or `.Trashes/<uid>` at the top of another volume, on macOS, and the
+freedesktop trash on Linux. A folder whose files a move copied into a project
+goes there seven days after the copy, while its files still match their copies.
+On a volume with no trash the harness can use, the folder stays where it is.
+
 ## Features
 
 - **Agents.** Any number of named agents, one selected at a time. Each carries

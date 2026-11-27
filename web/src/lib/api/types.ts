@@ -303,7 +303,7 @@ export interface State {
   projects: Project[];
   /** What the active agent's address holds. */
   models: Model[];
-  /** Whether a scratch folder is removed when its conversation is deleted.
+  /** Whether a scratch folder is moved to the trash when its conversation is deleted.
       Off unix the harness cannot tell a folder by identity and keeps them. */
   removesFolders?: boolean;
 }

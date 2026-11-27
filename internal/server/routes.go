@@ -256,7 +256,7 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 		"models_kind":  string(llm.Kind(modelsErr)),
 		"os":           runtime.GOOS,
 		"version":      s.version,
-		// Without a file identity no scratch folder is ever removed.
+		// Without a file identity no scratch folder is ever moved to the trash.
 		"removes_folders": store.KnowsFileID,
 	})
 }
