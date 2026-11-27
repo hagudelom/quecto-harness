@@ -192,6 +192,9 @@ func (e *Engine) keptBy(s *Session, told bool) (kept string, deferred bool) {
 		}
 		return keptIf(project, unread)
 	case keeps != "":
+		if store.IsScratch(e.scratch, keeps) && e.scratchLedger().Missing(keeps) {
+			return "", false
+		}
 		return keeps, false
 	case leftIn != "":
 		if replaced {
@@ -648,6 +651,9 @@ func (e *Engine) carry(s *Session) bool {
 	}
 	settle := func() bool {
 		notice, err := e.checkCarry(s, true)
+		if notice != nil && notice.Unreadable {
+			return retry(fmt.Errorf("could not read the copy record %s", notice.Record))
+		}
 		if notice != nil {
 			c.Interrupted, c.InterruptedNames, c.DestinationUnavailable = notice.Count, notice.Names, notice.Unavailable
 		}
@@ -866,33 +872,33 @@ func checkPendingCarry(from, to carryFolder, temps string, clean bool) ([]string
 // finishCarryForDelete clears what an interrupted copy left and writes the
 // recovery list. told is checked against the copy before and after clearing;
 // a mismatch refuses the delete, which keeps the transcript and the source.
-func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
+func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) (keepRecord bool, err error) {
 	for _, clean := range []bool{false, true} {
 		notice, err := e.checkCarry(s, clean)
 		if err != nil {
-			return fmt.Errorf("Could not finish the interrupted copy: %w. Check the destination and try again", err)
+			return false, fmt.Errorf("Could not finish the interrupted copy: %w. Check the destination and try again", err)
 		}
 		if told != nil && notice.token() != told.Token {
-			return ErrKeptChanged
+			return false, ErrKeptChanged
 		}
 		if notice != nil && notice.Unreadable {
 			if told == nil {
-				return fmt.Errorf("The record of an interrupted copy, %s, could not be read. Check its permissions, or delete this conversation on its own to keep the record", notice.Record)
+				return false, fmt.Errorf("The record of an interrupted copy, %s, could not be read. Check its permissions, or delete this conversation on its own to keep the record", notice.Record)
 			}
-			return nil
+			return true, nil
 		}
 		if notice != nil && (clean || notice.Unavailable) {
 			data, err := json.MarshalIndent(notice, "", "  ")
 			if err != nil {
-				return err
+				return false, err
 			}
 			if err := os.MkdirAll(filepath.Dir(notice.Recovery), 0700); err != nil {
-				return fmt.Errorf("Create the recovery folder: %w", err)
+				return false, fmt.Errorf("Create the recovery folder: %w", err)
 			}
-			return config.WriteAtomic(notice.Recovery, data, 0600)
+			return false, config.WriteAtomic(notice.Recovery, data, 0600)
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // sameFolder reports whether an open folder is the one a move named: the one

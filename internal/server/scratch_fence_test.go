@@ -167,7 +167,7 @@ func TestDeleteBodyRequiresAStringKeptFolder(t *testing.T) {
 	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch"))
 	doc := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
 	url := "/api/sessions/" + doc["id"].(string)
-	for _, body := range []string{"{}", "null", `{"kept":null}`, `{"kept":3}`, `{"Kept":""}`, `{"kept":""} {}`, `{"kept":"","deferred":"yes"}`} {
+	for _, body := range []string{"{}", "null", `{"kept":null}`, `{"kept":3}`, `{"Kept":""}`, `{"kept":""} {}`, `{"kept":"","deferred":"yes"}`, `{"kept":"","deferred":null}`, `{"kept":"","carry_token":null}`} {
 		req := newRequest("DELETE", url, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+testToken)
 		w := httptest.NewRecorder()
@@ -341,5 +341,63 @@ func TestDeleteKeepsNamesTheProjectRefusesToRemove(t *testing.T) {
 				t.Errorf("Retained file = %q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestProjectDeletionRequiresSeparateConsentForDamagedCopyRecord(t *testing.T) {
+	f := newFixture(t)
+	source := t.TempDir()
+	doc := &store.Session{ID: store.NewID(), Project: f.project, LeftIn: source, CarryTo: f.project}
+	if err := f.srv.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.cfg.Paths().Home, "scratch-owners")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, filepath.Base(source)+".carry")
+	writeFileT(t, journal, "{\n")
+	remove := func() *httptest.ResponseRecorder {
+		return f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	}
+	if w := remove(); w.Code != 500 || !strings.Contains(w.Body.String(), journal) || !f.cfg.HasProject(f.project) {
+		t.Fatalf("Project removal = %d %s", w.Code, w.Body)
+	}
+	route := "/api/sessions/" + doc.ID
+	preview := decode(t, f.do(t, "GET", route+"/kept", nil))
+	if w := f.do(t, "DELETE", route, preview); w.Code != 204 {
+		t.Fatalf("Confirmed deletion = %d %s", w.Code, w.Body)
+	}
+	if w := remove(); w.Code != 200 || f.cfg.HasProject(f.project) {
+		t.Fatalf("Project removal after confirmation = %d %s", w.Code, w.Body)
+	}
+	if raw, err := os.ReadFile(journal); err != nil || string(raw) != "{\n" {
+		t.Fatalf("Retained record = %q, %v", raw, err)
+	}
+}
+
+func TestLegacyConfirmationCannotAuthorizeDeferredRemoval(t *testing.T) {
+	f := newFixture(t)
+	scratch := filepath.Join(t.TempDir(), "scratch")
+	f.engine.SetScratchRoot(scratch)
+	body := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
+	route := "/api/sessions/" + body["id"].(string)
+	writeFileT(t, filepath.Join(f.cfg.Paths().Sessions, store.NewID()+".json"), "{")
+	st, err := store.Open(f.cfg.Paths().Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.store = st
+	f.srv.engine = agent.NewEngine(t.Context(), f.cfg, st, f.files, agent.Clients{Pool: f.srv.pool}, f.srv.searches, f.perms, f.hub)
+	f.srv.engine.SetScratchRoot(scratch)
+	p := decode(t, f.do(t, "GET", route+"/kept", nil))
+	if p["deferred"] != true {
+		t.Fatalf("Preview = %v", p)
+	}
+	if w := f.do(t, "DELETE", route, map[string]any{"kept": p["kept"]}); w.Code != 409 || decode(t, w)["code"] != "kept_changed" {
+		t.Fatalf("Legacy confirmation = %d %s", w.Code, w.Body)
+	}
+	if w := f.do(t, "DELETE", route, p); w.Code != 204 {
+		t.Fatalf("Current confirmation = %d %s", w.Code, w.Body)
 	}
 }

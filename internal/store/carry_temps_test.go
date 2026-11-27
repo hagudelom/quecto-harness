@@ -58,6 +58,9 @@ func TestCarryWithoutHardLinks(t *testing.T) {
 	if c.Copied != 1 || c.There != 1 || c.Failed != 0 {
 		t.Errorf("carried = %+v", c)
 	}
+	if replay := carryWith(t, src, dst, temps); replay.Copied != 1 || replay.There != 1 || replay.Interrupted != 0 {
+		t.Fatalf("Replay = %+v", replay)
+	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "sub", "b.txt")); string(b) != "b" {
 		t.Errorf("the copied file = %q", b)
 	}
@@ -325,6 +328,28 @@ func TestAPartialChangedAfterItsHashIsKept(t *testing.T) {
 			}
 			if got, err := compareCopyPrefix(from, to, name, partial); err != nil || got != want {
 				t.Fatalf("compareCopyPrefix = %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestCopyReplayRechecksFilesEditedInPlace(t *testing.T) {
+	for _, side := range []string{"source", "destination"} {
+		t.Run(side, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			journal := filepath.Join(t.TempDir(), "copy")
+			writeFile(t, filepath.Join(src, "note"), "draft")
+			if first := carryWith(t, src, dst, journal); !first.Complete() {
+				t.Fatal("Initial copy incomplete")
+			}
+			dir := src
+			if side == "destination" {
+				dir = dst
+			}
+			writeFile(t, filepath.Join(dir, "note"), "other")
+			result := carryWith(t, src, dst, journal)
+			if result.Copied != 0 || result.There != 1 || result.Complete() {
+				t.Fatalf("Replay = %+v", result)
 			}
 		})
 	}

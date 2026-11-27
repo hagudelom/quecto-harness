@@ -479,3 +479,89 @@ func TestAnUnreadableCopyRecordIsKeptByAConfirmedDelete(t *testing.T) {
 	}
 	assertScratchNote(t, left[0], "ne")
 }
+
+func TestDamagedCopyRecordRequiresItsOwnConfirmation(t *testing.T) {
+	for _, kind := range []string{"malformed", "dangling link"} {
+		t.Run(kind, func(t *testing.T) {
+			h := scratchHarness(t)
+			s, dir, left := cutOffCopy(t, h)
+			journal := h.engine.scratchLedger().Temps(dir)
+			if kind == "malformed" {
+				writeText(t, journal, "{\n")
+			} else {
+				if err := os.Remove(journal); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(journal+".missing", journal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preview, err := h.engine.PreviewDelete(s.ID)
+			if err != nil || preview.Carry == nil || !preview.Carry.Unreadable || preview.Token == "" {
+				t.Fatalf("Preview = %+v, %v", preview, err)
+			}
+			if err := h.engine.Delete(s.ID); err == nil {
+				t.Fatal("Deletion accepted without confirmation")
+			}
+			if err := h.engine.DeleteConfirmed(s.ID, preview); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(journal); err != nil {
+				t.Fatal(err)
+			}
+			assertScratchNote(t, left[1], "ne")
+			assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
+		})
+	}
+}
+
+func TestMissingCarrySourceWithUnreadableRecordStaysPending(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	journal := h.engine.scratchLedger().Temps(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(journal, journal+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(journal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if h.engine.carry(s) {
+		t.Fatal("Move was settled while its copy record was unreadable")
+	}
+	p, err := h.engine.PreviewDelete(s.ID)
+	if err != nil || p.Kept != "" || p.Carry == nil || !p.Carry.Unreadable {
+		t.Fatalf("Preview after retry = %+v, %v", p, err)
+	}
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(journal+".saved", journal); err != nil {
+		t.Fatal(err)
+	}
+	if !h.engine.carry(s) {
+		t.Fatal("Move did not finish after repair")
+	}
+	assertScratchNote(t, left[1], "ne")
+}
+
+func TestDeleteOfMovedSessionForgetsMissingSource(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, _ := cutOffCopy(t, h)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	p, err := h.engine.PreviewDelete(s.ID)
+	if err != nil || p.Kept != "" {
+		t.Fatalf("Preview = %+v, %v", p, err)
+	}
+	if err := h.engine.DeleteConfirmed(s.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(dir)+".owner.json")
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Owner record remains: %v", err)
+	}
+}

@@ -193,6 +193,19 @@ func (l *ScratchLedger) Missing(folder string) bool {
 	return errors.Is(err, os.ErrNotExist) || (err == nil && order.Aside == "")
 }
 
+// ForgetMissing releases the session's own records once its source is gone.
+func (l *ScratchLedger) ForgetMissing(folder, session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.Missing(folder) {
+		return
+	}
+	owner, err := l.owner(folder)
+	if err == nil && owner.Store == l.store && owner.Session == session {
+		l.forget(folder)
+	}
+}
+
 func (o ScratchOwner) matchesFolder(folder string) bool {
 	info, err := os.Lstat(folder)
 	return err == nil && info.IsDir() && o.ID != "" && FileID(info) == o.ID

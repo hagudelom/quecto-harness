@@ -816,13 +816,21 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		told := agent.DeletionPreview{Kept: *kept}
-		if raw, ok := body["carry_token"]; ok && json.Unmarshal(raw, &told.Token) != nil {
-			writeError(w, http.StatusBadRequest, "The copy confirmation must be a string")
-			return
+		if raw, ok := body["carry_token"]; ok {
+			var token *string
+			if json.Unmarshal(raw, &token) != nil || token == nil {
+				writeError(w, http.StatusBadRequest, "The copy confirmation must be a string")
+				return
+			}
+			told.Token = *token
 		}
-		if raw, ok := body["deferred"]; ok && json.Unmarshal(raw, &told.Deferred) != nil {
-			writeError(w, http.StatusBadRequest, "The deferred removal must be true or false")
-			return
+		if raw, ok := body["deferred"]; ok {
+			var deferred *bool
+			if json.Unmarshal(raw, &deferred) != nil || deferred == nil {
+				writeError(w, http.StatusBadRequest, "The deferred removal must be true or false")
+				return
+			}
+			told.Deferred = *deferred
 		}
 		err = s.engine.DeleteConfirmed(sess.ID, told)
 	}

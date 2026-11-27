@@ -592,12 +592,12 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
         (scratch
           ? kept
             ? deferred
-              ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, and every file in it are removed once every session file can be read.`
+              ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, can be removed with its contents once every session file can be read and no session uses it.`
               : `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
             : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
           : kept
             ? deferred
-              ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is removed once every session file can be read, if its files still match their copies.`
+              ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, can be removed once every session file can be read, no session uses it, and its files still match their copies.`
               : `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
             : "Its transcript is removed from disk. This cannot be undone.") + copy,
       files: carry?.names,

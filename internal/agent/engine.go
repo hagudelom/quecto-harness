@@ -949,7 +949,8 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 		release(family)
 		return ErrKeptChanged
 	}
-	if err := e.finishCarryForDelete(s, told); err != nil {
+	keepRecord, err := e.finishCarryForDelete(s, told)
+	if err != nil {
 		release(family)
 		return err
 	}
@@ -989,7 +990,7 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 		}
 	}
 	for i := len(family) - 1; i >= 0; i-- {
-		if err := e.deleteOne(family[i]); err != nil {
+		if err := e.deleteOne(family[i], keepRecord && family[i] == s); err != nil {
 			release(family[:i+1])
 			if ordered {
 				e.scratchLedger().Withdraw(project)
@@ -1075,7 +1076,7 @@ func release(members []*Session) {
 }
 
 // deleteOne removes one session reserve has marked.
-func (e *Engine) deleteOne(s *Session) error {
+func (e *Engine) deleteOne(s *Session, keepRecord bool) error {
 	id := s.ID
 	s.forget()
 	// A write already under way finishes before the file is removed, or it
@@ -1093,8 +1094,13 @@ func (e *Engine) deleteOne(s *Session) error {
 		s.mu.Unlock()
 		return err
 	}
-	if doc.Parent == "" {
-		e.forgetCarry(doc.LeftIn)
+	if doc.Parent == "" && doc.LeftIn != "" {
+		if !keepRecord {
+			e.forgetCarry(doc.LeftIn)
+		}
+		if store.IsScratch(e.scratch, doc.LeftIn) {
+			e.scratchLedger().ForgetMissing(doc.LeftIn, id)
+		}
 	}
 	// The files an attachment left behind belong to the session, so they go
 	// with it rather than sitting in the store with nothing pointing at them.

@@ -444,12 +444,12 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		// A file an earlier run of this copy put in place, still with the
 		// identity it had then, was copied by it.
 		if e, ok := copied[rel]; ok {
-			if info, err := to.Lstat(rel); err == nil && info.Mode().IsRegular() && FileID(info) == e.ID {
+			if size, ok := copiedSize(from, to, rel, e.ID); ok {
 				c.Copied++
-				if e.Attrs {
+				if e.Attrs || directoryAttrs(from, rel) {
 					c.Attrs++
 				}
-				total += info.Size()
+				total += size
 				return nil
 			}
 		}
@@ -461,13 +461,11 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 			c.Copied++
 			c.Attrs++
 			total += n
-			logCopied(log, to, rel, true)
 		case err != nil:
 			c.Failed++
 		default:
 			c.Copied++
 			total += n
-			logCopied(log, to, rel, false)
 		}
 		return nil
 	})
@@ -561,35 +559,21 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	if path == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
+	records, err := readCarryEntries(path)
+	if err != nil || records == nil {
+		return nil, err
 	}
 	var entries, copied []tempEntry
 	done := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(raw))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
-		var e tempEntry
-		// A line cut off by a crash is skipped.
-		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Name == "" {
-			continue
+	for _, e := range records {
+		if e.Done {
+			done[e.Name] = true
 		}
 		if e.Copied {
 			copied = append(copied, e)
-			continue
-		}
-		if e.Done {
-			done[e.Name] = true
-		} else {
+		} else if !e.Done {
 			entries = append(entries, e)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("%w %s: %w", ErrCarryRecord, path, err)
 	}
 	var kept []string
 	for _, e := range entries {
@@ -772,16 +756,19 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if err != nil {
 		return 0, err
 	}
+	attrs := hasAttrs(in)
 	err = linkFile(to, tmp, rel)
 	if err != nil && linkUnsupported(err) {
 		if _, err = out.Seek(0, io.SeekStart); err == nil {
-			err = fillNew(to, rel, out, info.Mode().Perm(), log)
+			err = fillNew(to, rel, out, info.Mode().Perm(), log, attrs)
 		}
+	} else if err == nil {
+		err = logCopied(log, out, rel, attrs)
 	}
 	if err != nil {
 		return 0, err
 	}
-	if hasAttrs(in) {
+	if attrs {
 		return n, errAttrs
 	}
 	return n, nil
@@ -791,30 +778,81 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 // it carries.
 var errAttrs = errors.New("the file's extended attributes were not copied")
 
-// logCopied puts a file copied whole on the list, by its identity. A line
-// that cannot be written only costs a later run the recount.
-func logCopied(log *tempLog, to *os.Root, rel string, attrs bool) {
+// logCopied records the identity of the open destination that received the bytes.
+func logCopied(log *tempLog, file *os.File, rel string, attrs bool) error {
 	if log == nil {
-		return
+		return nil
 	}
-	if info, err := to.Lstat(rel); err == nil {
-		log.add(tempEntry{Name: rel, ID: FileID(info), Copied: true, Attrs: attrs})
+	info, err := file.Stat()
+	if err != nil {
+		return err
 	}
+	return log.add(tempEntry{Name: rel, ID: FileID(info), Copied: true, Attrs: attrs})
 }
 
-// copiedEntries reads the files an earlier run of a copy filled, by name.
-func copiedEntries(path string) (map[string]tempEntry, error) {
-	out := map[string]tempEntry{}
-	raw, err := os.ReadFile(path)
-	if path == "" || errors.Is(err, fs.ErrNotExist) {
-		return out, nil
+// copiedSize verifies the entire earlier copy before counting it on a retry.
+func copiedSize(from, to *os.Root, rel, id string) (int64, bool) {
+	dest, err := to.Lstat(rel)
+	if err != nil || !dest.Mode().IsRegular() || FileID(dest) != id {
+		return 0, false
+	}
+	source, err := from.Lstat(rel)
+	if err != nil || !source.Mode().IsRegular() || source.Size() != dest.Size() {
+		return 0, false
+	}
+	match, err := compareCopyPrefix(from, to, rel, dest)
+	if err != nil || match != partialMatches {
+		return 0, false
+	}
+	now, err := from.Lstat(rel)
+	if err != nil || !os.SameFile(source, now) || source.Size() != now.Size() || !source.ModTime().Equal(now.ModTime()) {
+		return 0, false
+	}
+	return dest.Size(), true
+}
+
+func readCarryEntries(path string) ([]tempEntry, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
 	}
-	for line := range bytes.Lines(raw) {
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrCarryRecord, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
+	}
+	entries := []tempEntry{}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
 		var e tempEntry
-		if json.Unmarshal(line, &e) == nil && e.Copied && e.Name != "" && e.ID != "" {
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Name == "" {
+			return nil, fmt.Errorf("%w: invalid entry in %s at line %d", ErrCarryRecord, path, len(entries)+1)
+		}
+		entries = append(entries, e)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%w %s: %w", ErrCarryRecord, path, err)
+	}
+	return entries, nil
+}
+
+func copiedEntries(path string) (map[string]tempEntry, error) {
+	entries, err := readCarryEntries(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]tempEntry{}
+	for _, e := range entries {
+		if e.Copied && e.ID != "" {
 			out[e.Name] = e
 		}
 	}
@@ -835,7 +873,7 @@ func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
 
 // fillNew creates rel, which must not exist, and copies src into it. A file
 // that does not fill whole is removed again.
-func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *tempLog) error {
+func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *tempLog, attrs bool) error {
 	out, err := to.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
@@ -849,6 +887,12 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err == nil {
 		err = out.Sync()
 	}
+	if err == nil {
+		err = log.add(tempEntry{Name: rel, Done: true})
+	}
+	if err == nil {
+		err = logCopied(log, out, rel, attrs)
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -856,12 +900,6 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 		if to.Remove(rel) == nil {
 			log.add(tempEntry{Name: rel, Done: true})
 		}
-		return err
-	}
-	if err := log.add(tempEntry{Name: rel, Done: true}); err != nil {
-		// The list still calls the file partial, so it goes rather than be
-		// taken for one a later clear may remove.
-		to.Remove(rel)
 		return err
 	}
 	return nil
