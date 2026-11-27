@@ -34,7 +34,7 @@ func TestACopyCutOffLeavesNoTemporaryFile(t *testing.T) {
 	writeText(t, mine, "a person's file")
 	info, _ := os.Lstat(left)
 	line, _ := json.Marshal(map[string]string{"name": ".carry-0123456789ab", "id": store.FileID(info)})
-	temps := h.engine.ledger().Temps(dir)
+	temps := h.engine.scratchLedger().Temps(dir)
 	os.MkdirAll(filepath.Dir(temps), 0o700)
 	if err := os.WriteFile(temps, append(line, '\n'), 0o600); err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ func TestMintScratchMakesAPrivateFolder(t *testing.T) {
 // session claims, is kept.
 func TestSweepTakesOnlyOrderedFolders(t *testing.T) {
 	root, state := t.TempDir(), t.TempDir()
-	l := NewLedger(state, root, "1:1")
+	l := NewScratchLedger(state, root, "1:1")
 	now := time.Now()
 	copied := now.Add(-8 * 24 * time.Hour)
 	mk := func(name string) string {
@@ -84,7 +84,7 @@ func TestSweepTakesOnlyOrderedFolders(t *testing.T) {
 	os.Rename(replaced, replaced+"-old")
 	mk(filepath.Base(replaced))
 	otherStore := mk("scratch-2026-12-01-444444")
-	other := NewLedger(state, root, "2:2")
+	other := NewScratchLedger(state, root, "2:2")
 	oinfo, _ := os.Lstat(otherStore)
 	if other.Own(otherStore, "s1", oinfo) != nil || other.Order(otherStore, "s1", RemoveDeleted, now) != nil {
 		t.Fatal("the other store's records were not written")

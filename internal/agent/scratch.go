@@ -72,7 +72,7 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	s.Scratch, s.ScratchID, s.scratchInfo = true, store.FileID(info), info
 	// The owner is on record before the session, so no folder a session
 	// names lacks one.
-	ledger := e.ledger()
+	ledger := e.scratchLedger()
 	if err := ledger.Own(dir, s.ID, info); err != nil {
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("Record the folder made for the conversation: %w", err)
@@ -117,9 +117,9 @@ func (e *Engine) claims() ([]string, bool) {
 	return claims, ok
 }
 
-// ledger is the record of who made each scratch folder and which may go.
-func (e *Engine) ledger() *store.Ledger {
-	return store.NewLedger(filepath.Join(e.cfg.Paths().Home, "scratch-owners"), e.scratch, e.store.Identity())
+// scratchLedger is the record of who made each scratch folder and which may go.
+func (e *Engine) scratchLedger() *store.ScratchLedger {
+	return store.NewScratchLedger(filepath.Join(e.cfg.Paths().Home, "scratch-owners"), e.scratch, e.store.Identity())
 }
 
 // orderRemoval records that the scratch folder dir, made for session id, may
@@ -129,7 +129,7 @@ func (e *Engine) orderRemoval(dir, id string) bool {
 	if !store.IsScratch(e.scratch, dir) {
 		return false
 	}
-	if err := e.ledger().Order(dir, id, store.RemoveDeleted, time.Now()); err != nil {
+	if err := e.scratchLedger().Order(dir, id, store.RemoveDeleted, time.Now()); err != nil {
 		log.Printf("%s is kept: %v", dir, err)
 		return false
 	}
@@ -151,7 +151,7 @@ func (e *Engine) removeScratch(dir string) {
 			return
 		}
 	}
-	if err := e.ledger().Remove(dir, time.Now()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := e.scratchLedger().Remove(dir, time.Now()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("%s: %v: the folder is left behind", dir, err)
 	}
 }
@@ -190,7 +190,7 @@ func (e *Engine) sweepOnce(now time.Time) []string {
 		log.Printf("Scratch sweep skipped: a session file could not be read")
 		return nil
 	}
-	removed := e.ledger().Sweep(claims, now)
+	removed := e.scratchLedger().Sweep(claims, now)
 	removed = append(removed, store.FinishRemovals(e.scratch, claims)...)
 	if len(removed) > 0 {
 		log.Printf("Scratch sweep removed %d folders", len(removed))
@@ -447,7 +447,7 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 	// An order left by a delete that did not finish no longer holds once the
 	// folder is left: it is kept until a copy shows nothing stays in it.
 	if project, scratch := s.Where(); err == nil && scratch {
-		if werr := e.ledger().Withdraw(project); werr != nil {
+		if werr := e.scratchLedger().Withdraw(project); werr != nil {
 			err = fmt.Errorf("keep %s: %w", project, werr)
 		}
 	}
@@ -528,7 +528,7 @@ func (e *Engine) carry(s *Session) bool {
 		case !sameFolder(dst, toSeen, toID):
 			c.Reason = "the folder this conversation moved to could not be confirmed as the same one"
 		default:
-			got, err := store.CarryRoots(src, dst, e.ledger().Temps(from))
+			got, err := store.CarryRoots(src, dst, e.scratchLedger().Temps(from))
 			if err != nil {
 				return retry(err)
 			}
@@ -553,7 +553,7 @@ func (e *Engine) carry(s *Session) bool {
 	// Only a folder whose every file is now in the new one may go, and only
 	// after the wait. One that keeps anything stays until the person acts.
 	if c.Complete() {
-		if err := e.ledger().Order(from, s.ID, store.RemoveCopied, began); err != nil {
+		if err := e.scratchLedger().Order(from, s.ID, store.RemoveCopied, began); err != nil {
 			log.Printf("%s is kept: %v", from, err)
 		}
 	}

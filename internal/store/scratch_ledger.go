@@ -47,34 +47,34 @@ type RemovalOrder struct {
 	At      time.Time `json:"at"`
 }
 
-// Ledger keeps the owner records and removal orders of the scratch folders in
-// root, in dir under the state home, which no tool reaches. store is the
-// identity of the session store the records belong to.
-type Ledger struct {
+// ScratchLedger keeps the owner records and removal orders of the scratch
+// folders in root, in dir under the state home, which no tool reaches. store
+// is the identity of the session store the records belong to.
+type ScratchLedger struct {
 	dir, root, store string
 }
 
-// NewLedger returns the ledger for the scratch folders in root.
-func NewLedger(dir, root, store string) *Ledger {
-	return &Ledger{dir: dir, root: root, store: store}
+// NewScratchLedger returns the ledger for the scratch folders in root.
+func NewScratchLedger(dir, root, store string) *ScratchLedger {
+	return &ScratchLedger{dir: dir, root: root, store: store}
 }
 
-func (l *Ledger) ownerPath(folder string) string {
+func (l *ScratchLedger) ownerPath(folder string) string {
 	return filepath.Join(l.dir, filepath.Base(folder)+".owner.json")
 }
 
-func (l *Ledger) orderPath(folder string) string {
+func (l *ScratchLedger) orderPath(folder string) string {
 	return filepath.Join(l.dir, filepath.Base(folder)+".remove.json")
 }
 
 // Temps is the file listing the names a move out of folder makes in the
 // folder it moves to, which a copy cut short clears on the next try.
-func (l *Ledger) Temps(folder string) string {
+func (l *ScratchLedger) Temps(folder string) string {
 	return filepath.Join(l.dir, filepath.Base(folder)+".carry")
 }
 
 // Own records that folder, as info shows it, was made for session.
-func (l *Ledger) Own(folder, session string, info os.FileInfo) error {
+func (l *ScratchLedger) Own(folder, session string, info os.FileInfo) error {
 	if !scratchName.MatchString(filepath.Base(folder)) {
 		return fmt.Errorf("%s is not a scratch folder", folder)
 	}
@@ -88,7 +88,7 @@ func (l *Ledger) Own(folder, session string, info os.FileInfo) error {
 
 // Order gives the sweep leave to remove folder, for session, which must be
 // the one its owner record names. A folder with no owner record gets none.
-func (l *Ledger) Order(folder, session, reason string, at time.Time) error {
+func (l *ScratchLedger) Order(folder, session, reason string, at time.Time) error {
 	owner, err := l.owner(folder)
 	if err != nil {
 		return err
@@ -102,7 +102,7 @@ func (l *Ledger) Order(folder, session, reason string, at time.Time) error {
 }
 
 // Withdraw takes back a removal order, so the folder is kept.
-func (l *Ledger) Withdraw(folder string) error {
+func (l *ScratchLedger) Withdraw(folder string) error {
 	if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -110,13 +110,13 @@ func (l *Ledger) Withdraw(folder string) error {
 }
 
 // Forget removes both records of a folder that is gone.
-func (l *Ledger) Forget(folder string) {
+func (l *ScratchLedger) Forget(folder string) {
 	if l.Withdraw(folder) == nil {
 		os.Remove(l.ownerPath(folder))
 	}
 }
 
-func (l *Ledger) owner(folder string) (ScratchOwner, error) {
+func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 	var o ScratchOwner
 	err := readJSON(l.ownerPath(folder), &o)
 	if err == nil && o.Folder != folder {
@@ -129,7 +129,7 @@ func (l *Ledger) owner(folder string) (ScratchOwner, error) {
 // folder's owner record and to this store, its wait is over, the folder has
 // the identity recorded when it was made, and nothing under it changed after
 // the order. Otherwise the folder is kept and the reason returned.
-func (l *Ledger) Remove(folder string, now time.Time) error {
+func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	owner, err := l.owner(folder)
 	if err != nil {
 		return fmt.Errorf("no owner record: %w", err)
@@ -178,7 +178,7 @@ func (l *Ledger) Remove(folder string, now time.Time) error {
 
 // Sweep removes the folders whose removal orders hold and that no session
 // claims, and returns them. A folder with no order is never taken.
-func (l *Ledger) Sweep(claims []string, now time.Time) []string {
+func (l *ScratchLedger) Sweep(claims []string, now time.Time) []string {
 	held := map[string]bool{}
 	for _, c := range claims {
 		held[filepath.Clean(c)] = true

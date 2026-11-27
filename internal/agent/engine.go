@@ -933,7 +933,7 @@ func (e *Engine) Delete(id string) error {
 		if err := e.deleteOne(family[i]); err != nil {
 			release(family[:i+1])
 			if ordered {
-				e.ledger().Withdraw(project)
+				e.scratchLedger().Withdraw(project)
 			}
 			return err
 		}
