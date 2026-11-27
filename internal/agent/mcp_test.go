@@ -168,7 +168,7 @@ func TestKeptMCPToolsReadNoServer(t *testing.T) {
 	h := newHarness(t)
 	m := withMCP(t, h, mcpFake("fake"))
 	s := h.session(t)
-	b := h.engine.briefWith(context.Background(), s, h.cfg.Config(), keptMCP(nil))
+	b := h.engine.briefWith(context.Background(), s, h.cfg.Config(), true, nil)
 	if len(b.offer.MCP) != 0 {
 		t.Errorf("offered = %v, want the kept empty list", b.offer.MCP)
 	}

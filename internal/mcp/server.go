@@ -36,8 +36,8 @@ type Server struct {
 	// Allow names the tools that run without a card in allowlist mode.
 	Allow []string
 	// EnabledTools, when not nil, names the only tools the server offers a
-	// turn; DisabledTools names tools it never offers. A tool left out costs
-	// nothing in the prompt and cannot be called.
+	// turn; DisabledTools names tools it never offers. A tool that is not
+	// offered costs nothing in the prompt.
 	EnabledTools  []string
 	DisabledTools []string
 	Problem       string

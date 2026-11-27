@@ -119,8 +119,8 @@ func (b *Broker) Evaluate(project, tool, command, path string, outside bool, mod
 	}
 	auto := mode == config.ModeAllowlist
 	if mcp.IsWire(tool) {
-		// A wire name alone cannot say which tool it is; EvaluateMCP is
-		// asked with the tool the turn offered.
+		// The fallback for a wire name missing from the turn's table: a wire
+		// name alone cannot say which tool it is, so it is shown first.
 		return ActionPrompt
 	}
 	switch tool {
