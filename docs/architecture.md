@@ -225,11 +225,29 @@ its own volume with one rename, never deleted, so open files, modes, attributes,
 forks and access control lists stay with it. macOS uses `~/.Trash` on the home volume and
 `<top>/.Trashes/<uid>` on another. Linux uses the freedesktop home trash, or
 `$topdir/.Trash/$uid` or `$topdir/.Trash-$uid`, and writes the `.trashinfo` record first to
-reserve the name. A volume with no trash the account can use keeps the folder. The ledger
-records where each folder went. If a move fails, the ledger keeps the path and the latest
-reason beside the removal order. General settings lists these folders through `GET /api/storage`.
-When deletion removes the session but leaves its folder after a refused move,
-`DELETE /api/sessions/{id}` returns 200 with `path` and `reason`.
+reserve the name. A volume with no trash the account can use keeps the folder. After the
+rename the entry in the trash is checked again: another entry moved by mistake goes back,
+and one that cannot go back is recorded with where it is in the trash. A trash entry that
+cannot be read leaves the order waiting, and a later removal settles it once the entry reads
+as the folder. The ledger records where each folder went.
+
+**Retained folders.** The ledger keeps a notice beside the removal order for each folder
+that stays: a refused move, an order waiting for a check (a copy edited in the project, a
+tree that cannot be read, a trash entry not yet checked), and a folder kept for good. A
+change in the folder after its order cannot be undone, so that order is settled: it is
+withdrawn and the folder is kept, with a reason that names what the change came after, the
+delete of its conversation or the start of its copy. `GET /api/storage` lists every notice
+with `path` and `reason`, and `kept`, `waiting`, `foreign`, `trash` and `record` where they
+apply. `record` names a ledger record that holds the folder: a damaged owner record, order
+or notice, or an order a settled notice could not withdraw. Removing an owner record or an
+order keeps the folder, which is then listed as kept while it is on disk. The
+sweep forgets the records of a listed folder once it is gone, and the notice of another
+entry once it has left the trash.
+
+**Responses.** When deletion removes the session but leaves its folder,
+`DELETE /api/sessions/{id}` returns 200 with that notice. `DELETE /api/projects` deletes the
+project's sessions first and returns `sessions_deleted` and `retained_folders`, the notices
+of the folders those deletes left; a removal that stops partway returns both beside `error`.
 
 ## 7. internal/perms
 

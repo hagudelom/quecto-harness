@@ -1545,8 +1545,13 @@ async function created(body: Record<string, unknown>): Promise<Session> {
 
 class HttpApi implements HarnessApi {
   async trashFailures(): Promise<TrashFailure[]> {
-    const result = await call<{ trash_failures: TrashFailure[] }>("/storage");
-    return result.trash_failures;
+    const result = await call<{ trash_failures?: unknown }>("/storage");
+    return retainedFolders(result.trash_failures).map((f) => {
+      const out: TrashFailure = { path: f.path, reason: f.reason };
+      for (const key of ["kept", "waiting", "foreign"] as const) if (f[key] === true) out[key] = true;
+      for (const key of ["record", "trash"] as const) if (typeof f[key] === "string" && f[key]) out[key] = f[key];
+      return out;
+    });
   }
 
   async getState(): Promise<State> {

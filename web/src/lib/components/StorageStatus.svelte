@@ -2,14 +2,9 @@
   import { onMount } from "svelte";
   import { api, type TrashFailure } from "../api";
   import CopyButton from "./CopyButton.svelte";
+  import { notice } from "../storage";
 
   let failures = $state<TrashFailure[] | null>(null);
-
-  function status(failure: TrashFailure): string {
-    if (failure.foreign) return "Another entry went to the trash in its place";
-    if (failure.waiting) return "Not checked yet";
-    return failure.kept ? "Kept" : "Move failed";
-  }
   let error = $state("");
 
   onMount(() => {
@@ -40,24 +35,25 @@
   {#if failures?.length}
     <p class="text-[12px] text-muted">Folders to check</p>
     {#each failures as failure, i (i)}
+      {@const lines = notice(failure)}
       <div>
         <div class="flex items-center gap-1">
           <code class="min-w-0 select-all break-all">{failure.path}</code>
           <CopyButton text={failure.path} label="Copy folder path" />
         </div>
-        <p class="break-words text-[12px] text-muted">{status(failure)} ({failure.reason}).</p>
+        <p class="break-words text-[12px] text-muted">{lines.status}</p>
         {#if failure.trash}
-          <p class="text-[12px] text-muted">{failure.foreign ? "That entry is now in the trash at:" : "It is in the trash at:"}</p>
+          <p class="text-[12px] text-muted">{lines.trash}</p>
           <div class="flex items-center gap-1">
             <code class="min-w-0 select-all break-all">{failure.trash}</code>
             <CopyButton text={failure.trash} label="Copy trash path" />
           </div>
         {/if}
-        {#if failure.kept && !failure.record}
-          <p class="text-[12px] text-muted">It is no longer moved to the trash. Delete it yourself when you no longer need it.</p>
+        {#if lines.advice}
+          <p class="text-[12px] text-muted">{lines.advice}</p>
         {/if}
         {#if failure.record}
-          <p class="text-[12px] text-muted">Repair this record, or remove it to keep the folder where it is:</p>
+          <p class="text-[12px] text-muted">{lines.record}</p>
           <div class="flex items-center gap-1">
             <code class="min-w-0 select-all break-all">{failure.record}</code>
             <CopyButton text={failure.record} label="Copy record path" />
