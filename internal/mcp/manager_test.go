@@ -262,3 +262,20 @@ func TestManagerOffersTheChosenTools(t *testing.T) {
 		t.Errorf("status tools = %v, want all four", st.Tools)
 	}
 }
+
+// A server whose enabled list is empty offers nothing, so building the offer
+// does not start it.
+func TestManagerDoesNotStartAServerThatOffersNothing(t *testing.T) {
+	none := fakeServer("none")
+	none.EnabledTools = []string{}
+	m := newTestManager(t, none)
+	if offered, notes := m.Tools(context.Background(), ""); len(offered) != 0 || len(notes) != 0 {
+		t.Fatalf("offered = %s, notes = %q", wires(offered), notes)
+	}
+	m.mu.Lock()
+	started := len(m.inst)
+	m.mu.Unlock()
+	if st := stateOf(m, "none"); started != 0 || st.State != StateIdle || st.Running != 0 {
+		t.Errorf("%d instances, status %+v, want nothing started", started, st)
+	}
+}

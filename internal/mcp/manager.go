@@ -152,7 +152,8 @@ func (m *Manager) Tools(ctx context.Context, project string) ([]Offered, []strin
 	m.mu.Lock()
 	var usable []Server
 	for _, n := range m.order {
-		if s := m.servers[n]; s.Usable() {
+		// A server with an empty enabled list offers nothing and is not started.
+		if s := m.servers[n]; s.Usable() && (s.EnabledTools == nil || len(s.EnabledTools) > 0) {
 			usable = append(usable, s)
 		}
 	}
