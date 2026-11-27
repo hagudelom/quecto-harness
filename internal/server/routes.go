@@ -985,13 +985,13 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "A folder is picked only on a request_directory card that names none")
 			return
 		}
-		// A typed path is checked here so a mistake can be corrected while
-		// the card is still open.
+		// A typed path gets the same check the tool makes, here, so a refused
+		// one can be corrected while the card is still open.
 		if !filepath.IsAbs(body.Path) {
 			writeError(w, http.StatusBadRequest, body.Path+" is not an absolute path: type the folder's full path")
 			return
 		}
-		if _, err := config.ResolveProject(body.Path); err != nil {
+		if _, err := s.engine.AdmitFolder(body.Path); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}

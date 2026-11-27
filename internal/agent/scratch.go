@@ -192,9 +192,9 @@ func parseDirectoryArgs(call llm.ToolCall) (string, error) {
 	return strings.TrimSpace(args.Path), nil
 }
 
-// folderFor resolves the folder a directory tool names: absolute, existing,
+// AdmitFolder resolves the folder a directory tool names: absolute, existing,
 // and not one the harness keeps for itself.
-func (e *Engine) folderFor(arg string) (string, error) {
+func (e *Engine) AdmitFolder(arg string) (string, error) {
 	if !filepath.IsAbs(arg) {
 		return "", fmt.Errorf("%s is not an absolute path: pass the folder's full path", arg)
 	}
@@ -228,7 +228,7 @@ func (e *Engine) directoryRequest(s *Session, call llm.ToolCall, mode config.Mod
 	case call.Function.Name == "change_directory" && s.Parent != "", mode == config.ModeFull:
 		return req, false, nil
 	}
-	real, err := e.folderFor(path)
+	real, err := e.AdmitFolder(path)
 	if err != nil {
 		return req, false, err
 	}
@@ -247,7 +247,7 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 	if err != nil {
 		return tools.Result{}, err
 	}
-	real, err := e.folderFor(path)
+	real, err := e.AdmitFolder(path)
 	if err != nil {
 		return tools.Result{}, err
 	}
@@ -297,7 +297,7 @@ func (e *Engine) requestDirectory(s *Session, runner *tools.Runner, call llm.Too
 		}
 		arg = d.Path
 	}
-	real, err := e.folderFor(arg)
+	real, err := e.AdmitFolder(arg)
 	if err != nil {
 		return tools.Result{}, err
 	}

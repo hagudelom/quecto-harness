@@ -1139,8 +1139,8 @@ func TestPermissionRoute(t *testing.T) {
 	}
 }
 
-// A folder typed on a request_directory card is checked before the card is
-// answered, so a refused one leaves the card open to try again.
+// A folder typed on a request_directory card gets the tool's own check before
+// the card is answered, so a refused one leaves the card open to try again.
 func TestPermissionTypedFolder(t *testing.T) {
 	f := newFixture(t)
 	ask := func(id, path string) {
@@ -1160,11 +1160,18 @@ func TestPermissionTypedFolder(t *testing.T) {
 	ask("perm_named00000", f.project)
 
 	dir := t.TempDir()
+	scratch := filepath.Join(t.TempDir(), "scratch-workspaces")
+	f.engine.SetScratchRoot(scratch)
+	reserved := filepath.Join(scratch, "kept")
+	if err := os.MkdirAll(reserved, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		id, path, want string
 	}{
 		{"perm_folder0000", "relative/dir", "is not an absolute path"},
 		{"perm_folder0000", filepath.Join(dir, "missing"), "no such folder"},
+		{"perm_folder0000", reserved, "cannot be used"},
 		{"perm_named00000", dir, "names none"},
 	} {
 		w := f.do(t, "POST", "/api/permissions/"+c.id, map[string]string{"decision": "once", "path": c.path})
