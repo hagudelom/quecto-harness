@@ -61,11 +61,9 @@ func (s *Store) InState(path string) (bool, error) {
 	return Under(path, s.paths.Home)
 }
 
-// usedDirs lists the folders whose entries reaching path goes through, the
-// folder holding each name it passes, link or not. It walks the path the way
-// the system resolves it: a name at a time, a link replaced by its target,
-// and .. taken from the folder reached so far, so no name is cleaned away
-// before it is looked at. A walk that fails is an error.
+// usedDirs lists the folders that reaching path goes through, walked a name at
+// a time as the system resolves it, each link replaced by its target and ..
+// taken from the folder reached so far. A walk that fails is an error.
 func usedDirs(path string) ([]string, error) {
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()

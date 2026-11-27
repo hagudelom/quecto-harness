@@ -79,8 +79,9 @@ Paths live under `~/.quecto-harness` (overridable with `$QUECTO_HARNESS_HOME`):
   resolves and symlinks the path, which the path guard and the allowlist both key on.
 - **A project never lies inside the state directory.** `CheckProject` refuses such a folder,
   links followed and folders compared by identity, and a folder that cannot be resolved is
-  an error. A project that holds the state directory is allowed; the file tools never reach
-  it. `CheckRepo` refuses Git on a repository that holds it. `AddProject` refuses an
+  an error. A project that holds the state directory is allowed; the file tools and the
+  file panel never reach it, though `bash` can, as any shell the user allows can.
+  `CheckRepo` refuses Git in the Git panel on a repository that holds it. `AddProject` refuses an
   overlapping folder, and one an older build registered is refused, with 409, by everything
   that works on a project.
 - `allowlist.json` maps a project root to command prefixes, deduped and sorted

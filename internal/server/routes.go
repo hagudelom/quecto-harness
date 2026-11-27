@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1141,6 +1142,8 @@ func (s *Server) checked(w http.ResponseWriter, err error) bool {
 		return true
 	case errors.Is(err, config.ErrStateOverlap):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, fs.ErrNotExist):
+		writeError(w, http.StatusNotFound, "The project folder is gone: it may have been moved, renamed or unmounted")
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
@@ -1148,10 +1151,8 @@ func (s *Server) checked(w http.ResponseWriter, err error) bool {
 }
 
 // outsideState refuses, with 403, a file a person attached or picked that is
-// in the harness state folder, unless it is a file a paste stored there. The
-// path has to be absolute and in its plain form, so the file weighed here is
-// the one later opened by the same string; one it cannot resolve is refused,
-// since that proves nothing.
+// in the harness state folder, unless a paste stored it there. The path must be
+// absolute and plain, and one that cannot be resolved is refused.
 func (s *Server) outsideState(w http.ResponseWriter, path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		writeError(w, http.StatusBadRequest, "Attach "+path+": the path has to be absolute and in its plain form")

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
@@ -195,5 +196,25 @@ func TestTheMCPProbeRefusesAnOverlappingProject(t *testing.T) {
 	w := f.do(t, "POST", "/api/mcp/probe", map[string]any{"name": "x", "command": "/no/such/server", "cwd": "{project}"})
 	if w.Code != http.StatusConflict {
 		t.Errorf("probe = %d %s, want 409", w.Code, w.Body.String())
+	}
+}
+
+// A project whose folder is gone answers 404 with what happened, not 500.
+func TestAProjectThatIsGoneAnswers404(t *testing.T) {
+	f := newFixture(t)
+	gone := t.TempDir()
+	if _, err := f.cfg.AddProject(gone); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(gone)
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	q := url.QueryEscape(real)
+	for _, path := range []string{"/api/git?project=" + q, "/api/projects/files?q=x&project=" + q} {
+		w := f.do(t, "GET", path, nil)
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "is gone") {
+			t.Errorf("GET %s = %d %s, want 404 saying the folder is gone", path, w.Code, w.Body.String())
+		}
 	}
 }
