@@ -101,6 +101,8 @@ var ErrOrderNotWritten = errors.New("the removal order could not be written")
 // the one its owner record names. to is where a copy put its files, if one
 // did. A folder with no owner record gets no order.
 func (l *ScratchLedger) Order(folder, session, reason, to string, at time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	owner, err := l.owner(folder)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -169,18 +171,55 @@ func (o ScratchOwner) matchesFolder(folder string) bool {
 	return err == nil && info.IsDir() && o.ID != "" && FileID(info) == o.ID
 }
 
-// Goes reports whether folder is on its way out: gone already, or under a
-// removal order that holds and with nothing in it changed since the order.
-func (l *ScratchLedger) Goes(folder string) bool {
-	if _, err := os.Lstat(folder); errors.Is(err, os.ErrNotExist) {
-		return true
-	}
+// KeptCopy names the remaining source of a move. A held source stays even
+// when its files match the destination. An interrupted removal may have
+// already moved it under the private name in its order.
+func (l *ScratchLedger) KeptCopy(folder string, hold bool) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	owner, order, err := l.bound(folder)
-	if err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(folder) {
-		return false
+	if _, statErr := os.Lstat(folder); errors.Is(statErr, os.ErrNotExist) {
+		if err == nil && removalName.MatchString(order.Aside) && inRoot(l.root, folder) {
+			aside := filepath.Join(filepath.Dir(folder), order.Aside)
+			if owner.matchesFolder(aside) && (hold || order.Reason != RemoveCopied || sameCopy(aside, order.To) != nil) {
+				return aside
+			}
+		}
+		return ""
 	}
-	latest, ok := newest(folder)
-	return ok && !latest.After(order.At)
+	if hold || err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(folder) || order.checkSource(folder) != nil {
+		return folder
+	}
+	return ""
+}
+
+// checkSource verifies that the source is unchanged and its copy still exists.
+func (o RemovalOrder) checkSource(folder string) error {
+	if latest, ok := newest(folder); !ok || latest.After(o.At) {
+		return errors.New("the folder changed after its removal was ordered")
+	}
+	if o.Reason == RemoveCopied {
+		return sameCopy(folder, o.To)
+	}
+	return nil
+}
+
+// Keep cancels only the order belonging to this session and folder.
+func (l *ScratchLedger) Keep(folder, session string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var order RemovalOrder
+	err := readJSON(l.orderPath(folder), &order)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if order.Folder != folder || order.Session != session {
+		return errors.New("the removal order belongs to another folder or session")
+	}
+	return l.Withdraw(folder)
 }
 
 func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
@@ -228,13 +267,8 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	if !info.IsDir() || FileID(info) != owner.ID {
 		return errors.New("the folder is not the one that was made")
 	}
-	if latest, ok := newest(folder); !ok || latest.After(order.At) {
-		return errors.New("the folder changed after its removal was ordered")
-	}
-	if order.Reason == RemoveCopied {
-		if err := sameCopy(folder, order.To); err != nil {
-			return err
-		}
+	if err := order.checkSource(folder); err != nil {
+		return err
 	}
 	order.Aside = removalPrefix + randomHex(6)
 	if err := writeJSON(l.orderPath(folder), order); err != nil {

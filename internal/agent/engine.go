@@ -941,6 +941,11 @@ func (e *Engine) delete(id string, told *string) error {
 	if err != nil {
 		return err
 	}
+	kept := e.keptBy(s, told != nil)
+	if told != nil && *told != kept {
+		release(family)
+		return ErrKeptChanged
+	}
 	// A copy cut short does not run again once the conversation is gone.
 	if _, err := e.settleCarry(s); err != nil {
 		release(family)
@@ -949,29 +954,35 @@ func (e *Engine) delete(id string, told *string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("Could not finish the interrupted copy in %s: %w. Check the destination and try again", to, err)
 	}
-	kept := e.keptBy(s, told != nil)
-	if told != nil && *told != kept {
-		release(family)
-		return ErrKeptChanged
-	}
-	project, scratch := s.Where()
+	s.mu.Lock()
+	project, scratch, leftIn := s.Project, s.Scratch, s.LeftIn
+	s.mu.Unlock()
 	// A run whose launcher is gone orders its folder removed in its place.
 	owner := s.ID
 	if s.Parent != "" && e.launcherGone(s.Parent) {
 		owner = s.Parent
 	}
 	ordered := false
-	if scratch && (s.Parent == "" || owner == s.Parent) {
+	if kept != "" && told != nil {
+		source := project
+		if !scratch {
+			source = leftIn
+		}
+		if store.IsScratch(e.scratch, source) {
+			if err := e.scratchLedger().Keep(source, owner); err != nil {
+				release(family)
+				return fmt.Errorf("Keep %s: %w", kept, err)
+			}
+		}
+	} else if scratch && (s.Parent == "" || owner == s.Parent) {
 		if ordered, err = e.orderRemoval(project, owner); err != nil {
 			release(family)
 			return err
 		}
-		// A folder the person was told stays is not removed, whatever the
-		// records allow by now.
 		if ordered && kept != "" {
 			if err := e.scratchLedger().Withdraw(project); err != nil {
 				release(family)
-				return fmt.Errorf("Keep %s: %w", project, err)
+				return fmt.Errorf("Keep %s: %w", kept, err)
 			}
 			ordered = false
 		}

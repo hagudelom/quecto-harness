@@ -66,7 +66,7 @@ const BASE = "/api";
 export class ApiError extends Error {
   status: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, readonly code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -353,7 +353,7 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
     throw new ApiError("The harness is not reachable", 0);
   }
 
-  if (!res.ok) throw new ApiError(await failure(res), res.status);
+  if (!res.ok) throw await failure(res);
   const text = await res.text();
   if (!text) return {} as T;
   try {
@@ -363,18 +363,18 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
   }
 }
 
-async function failure(res: Response): Promise<string> {
-  if (res.status === 401) return "Not authorized: run quecto-harness open";
+async function failure(res: Response): Promise<ApiError> {
+  if (res.status === 401) return new ApiError("Not authorized: run quecto-harness open", res.status);
   // A dev proxy in front of a harness that is not listening answers for it,
   // so a gateway status means the same thing as a refused connection.
-  if (res.status >= 502 && res.status <= 504) return "The harness is not reachable";
+  if (res.status >= 502 && res.status <= 504) return new ApiError("The harness is not reachable", res.status);
   try {
-    const body = (await res.json()) as { error?: string };
-    if (body.error) return body.error;
+    const body = (await res.json()) as { error?: string; code?: string };
+    if (typeof body.error === "string" && body.error) return new ApiError(body.error, res.status, body.code);
   } catch {
     // A body that is not JSON leaves only the status line to report.
   }
-  return `${res.status} ${res.statusText || "Request failed"}`;
+  return new ApiError(`${res.status} ${res.statusText || "Request failed"}`, res.status);
 }
 
 // mapping
@@ -1717,7 +1717,8 @@ class HttpApi implements HarnessApi {
 
   async keptFolder(id: string): Promise<string> {
     const wire = await call<{ kept?: string }>(`/sessions/${encodeURIComponent(id)}/kept`);
-    return typeof wire.kept === "string" ? wire.kept : "";
+    if (typeof wire.kept !== "string") throw new Error("The harness did not identify which folder stays on disk");
+    return wire.kept;
   }
 
   async listDir(id: string, path: string): Promise<ProjectDir> {

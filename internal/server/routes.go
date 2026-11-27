@@ -799,17 +799,21 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		Kept *string `json:"kept"`
-	}
-	if r.ContentLength != 0 && !readJSON(w, r, &body) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, requestBudget))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Could not read the deletion request: "+err.Error())
 		return
 	}
-	var err error
-	if body.Kept != nil {
-		err = s.engine.DeleteKeeping(sess.ID, *body.Kept)
-	} else {
+	if len(data) == 0 {
 		err = s.engine.Delete(sess.ID)
+	} else {
+		var body map[string]json.RawMessage
+		var kept *string
+		if json.Unmarshal(data, &body) != nil || json.Unmarshal(body["kept"], &kept) != nil || kept == nil {
+			writeError(w, http.StatusBadRequest, "The deletion request must contain a string named kept")
+			return
+		}
+		err = s.engine.DeleteKeeping(sess.ID, *kept)
 	}
 	if err != nil {
 		writeEngineError(w, err)
@@ -1201,7 +1205,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (*agent.Session
 
 func writeEngineError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrNotLast), errors.Is(err, agent.ErrKeptChanged),
+	case errors.Is(err, agent.ErrBusy):
+		writeJSON(w, http.StatusConflict, map[string]string{"code": "session_busy", "error": err.Error()})
+	case errors.Is(err, agent.ErrKeptChanged):
+		writeJSON(w, http.StatusConflict, map[string]string{"code": "kept_changed", "error": err.Error()})
+	case errors.Is(err, agent.ErrNotLast),
 		errors.Is(err, agent.ErrCompacting), errors.Is(err, agent.ErrTooShort), errors.Is(err, agent.ErrNoShell):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, agent.ErrNotFound):

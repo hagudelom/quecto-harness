@@ -183,3 +183,74 @@ func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
 		t.Errorf("the folder outlived the last run that held it: %v", err)
 	}
 }
+
+func TestConfirmedDeleteKeepsTheFolderLeftByAMove(t *testing.T) {
+	for _, reason := range []string{"project edit", "unread session", "legacy order"} {
+		t.Run(reason, func(t *testing.T) {
+			h := scratchHarness(t)
+			s, err := h.engine.CreateScratch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			from, _ := s.Where()
+			writeText(t, filepath.Join(from, "note"), "original")
+			runner, err := tools.NewRunner(from, h.cfg.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), h.project); err != nil {
+				t.Fatal(err)
+			}
+			h.engine.applyMove(s)
+			unread := filepath.Join(h.paths.Sessions, store.NewID()+".json")
+			dst := filepath.Join(h.project, "note")
+			switch reason {
+			case "project edit":
+				writeText(t, dst, "edited")
+			case "unread session":
+				writeText(t, unread, "{")
+			case "legacy order":
+				if err := h.engine.scratchLedger().Order(from, s.ID, store.RemoveCopied, "", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := h.reopen(t)
+			if kept, err := e.Kept(s.ID); err != nil || kept != from {
+				t.Fatalf("Kept folder = %q, %v", kept, err)
+			}
+			if err := e.DeleteKeeping(s.ID, ""); !errors.Is(err, ErrKeptChanged) {
+				t.Fatalf("Stale confirmation = %v", err)
+			}
+			if err := e.DeleteKeeping(s.ID, from); err != nil {
+				t.Fatal(err)
+			}
+			order := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(from)+".remove.json")
+			if _, err := os.Stat(order); !os.IsNotExist(err) {
+				t.Fatalf("Confirmed retention left an order: %v", err)
+			}
+			if reason == "unread session" {
+				if err := os.Remove(unread); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeText(t, dst, "original")
+			h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
+			assertScratchNote(t, filepath.Join(from, "note"), "original")
+		})
+	}
+}
+
+func TestStaleConfirmationLeavesTheInterruptedCopyAlone(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	e := h.reopen(t)
+	if err := e.DeleteKeeping(s.ID, "obsolete"); !errors.Is(err, ErrKeptChanged) {
+		t.Fatal(err)
+	}
+	for _, path := range left {
+		assertScratchNote(t, path, "ne")
+	}
+	if _, err := os.Stat(e.scratchLedger().Temps(dir)); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -183,8 +183,9 @@ func (e *Engine) keptBy(s *Session, told bool) string {
 		return project
 	case keeps != "":
 		return keeps
-	case leftIn != "" && (e.store.Replaced() != nil || !e.scratchLedger().Goes(leftIn)):
-		return leftIn
+	case leftIn != "":
+		hold := e.store.Replaced() != nil || (told && len(e.store.Unread()) > 0)
+		return e.scratchLedger().KeptCopy(leftIn, hold)
 	}
 	return ""
 }

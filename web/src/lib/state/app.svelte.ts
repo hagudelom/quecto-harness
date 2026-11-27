@@ -593,7 +593,7 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
       await api.deleteSession(id, kept);
       app.error = "";
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.message) {
+      if (err instanceof ApiError && err.status === 409 && err.code === "kept_changed") {
         changed = sentence(err.message);
         continue;
       }

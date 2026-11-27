@@ -238,8 +238,7 @@ type Carried struct {
 	// Interrupted is a name an earlier copy cut short left in the new folder
 	// that cannot be shown to be that copy's, which was kept.
 	Interrupted int `json:"interrupted"`
-	// Attrs is a file copied without the extended attributes or resource fork
-	// it carries.
+	// Attrs counts files and directories whose extended attributes the copy leaves behind.
 	Attrs int `json:"attrs"`
 	// Held is a link, a special file or repository metadata, which is never
 	// copied.

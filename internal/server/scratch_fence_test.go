@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jesdga95/quecto-harness/internal/agent"
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
@@ -155,5 +157,40 @@ func writeFileT(t *testing.T, path, s string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeleteBodyRequiresAStringKeptFolder(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch"))
+	doc := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
+	url := "/api/sessions/" + doc["id"].(string)
+	for _, body := range []string{"{}", "null", `{"kept":null}`, `{"kept":3}`, `{"Kept":""}`, `{"kept":""} {}`} {
+		req := newRequest("DELETE", url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("Delete %s = %d", body, w.Code)
+		}
+	}
+	req := newRequest("DELETE", url, strings.NewReader(""))
+	req.ContentLength = -1
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Errorf("Empty streamed delete = %d", w.Code)
+	}
+}
+
+func TestDeleteConflictsHaveDistinctCodes(t *testing.T) {
+	for err, want := range map[error]string{agent.ErrBusy: "session_busy", agent.ErrKeptChanged: "kept_changed"} {
+		w := httptest.NewRecorder()
+		writeEngineError(w, err)
+		body := decode(t, w)
+		if w.Code != http.StatusConflict || body["code"] != want {
+			t.Errorf("Conflict = %d %v, want %s", w.Code, body, want)
+		}
 	}
 }
