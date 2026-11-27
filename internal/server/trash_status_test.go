@@ -149,3 +149,39 @@ func TestStorageTracksRefusedDeferredTrashUntilResolution(t *testing.T) {
 		t.Fatalf("Resolved failures = %v", got)
 	}
 }
+
+func TestStorageSkipsDamagedFolderRecords(t *testing.T) {
+	unavailableTrash(t)
+	for _, suffix := range []string{".trash-failure.json", ".owner.json", ".remove.json"} {
+		t.Run(suffix, func(t *testing.T) {
+			f := newFixture(t)
+			f.engine.SetScratchRoot(t.TempDir())
+			deleteScratch := func() string {
+				t.Helper()
+				s, err := f.engine.CreateScratch()
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := f.do(t, "DELETE", "/api/sessions/"+s.ID, nil)
+				if w.Code != http.StatusOK {
+					t.Fatalf("Delete = %d %s", w.Code, w.Body)
+				}
+				dir, _ := s.Where()
+				return dir
+			}
+			damaged := deleteScratch()
+			kept := deleteScratch()
+			record := filepath.Join(f.cfg.Paths().Home, "scratch-owners", filepath.Base(damaged)+suffix)
+			writeFileT(t, record, "{")
+
+			w := f.do(t, "GET", "/api/storage", nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("Storage = %d %s", w.Code, w.Body)
+			}
+			failures, _ := decode(t, w)["trash_failures"].([]any)
+			if len(failures) != 1 || failures[0].(map[string]any)["path"] != kept {
+				t.Fatalf("Expected only %s, got %v", kept, failures)
+			}
+		})
+	}
+}

@@ -494,23 +494,14 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		}
 		var record trashFailureRecord
 		if err := readJSON(filepath.Join(l.dir, entry.Name()), &record); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			return nil, err
+			continue
 		}
 		folder := record.Order.Folder
 		if record.Order.Store != l.store || filepath.Base(folder) != base || !inRoot(l.root, folder) {
 			continue
 		}
 		owner, order, err := l.bound(folder)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if order != record.Order {
+		if err != nil || order != record.Order {
 			continue
 		}
 		path := record.Failure.Path
