@@ -725,6 +725,12 @@ func (s *Sessions) Delete(id string) error {
 	return nil
 }
 
+// Exists reports whether the session's file is still there: indexed, and not
+// deleted with its output left to remove.
+func (s *Sessions) Exists(id string) bool {
+	return s.Has(id) && !s.Pending(id)
+}
+
 // ValidID reports whether id has the shape NewID gives a session.
 func ValidID(id string) bool { return namePattern.MatchString(id + ".json") }
 

@@ -91,7 +91,10 @@ type Engine struct {
 	// held holds the messages the harness sent to a reserved session, kept
 	// until its delete ends: delivered if it stays, dropped if it goes.
 	held map[string][]heldMessage
-	wg   sync.WaitGroup
+	// liveIDs mirrors the keys of live outside mu, for a caller that may
+	// hold a session's lock.
+	liveIDs sync.Map
+	wg      sync.WaitGroup
 }
 
 func NewEngine(ctx context.Context, cfg *config.Store, st *store.Sessions, files *store.Files,
@@ -348,7 +351,7 @@ func (e *Engine) Create(project string) (*Session, error) {
 	}
 	s := newSession(store.NewID(), project, a.ID, a.Model, e.cfg.Config().Toolset)
 	e.mu.Lock()
-	e.live[s.ID] = s
+	e.setLive(s)
 	e.mu.Unlock()
 	e.save(s)
 	return s, nil
@@ -438,7 +441,7 @@ func (e *Engine) keep(s *Session) (*Session, error) {
 	if e.deleting[s.ID] || e.removed[s.ID] {
 		return nil, ErrNotFound
 	}
-	e.live[s.ID] = s
+	e.setLive(s)
 	return s, nil
 }
 
@@ -462,6 +465,19 @@ func (e *Engine) LiveFill(id string) (fill int, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.computeFill(), true
+}
+
+// setLive makes s the live session for its id. The caller holds mu.
+func (e *Engine) setLive(s *Session) {
+	e.live[s.ID] = s
+	e.liveIDs.Store(s.ID, true)
+}
+
+// Holds reports whether a session is held in memory, taking no engine lock,
+// so it is safe to ask while holding a session's.
+func (e *Engine) Holds(id string) bool {
+	_, ok := e.liveIDs.Load(id)
+	return ok
 }
 
 // IsLive reports whether a session is held in memory, without reading anything
@@ -1230,6 +1246,7 @@ func (e *Engine) remove(s *Session) error {
 	}
 	e.mu.Lock()
 	delete(e.live, s.ID)
+	e.liveIDs.Delete(s.ID)
 	if e.reads > 0 {
 		e.removed[s.ID] = true
 	}

@@ -1835,14 +1835,15 @@ func TestSSEReplayAndResync(t *testing.T) {
 // TestSSEResyncAfterRestart asserts that a mark from before a restart, which is
 // ahead of anything the new hub sent, is answered with a resync.
 func TestSSEResyncAfterRestart(t *testing.T) {
-	f := newFixture(t)
-	f.hub.Publish("s1", agent.Event{Type: "status_entry", Fields: map[string]any{"content": "0"}})
-	_, cancel, replay := f.hub.Subscribe("s1", 800)
+	// A hub on its own, since these ids are not sessions.
+	h := NewHub()
+	h.Publish("s1", agent.Event{Type: "status_entry", Fields: map[string]any{"content": "0"}})
+	_, cancel, replay := h.Subscribe("s1", 800)
 	defer cancel()
 	if len(replay) != 1 || replay[0].Type != resyncEvType {
 		t.Errorf("replay for a mark ahead of the hub = %+v, want one resync", replay)
 	}
-	_, cancel2, replay := f.hub.Subscribe("s1", 1)
+	_, cancel2, replay := h.Subscribe("s1", 1)
 	defer cancel2()
 	if len(replay) != 0 {
 		t.Errorf("replay for a mark at the last frame = %+v, want none", replay)
@@ -1850,11 +1851,12 @@ func TestSSEResyncAfterRestart(t *testing.T) {
 }
 
 func TestSlowSubscriberGetsResyncAndStaysAttached(t *testing.T) {
-	f := newFixture(t)
-	ch, cancel, _ := f.hub.Subscribe("s2", 0)
+	// A hub on its own, since these ids are not sessions.
+	h := NewHub()
+	ch, cancel, _ := h.Subscribe("s2", 0)
 	defer cancel()
 	for i := 0; i < subscriberQ+50; i++ {
-		f.hub.Publish("s2", agent.Event{Type: "status_entry", Fields: map[string]any{"content": "x"}})
+		h.Publish("s2", agent.Event{Type: "status_entry", Fields: map[string]any{"content": "x"}})
 	}
 	select {
 	case fr, open := <-ch:
@@ -3051,5 +3053,56 @@ func TestADroppedSessionIsLetGoLater(t *testing.T) {
 	h.mu.Unlock()
 	if kept || n != 1 {
 		t.Errorf("after the window: first kept = %v, %d remembered, want only the second", kept, n)
+	}
+}
+
+// A session whose file went while its output stayed has no stream, also once
+// the hub has let go of its drop: the events handler answers 204 and a late
+// event makes no channel.
+func TestARemovedTranscriptGetsNoStreamAfterTheWindow(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	f := newFixture(t)
+	sess, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spill := filepath.Join(f.cfg.Paths().Sessions, sess.ID+".files", "spill")
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spill, "out.txt"), []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(spill, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(spill, 0o700) })
+	if w := f.do(t, "DELETE", "/api/sessions/"+sess.ID, nil); w.Code != http.StatusConflict {
+		t.Fatalf("delete = %d %s, want 409", w.Code, w.Body.String())
+	}
+
+	now := time.Now().Add(goneFor + time.Second)
+	f.hub.mu.Lock()
+	f.hub.now = func() time.Time { return now }
+	f.hub.mu.Unlock()
+	f.hub.Drop("sess_zzzzzzzzzzzzzzzz") // prunes what the window has passed
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req := newRequest("GET", "/api/events?session="+sess.ID, nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Errorf("events after the window = %d, want 204", w.Code)
+	}
+	f.hub.Publish(sess.ID, agent.Event{Type: "done"})
+	f.hub.mu.Lock()
+	_, back := f.hub.sessions[sess.ID]
+	f.hub.mu.Unlock()
+	if back {
+		t.Error("a late event made the channel again")
 	}
 }

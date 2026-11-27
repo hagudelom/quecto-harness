@@ -391,7 +391,7 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	child.Named = true
 	child.waiter = waiter
 	e.mu.Lock()
-	e.live[child.ID] = child
+	e.setLive(child)
 	e.mu.Unlock()
 	e.save(child)
 
