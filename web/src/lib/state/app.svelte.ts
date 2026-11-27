@@ -581,7 +581,7 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
       copy = carry.unavailable
         ? ` The original destination, ${carry.destination}, is unavailable.`
         : ` The interrupted copy left ${carry.count} ${carry.count === 1 ? "file" : "files"} in ${carry.destination}.`;
-      if (carry.recovery) copy += ` The recovery list is saved in ${carry.recovery}.`;
+      if (carry.recovery) copy += ` The recovery list will be saved in ${carry.recovery}.`;
     }
     const lead = changed ? `${changed} ` : "";
     const ok = await confirm({
@@ -602,6 +602,7 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
     try {
       await api.deleteSession(id, kept, preview.carry_token);
       app.error = "";
+      if (carry?.recovery) toast(`The recovery list is saved in ${carry.recovery}.`, "ok", true);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.code === "kept_changed") {
         changed = sentence(err.message);
