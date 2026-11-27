@@ -304,32 +304,14 @@ func Open(dir string) (*Sessions, error) {
 		if !namePattern.MatchString(e.Name()) {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
 		id := strings.TrimSuffix(e.Name(), ".json")
-		// A name that holds no transcript keeps the launcher recorded for it.
-		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
-			log.Printf("sessions/%s: not a file: it is skipped", e.Name())
-			keepRelation(parents, s.led.Parents, id)
-			continue
-		}
-		raw, err := os.ReadFile(path)
+		sess, size, err := s.readSession(id)
 		if err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
-			keepRelation(parents, s.led.Parents, id)
+			keepRelation(parents, s.led, id)
 			continue
 		}
-		var sess Session
-		if err := json.Unmarshal(raw, &sess); err != nil {
-			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
-			keepRelation(parents, s.led.Parents, id)
-			continue
-		}
-		if sess.ID+".json" != e.Name() {
-			log.Printf("sessions/%s: the file names session %q: the file is skipped", e.Name(), sess.ID)
-			keepRelation(parents, s.led.Parents, id)
-			continue
-		}
-		s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+		s.index[id] = summarise(sess, size)
 		if sess.Parent != "" {
 			parents[sess.ID] = relation{Parent: sess.Parent, Project: sess.Project}
 		}
@@ -348,8 +330,12 @@ func Open(dir string) (*Sessions, error) {
 
 // keepRelation carries a run's recorded launcher over when its file cannot be
 // read, since the file no longer says.
-func keepRelation(into, from map[string]relation, id string) {
-	if r, ok := from[id]; ok {
+func keepRelation(into map[string]relation, previous ledger, id string) {
+	r, ok := previous.Parents[id]
+	if !ok {
+		r = previous.Cleanup[id]
+	}
+	if r.Parent != "" {
 		into[id] = r
 	}
 }
@@ -409,12 +395,34 @@ func (s *Sessions) relate(sess *Session) error {
 	return nil
 }
 
+// readRecord follows links to regular files. Only a missing directory entry
+// counts as absent. A link whose target is missing needs repair.
+func readRecord(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("not a regular file")
+		}
+		var data []byte
+		data, err = os.ReadFile(path)
+		if err == nil {
+			return data, nil
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if _, err = os.Lstat(path); err == nil {
+			return nil, errors.New("the entry is present but its target is missing")
+		}
+	}
+	return nil, err
+}
+
 // readLedger reads the ledger, or starts an empty one where there is none. One
 // that does not parse is moved aside rather than written over, and one that
 // cannot be read is an error. Entries naming no session are dropped.
 func readLedger(path string) (ledger, error) {
 	var l ledger
-	raw, err := os.ReadFile(path)
+	raw, err := readRecord(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return l, nil
 	}
@@ -571,29 +579,44 @@ func (s *Sessions) retryCleanup(skip string) {
 	ids := slices.Collect(maps.Keys(s.led.Cleanup))
 	s.ledMu.Unlock()
 	for _, id := range ids {
-		if id == skip {
-			continue
-		}
-		lock := s.lockFor(id)
-		lock.Lock()
-		_, statErr := os.Stat(s.path(id))
-		back := statErr == nil
-		done := back
-		if errors.Is(statErr, os.ErrNotExist) {
-			done = s.removeFolder(id) == nil
-		}
-		lock.Unlock()
-		if !done {
-			continue
-		}
-		s.settle(id, !back)
-		if !back {
-			s.mu.Lock()
-			delete(s.index, id)
-			delete(s.locks, id)
-			s.mu.Unlock()
+		if id != skip {
+			s.finishCleanup(id)
 		}
 	}
+}
+
+// FinishCleanup removes pending output if the transcript is still absent.
+// A restored transcript goes through the usual session deletion checks.
+func (s *Sessions) FinishCleanup(id string) (bool, error) {
+	if !s.Pending(id) {
+		return false, nil
+	}
+	s.retryCleanup(id)
+	return s.finishCleanup(id)
+}
+
+func (s *Sessions) finishCleanup(id string) (bool, error) {
+	lock := s.lockFor(id)
+	lock.Lock()
+	defer lock.Unlock()
+	if !s.Pending(id) {
+		return false, nil
+	}
+	sess, size, err := s.readSession(id)
+	if errors.Is(err, ErrNotFound) {
+		return true, s.removeOutput(id)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := s.relate(sess); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	s.index[id] = summarise(sess, size)
+	s.mu.Unlock()
+	s.settle(id, false)
+	return false, nil
 }
 
 // removeFolder removes a session's side folder. Only a folder that is then
@@ -669,27 +692,32 @@ func (s *Sessions) Load(id string) (*Session, error) {
 	lock := s.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()
-	raw, err := os.ReadFile(s.path(id))
+	sess, _, err := s.readSession(id)
+	return sess, err
+}
+
+func (s *Sessions) readSession(id string) (*Session, int64, error) {
+	raw, err := readRecord(s.path(id))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotFound
+			return nil, 0, ErrNotFound
 		}
 		var pe *os.PathError
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return nil, s.unreadable(id, err.Error())
+		return nil, 0, s.unreadable(id, err.Error())
 	}
 	var sess Session
 	if err := json.Unmarshal(raw, &sess); err != nil {
-		return nil, s.unreadable(id, "it is not valid JSON")
+		return nil, 0, s.unreadable(id, "it is not valid JSON")
 	}
 	// What is done to a session is done by its id, so a file that names
 	// another one is not taken at its word.
 	if sess.ID != id {
-		return nil, s.unreadable(id, fmt.Sprintf("it names session %q", sess.ID))
+		return nil, 0, s.unreadable(id, fmt.Sprintf("it names session %q", sess.ID))
 	}
-	return &sess, nil
+	return &sess, int64(len(raw)), nil
 }
 
 // unreadable names a session file that cannot be used and what clears it.
@@ -758,13 +786,12 @@ func (s *Sessions) Delete(id string) error {
 	s.retryCleanup(id)
 	lock := s.lockFor(id)
 	lock.Lock()
-	_, statErr := os.Stat(s.path(id))
+	defer lock.Unlock()
+	_, statErr := os.Lstat(s.path(id))
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		lock.Unlock()
 		return fmt.Errorf("Delete session %s: %w", id, statErr)
 	}
 	if statErr != nil && !s.Pending(id) {
-		lock.Unlock()
 		s.mu.Lock()
 		delete(s.index, id)
 		delete(s.locks, id)
@@ -772,19 +799,19 @@ func (s *Sessions) Delete(id string) error {
 		return ErrNotFound
 	}
 	if err := s.markPending(id); err != nil {
-		lock.Unlock()
 		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// The session is still there, so its side folder stays with it and
 		// the delete can be tried again.
-		lock.Unlock()
 		s.settle(id, false)
 		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
-	rmErr := s.removeFolder(id)
-	lock.Unlock()
-	if rmErr != nil {
+	return s.removeOutput(id)
+}
+
+func (s *Sessions) removeOutput(id string) error {
+	if rmErr := s.removeFolder(id); rmErr != nil {
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
 		return &fileError{kind: ErrLeftBehind, msg: fmt.Sprintf(
 			"Session %s is deleted, but its saved output in %s could not be removed: check the permissions on that folder, then delete the session again",

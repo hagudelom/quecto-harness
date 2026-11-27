@@ -1045,3 +1045,91 @@ func TestARunWhoseFileIsAFolderKeepsItsLauncher(t *testing.T) {
 		t.Error("the launcher went although its run could not be read")
 	}
 }
+
+func TestALinkedRunKeepsItsLauncherUntilItsFileReturns(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	path := filepath.Join(h.paths.Sessions, child.ID+".json")
+	backup := filepath.Join(t.TempDir(), "transcript.json")
+	if err := os.Rename(path, backup); err != nil {
+		t.Fatal(err)
+	}
+	target := backup + ".restored"
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("Cannot make a link: %v", err)
+	}
+	restart(t, h)
+	if err := h.engine.Delete(parent.ID); !errors.Is(err, store.ErrUnreadable) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Delete = %v, want the unreadable run's path", err)
+	}
+	if !onDisk(h, parent.ID) {
+		t.Fatal("The launcher was removed")
+	}
+	if err := os.Rename(backup, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("Run entry after deletion: %v", err)
+	}
+}
+
+func TestARestoredRunIsCheckedBeforeRetryingItsCleanup(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("Permissions do not bind root")
+	}
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	path := filepath.Join(h.paths.Sessions, child.ID+".json")
+	transcript, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := h.store.SpillDir(child.ID)
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "note"), []byte("result"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(out, 0o700) })
+	if err := h.engine.Delete(parent.ID); !errors.Is(err, store.ErrLeftBehind) {
+		t.Fatalf("First delete = %v", err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(parent.ID); !errors.Is(err, store.ErrUnreadable) {
+		t.Fatalf("Retry = %v, want the recovered entry checked", err)
+	}
+	if !onDisk(h, parent.ID) || !onDisk(h, child.ID) {
+		t.Fatal("The retry removed a transcript")
+	}
+	if _, err := os.Stat(filepath.Join(out, "note")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, transcript, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk(h, parent.ID) || onDisk(h, child.ID) {
+		t.Fatal("A restored transcript remained after deletion")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("Saved output after deletion: %v", err)
+	}
+}

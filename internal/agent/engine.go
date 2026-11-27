@@ -1086,8 +1086,8 @@ func (e *Engine) Delete(id string) error {
 	}
 	// A session whose file went but whose saved output stayed has only the
 	// output left to remove.
-	if e.store.Pending(id) {
-		return e.store.Delete(id)
+	if done, err := e.store.FinishCleanup(id); done || err != nil {
+		return err
 	}
 	s, err := e.Get(id)
 	if err != nil {
@@ -1137,10 +1137,11 @@ func (e *Engine) reserve(s *Session) ([]*Session, error) {
 	for _, id := range e.store.Family(s.ID) {
 		// A run with output left behind is finished first, or its launcher
 		// would go while the run still waits on a fix.
-		if e.store.Pending(id) {
-			if err := e.store.Delete(id); err != nil {
-				return nil, err
-			}
+		done, err := e.store.FinishCleanup(id)
+		if err != nil {
+			return nil, err
+		}
+		if done {
 			continue
 		}
 		kid, err := e.Get(id)

@@ -709,3 +709,44 @@ func TestALedgerWithACleanupListIsRead(t *testing.T) {
 		t.Errorf("the ledger was set aside as unreadable: %v", aside)
 	}
 }
+
+func TestCleanupKeepsOutputWhileATranscriptLinkIsPresent(t *testing.T) {
+	dir := t.TempDir()
+	id, parent := NewID(), NewID()
+	path := filepath.Join(dir, id+".json")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "transcript.json"), path); err != nil {
+		t.Skipf("Cannot make a link: %v", err)
+	}
+	out := filepath.Join(dir, id+".files")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"cleanup":{"` + id + `":{"parent":"` + parent + `"}}}`)
+	if err := os.WriteFile(filepath.Join(dir, ledgerFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Family(parent); !slices.Contains(got, id) {
+		t.Errorf("Family = %v, want %s", got, id)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatalf("Saved output: %v", err)
+	}
+}
+
+func TestALedgerLinkWithAMissingTargetStopsStartup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ledgerFile)
+	if err := os.Symlink(filepath.Join(t.TempDir(), "ledger.json"), path); err != nil {
+		t.Skipf("Cannot make a link: %v", err)
+	}
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Open = %v, want an error naming the ledger", err)
+	}
+	if _, err := os.Readlink(path); err != nil {
+		t.Fatal(err)
+	}
+}
