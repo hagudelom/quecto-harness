@@ -1,14 +1,8 @@
-<script module lang="ts">
-  // A typed path is kept by permission id while the harness checks it. The
-  // card closes on the click, so a refused path comes back in the field.
-  const drafts = new Map<string, string>();
-</script>
-
 <script lang="ts">
   import { untrack } from "svelte";
   import ShieldCheck from "phosphor-svelte/lib/ShieldCheckIcon";
   import type { PermissionDecision, TranscriptItem } from "../api";
-  import { app, decide, NO_FOLDER, pickFolder } from "../state/app.svelte";
+  import { app, decide, NO_FOLDER, pickFolder, typedPaths } from "../state/app.svelte";
   import { asksForFolder, mcpOf } from "../steps";
 
   let {
@@ -22,7 +16,7 @@
 
   let prefix = $state(untrack(() => item.prefix));
   let reason = $state("");
-  let typed = $state(untrack(() => drafts.get(item.id) ?? ""));
+  let typed = $state(untrack(() => typedPaths.get(item.id) ?? ""));
   let asking = $state(false);
   // Set from the first answer until the harness has it, so a second click
   // cannot send another.
@@ -31,13 +25,7 @@
   function send(decision: PermissionDecision): Promise<boolean> {
     if (sent) return Promise.resolve(false);
     sent = true;
-    const id = item.id;
-    return decide(item, decision)
-      .then((taken) => {
-        if (taken) drafts.delete(id);
-        return taken;
-      })
-      .finally(() => (sent = false));
+    return decide(item, decision).finally(() => (sent = false));
   }
 
   // What the card says the call is about. The mono block below shows the
@@ -62,7 +50,7 @@
   function useTyped(): void {
     const path = typed.trim();
     if (!path || sent) return;
-    drafts.set(item.id, path);
+    typedPaths.set(item.id, path);
     void send({ decision: "once", path });
   }
 

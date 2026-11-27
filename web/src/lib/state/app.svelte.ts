@@ -745,6 +745,10 @@ export async function compact(): Promise<void> {
 }
 
 /** Answers a card, and reports whether the harness took this answer. */
+/** A path typed on a folder card, kept by permission id while the harness
+    checks it, so a refused one comes back in the field. */
+export const typedPaths = new Map<string, string>();
+
 export async function decide(
   item: TranscriptItem,
   decision: PermissionDecision,
@@ -758,6 +762,7 @@ export async function decide(
     item.outcome = null;
     return false;
   }
+  typedPaths.delete(item.id);
   if (decision.decision === "always" && app.projectPath !== NO_FOLDER) {
     app.allowlist = (await guard(() => api.listAllowlist(app.projectPath))) ?? app.allowlist;
   }
