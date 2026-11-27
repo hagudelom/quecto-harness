@@ -956,3 +956,32 @@ func TestStatusFindsOlderProjectCatalogs(t *testing.T) {
 		t.Fatalf("Older project catalog = %+v", st)
 	}
 }
+
+func TestStartupDropsCatalogsOfRemovedServers(t *testing.T) {
+	shared, project, kept := fakeServer("shared"), fakeServer("local"), fakeServer("kept")
+	project.Cwd = "{project}"
+	m := newTestManager(t, shared, project, kept)
+	for _, srv := range []Server{shared, project, kept} {
+		if err := m.publishList(m.instanceFor(srv, "alpha"), []Tool{{Name: "saved"}}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := NewManager(m.cacheDir, m.logDir, "test")
+	defer other.Close()
+	kept.Enabled = false
+	doc := filepath.Join(m.cacheDir, "notes.json")
+	if err := os.WriteFile(doc, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other.Configure([]Server{kept})
+	for _, p := range []string{m.cachePath("shared"), m.catalogPath(keyFor(project, "alpha")), m.statusPath("local")} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("Obsolete catalog %s: %v", p, err)
+		}
+	}
+	for _, p := range []string{doc, m.cachePath("kept"), filepath.Join(m.cacheDir, ".catalog-key")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

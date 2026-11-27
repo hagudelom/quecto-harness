@@ -2,13 +2,12 @@ package mcp
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
-	"syscall"
+	"strings"
 	"time"
 )
 
@@ -100,27 +99,36 @@ func (m *Manager) cleanCatalogs(servers map[string]Server) {
 		if tmp := catalogTemp.FindStringSubmatch(name); tmp != nil {
 			if tmp[1] != "" {
 				pid, err := strconv.Atoi(tmp[1])
-				if err != nil || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				if err != nil || !catalogProcessGone(pid) {
 					continue
 				}
 			}
 			_ = os.Remove(path)
 			continue
 		}
-		match := catalogName.FindStringSubmatch(name)
-		if match == nil {
-			continue
-		}
-		if match[2] != "" {
-			projectServers[match[1]] = true
-			continue
-		}
-		c, ok := m.readCatalog(path)
-		if !ok || c.Version != 0 || !catalogDigest.MatchString(c.Launch) {
+		catalog, status := strings.CutPrefix(name, ".last-")
+		match := catalogName.FindStringSubmatch(catalog)
+		if match == nil || (status && match[2] != "") {
 			continue
 		}
 		s, configured := servers[match[1]]
 		if configured {
+			if match[2] != "" {
+				projectServers[match[1]] = true
+				continue
+			}
+			if status {
+				continue
+			}
+		}
+		c, ok := m.readCatalog(path)
+		if !ok || !catalogDigest.MatchString(c.Launch) {
+			continue
+		}
+		if configured {
+			if c.Version != 0 {
+				continue
+			}
 			digest := m.launchDigest(s, keyFor(s, ""))
 			if digest == "" || digest == c.Launch {
 				continue

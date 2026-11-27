@@ -474,7 +474,7 @@ func (m *Manager) loadCacheKey() ([]byte, error) {
 		return nil, err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockCatalogKey(lock); err != nil {
 		return nil, err
 	}
 	if key, err := read(); !errors.Is(err, os.ErrNotExist) {
