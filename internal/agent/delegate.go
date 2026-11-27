@@ -376,7 +376,7 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 
 	cfg := e.cfg.Config()
 	s.mu.Lock()
-	mine, project, mode := s.AgentID, s.Project, s.Mode
+	mine, project, mode, scratch := s.AgentID, s.Project, s.Mode, s.Scratch
 	s.mu.Unlock()
 	me, _ := cfg.AgentByID(mine)
 
@@ -399,6 +399,9 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	// launcher was not.
 	child := newSession(store.NewID(), project, target.ID, target.Model, s.Toolset)
 	child.Parent = s.ID
+	// A run in a folder made for its launcher works under the same rules,
+	// and the folder stays its launcher's to remove.
+	child.Scratch = scratch
 	// A subagent works in the mode of the session that launched it, so a
 	// planner's researcher changes no files either.
 	child.Mode = mode

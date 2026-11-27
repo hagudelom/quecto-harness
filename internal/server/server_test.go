@@ -2864,3 +2864,53 @@ func TestAnAmbiguousAliasRemovesNothing(t *testing.T) {
 		t.Error("a project was removed")
 	}
 }
+
+// A run launched from a conversation without a project is one too: it says
+// so, and Allow always is refused for it as for its launcher.
+func TestARunOfAScratchConversationIsScratch(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch-workspaces"))
+	if w := f.do(t, "PUT", "/api/agents/"+f.agent, map[string]any{"calls": []string{f.agent}, "concurrency": 2}); w.Code != http.StatusOK {
+		t.Fatalf("calls = %d: %s", w.Code, w.Body.String())
+	}
+	id, _ := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))["id"].(string)
+	f.waitIdle(t, id)
+	f.nextFrames(
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"subagent","arguments":`+
+			strconv.Quote(`{"agent":"Local","title":"Look around","task":"List the files"}`)+`}}]}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	)
+	f.setFrames(`data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`, `data: [DONE]`)
+	if w := f.do(t, "POST", "/api/sessions/"+id+"/message", map[string]string{"text": "hand it on"}); w.Code != http.StatusAccepted {
+		t.Fatalf("message = %d: %s", w.Code, w.Body.String())
+	}
+	f.waitIdle(t, id)
+	var child string
+	for _, c := range f.srv.store.Children(id) {
+		child = c.ID
+	}
+	if child == "" {
+		t.Fatalf("no run was launched: %s", f.do(t, "GET", "/api/sessions/"+id, nil).Body.String())
+	}
+	f.waitIdle(t, child)
+	if got := decode(t, f.do(t, "GET", "/api/sessions/"+child, nil)); got["scratch"] != true {
+		t.Errorf("the run reports scratch = %v", got["scratch"])
+	}
+	for _, sid := range []string{id, child} {
+		pid := "perm_" + sid[len(sid)-8:]
+		go f.perms.Ask(context.Background(), perms.Request{ID: pid, SessionID: sid, Tool: "bash", Command: "ls -la", Prefix: "ls"})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, ok := f.perms.Lookup(pid); ok {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		w := f.do(t, "POST", "/api/permissions/"+pid, map[string]string{"decision": "always", "prefix": "ls"})
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "without a project") {
+			t.Errorf("%s: always = %d %s, want it refused", sid, w.Code, w.Body.String())
+		}
+		f.do(t, "POST", "/api/permissions/"+pid, map[string]string{"decision": "deny"})
+	}
+}
