@@ -40,6 +40,13 @@
           <CopyButton text={failure.path} label="Copy folder path" />
         </div>
         <p class="break-words text-[12px] text-muted">{failure.kept ? "Kept" : "Move failed"} ({failure.reason}).</p>
+        {#if failure.record}
+          <p class="text-[12px] text-muted">Repair or remove this record:</p>
+          <div class="flex items-center gap-1">
+            <code class="min-w-0 select-all break-all">{failure.record}</code>
+            <CopyButton text={failure.record} label="Copy record path" />
+          </div>
+        {/if}
       </div>
     {/each}
   {:else if !error}

@@ -41,6 +41,8 @@ export interface TrashFailure {
   reason: string;
   /** The folder's removal was called off rather than refused. */
   kept?: boolean;
+  /** A damaged record that holds the folder until it is repaired. */
+  record?: string;
 }
 
 export interface DeletionPreview {

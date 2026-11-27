@@ -446,6 +446,8 @@ type TrashFailure struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 	Kept   bool   `json:"kept,omitempty"`
+	// Record is a damaged record of the folder that holds it until repaired.
+	Record string `json:"record,omitempty"`
 }
 
 type failedTrashMove struct {
@@ -526,6 +528,12 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		if record.Order.Store != l.store || filepath.Base(folder) != base || !inRoot(l.root, folder) {
 			continue
 		}
+		if damaged := l.damagedRecord(record); damaged != "" {
+			failures = append(failures, TrashFailure{
+				Path: record.Failure.Path, Reason: "its record could not be read", Kept: record.Failure.Kept, Record: damaged,
+			})
+			continue
+		}
 		if record.Failure.Kept {
 			if l.keptStands(record) {
 				failures = append(failures, record.Failure)
@@ -547,6 +555,30 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		failures = append(failures, record.Failure)
 	}
 	return failures, nil
+}
+
+// damagedRecord is the owner record or removal order of the folder a failure
+// record names that exists but cannot be read, when that folder is still in
+// place. Empty when there is none.
+func (l *ScratchLedger) damagedRecord(record trashFailureRecord) string {
+	folder, path := record.Order.Folder, record.Failure.Path
+	if path != folder && !(removalName.MatchString(record.Order.Aside) && path == filepath.Join(filepath.Dir(folder), record.Order.Aside)) {
+		return ""
+	}
+	if info, err := os.Lstat(path); err != nil || !isEntry(info, record.Order.ID, true) {
+		return ""
+	}
+	records := []string{l.ownerPath(folder)}
+	if !record.Failure.Kept {
+		records = append(records, l.orderPath(folder))
+	}
+	for _, name := range records {
+		var v map[string]any
+		if err := readJSON(name, &v); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return name
+		}
+	}
+	return ""
 }
 
 // keptStands reports whether a folder kept by a settled order is still the

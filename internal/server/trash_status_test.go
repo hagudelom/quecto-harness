@@ -150,7 +150,10 @@ func TestStorageTracksRefusedDeferredTrashUntilResolution(t *testing.T) {
 	}
 }
 
-func TestStorageSkipsDamagedFolderRecords(t *testing.T) {
+// A retained folder whose owner record or removal order cannot be read is
+// listed with that record. One whose failure record cannot be read is not
+// listed, since the next sweep writes it again.
+func TestStorageNamesTheDamagedRecordOfARetainedFolder(t *testing.T) {
 	unavailableTrash(t)
 	for _, suffix := range []string{".trash-failure.json", ".owner.json", ".remove.json"} {
 		t.Run(suffix, func(t *testing.T) {
@@ -179,8 +182,19 @@ func TestStorageSkipsDamagedFolderRecords(t *testing.T) {
 				t.Fatalf("Storage = %d %s", w.Code, w.Body)
 			}
 			failures, _ := decode(t, w)["trash_failures"].([]any)
-			if len(failures) != 1 || failures[0].(map[string]any)["path"] != kept {
-				t.Fatalf("Expected only %s, got %v", kept, failures)
+			byPath := map[any]map[string]any{}
+			for _, item := range failures {
+				byPath[item.(map[string]any)["path"]] = item.(map[string]any)
+			}
+			want := 2
+			if suffix == ".trash-failure.json" {
+				want = 1
+			}
+			if len(failures) != want || byPath[kept] == nil || byPath[kept]["record"] != nil {
+				t.Fatalf("Failures = %v", failures)
+			}
+			if want == 2 && byPath[damaged]["record"] != record {
+				t.Fatalf("Damaged folder = %v, want record %s", byPath[damaged], record)
 			}
 		})
 	}
