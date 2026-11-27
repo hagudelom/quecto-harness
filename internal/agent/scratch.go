@@ -731,7 +731,8 @@ func (e *Engine) forgetCarry(from string) {
 	}
 }
 
-// CarryNotice describes the unresolved files of an interrupted copy.
+// CarryNotice describes an interrupted copy: the files it left unresolved, or
+// its record when that cannot be read.
 type CarryNotice struct {
 	Destination   string   `json:"destination"`
 	DestinationID string   `json:"destination_id,omitempty"`
@@ -743,6 +744,9 @@ type CarryNotice struct {
 	Unreadable    bool     `json:"unreadable,omitempty"`
 }
 
+// DeletionPreview is what a delete leaves on disk, shown before it runs. Kept
+// is the folder that stays, Deferred that it goes once every session file
+// reads, and Token stands for Carry, the files an interrupted copy left.
 type DeletionPreview struct {
 	Kept     string       `json:"kept"`
 	Deferred bool         `json:"deferred,omitempty"`
@@ -758,6 +762,7 @@ func (n *CarryNotice) token() string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+// PreviewDelete is what deleting the session id would leave on disk.
 func (e *Engine) PreviewDelete(id string) (DeletionPreview, error) {
 	s, err := e.Get(id)
 	if err != nil {
@@ -858,9 +863,9 @@ func checkPendingCarry(from, to carryFolder, temps string, clean bool) ([]string
 	return store.InspectCarry(src, dst, temps)
 }
 
-// An explicit confirmation is checked before cleanup and against its result.
-// Cleanup can remove verified temporary files before a concurrent change is
-// noticed. A refused deletion keeps the transcript, source and pending names.
+// finishCarryForDelete clears what an interrupted copy left and writes the
+// recovery list. told is checked against the copy before and after clearing;
+// a mismatch refuses the delete, which keeps the transcript and the source.
 func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
 	for _, clean := range []bool{false, true} {
 		notice, err := e.checkCarry(s, clean)

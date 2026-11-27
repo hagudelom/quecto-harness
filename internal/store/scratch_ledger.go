@@ -346,10 +346,9 @@ func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 	return o, err
 }
 
-// Remove removes folder now if its removal order holds: it is bound to the
-// folder's owner record and to this store, its wait is over, the folder has
-// its recorded identity, nothing under it changed after the order, and after
-// a copy each file still matches its copy. Otherwise the reason is returned.
+// Remove removes folder now if its order holds: bound to its owner record and
+// this store, past its wait, with its recorded identity, unchanged since the
+// order and, after a copy, matching the copy. Otherwise it returns why not.
 func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -690,8 +690,8 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// getKept names the folder that stays on disk when the session is deleted,
-// for the delete dialog. Empty is none.
+// getKept is the delete dialog's preview: the folder that stays on disk, empty
+// for none, whether it goes later, the interrupted copy's files and its token.
 func (s *Server) getKept(w http.ResponseWriter, r *http.Request) {
 	preview, err := s.engine.PreviewDelete(r.PathValue("id"))
 	if err != nil {

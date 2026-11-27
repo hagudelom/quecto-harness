@@ -556,10 +556,9 @@ export async function renameSession(id: string, title: string): Promise<void> {
   await loadSessions();
 }
 
-/** Asks before deleting a session, naming the folder the harness says stays
-    on disk, and deletes it with that answer. Nothing is offered until the
-    harness answers, and a delete it refuses because the answer changed is
-    asked again. */
+/** Asks before deleting a session, once the harness says what stays on disk,
+    and deletes with that answer. A delete refused because the answer changed
+    is asked again. */
 export async function deleteSessionAsked(id: string, scratch: boolean): Promise<void> {
   let changed = "";
   for (;;) {
