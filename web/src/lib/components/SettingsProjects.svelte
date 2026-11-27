@@ -151,7 +151,7 @@
         <span>Inspect in the sessions directory <code>{item.name}</code></span>
       {:else}
         <code>{item.name}</code>
-        <button class="btn btn-sm btn-ghost" onclick={() => deleteRetained(item)}>
+        <button class="btn btn-sm btn-ghost" disabled={checking} onclick={() => deleteRetained(item)}>
           {item.kind === "archive" ? "Delete archive" : "Delete saved output"}
         </button>
       {/if}
