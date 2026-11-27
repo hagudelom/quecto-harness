@@ -563,7 +563,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 				records = append(records, entry)
 				return writeCarryEntries(path, records)
 			}
-			if left, err := dropName(to, e.Name, info, held, false, save); left != "" {
+			if left, err := dropLink(to, e.Name, final, info, held, save); left != "" {
 				log.Printf("Kept %s, left by an interrupted copy: %v", left, err)
 				kept = append(kept, left)
 			}
@@ -944,7 +944,11 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 		}
 	}
 	if held != nil {
-		left, err := dropName(to, name, current, held, !linked, l.add)
+		drop := func() (string, error) { return dropName(to, name, current, held, true, l.add) }
+		if linked {
+			drop = func() (string, error) { return dropLink(to, name, final, current, held, l.add) }
+		}
+		left, err := drop()
 		if left == "" {
 			return
 		}
@@ -992,7 +996,7 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 		return name, err
 	}
 	beforeDrop(name, private)
-	if err := renameNoReplaceAt(int(dir.Fd()), base, tmp); err != nil {
+	if err := dropRename(int(dir.Fd()), base, tmp); err != nil {
 		return name, err
 	}
 	err = errNotHeld
@@ -1008,10 +1012,43 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 			}
 		}
 	}
-	if renameNoReplaceAt(int(dir.Fd()), tmp, base) == nil {
+	if dropRename(int(dir.Fd()), tmp, base) == nil {
 		return name, err
 	}
 	return private, err
+}
+
+// dropRename moves a name to its private name and back without replacing
+// either. Tests replace it to stand for a volume without that rename.
+var dropRename = renameNoReplaceAt
+
+// dropLink is dropName for a second link of final. On a volume whose rename
+// cannot refuse to replace, the name is removed in place after checking again
+// that it is still a second link of final's file, which loses no byte.
+func dropLink(to *os.Root, name, final string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, save func(tempEntry) error) (string, error) {
+	left, err := dropName(to, name, info, held, false, save)
+	if left != name || !renameUnsupported(err) {
+		return left, err
+	}
+	now, statErr := to.Lstat(name)
+	if statErr != nil || !os.SameFile(now, info) || !sameCopyLink(to, name, final, now) {
+		return name, err
+	}
+	if err := to.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return name, err
+	}
+	return "", nil
+}
+
+// renameUnsupported reports whether a rename failed because the volume or
+// the system takes no rename that refuses to replace.
+func renameUnsupported(err error) bool {
+	for _, e := range []error{syscall.EINVAL, syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, errors.ErrUnsupported} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }
 
 // beforeDrop runs after the cleanup name is recorded and before its rename.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -881,5 +882,45 @@ func TestAnUnreadableTrashedProjectFileCanBeCheckedAfterRestart(t *testing.T) {
 	l.Sweep([]string{dir}, time.Now())
 	if notices, err = l.TrashFailures(); err != nil || len(notices) != 0 {
 		t.Fatalf("Verified entry = %+v, %v", notices, err)
+	}
+}
+
+// On a volume without a rename that refuses to replace, the temporary second
+// link of a copied file is still removed once it is checked again, so the copy
+// completes. If the final name no longer shares its file, it is kept.
+func TestASecondLinkGoesWithoutAnExclusiveRename(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(strconv.FormatBool(replaced), func(t *testing.T) {
+			home := useTrash(t)
+			src, dst := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(src, "note"), "work")
+			saved := dropRename
+			t.Cleanup(func() { dropRename = saved })
+			dropRename = func(int, string, string) error {
+				if replaced {
+					final := filepath.Join(dst, "note")
+					if err := os.Remove(final); err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, final, "work")
+				}
+				return &os.LinkError{Op: "rename", Err: syscall.EINVAL}
+			}
+			c := carryWith(t, src, dst, filepath.Join(t.TempDir(), "carry"))
+			left := leftTemps(t, dst)
+			if replaced {
+				// No longer a second link, it is not removed in place.
+				if len(left) == 0 && trashedFile(t, home, "note") != "work" {
+					t.Fatalf("Copy = %+v, the temporary file is gone", c)
+				}
+				return
+			}
+			if !c.Complete() || c.Copied != 1 || len(left) != 0 {
+				t.Fatalf("Copy = %+v, temporary files = %v", c, left)
+			}
+			if got, err := os.ReadFile(filepath.Join(dst, "note")); err != nil || string(got) != "work" {
+				t.Fatalf("Copied file = %q, %v", got, err)
+			}
+		})
 	}
 }
