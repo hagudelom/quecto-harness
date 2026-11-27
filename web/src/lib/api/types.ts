@@ -38,6 +38,8 @@ export interface Project {
 
 export interface DeletionPreview {
   kept: string;
+  /** kept goes once every session file can be read. */
+  deferred?: boolean;
   carry?: { destination: string; count: number; names?: string[]; unavailable?: boolean; recovery?: string };
   carry_token?: string;
 }
@@ -895,9 +897,9 @@ export interface HarnessApi {
   pickedUrl(path: string): string;
   /** Where a file the harness stored for a message is served from. */
   attachmentUrl(file: string): string;
-  /** kept is the folder the person was told stays on disk, empty for none.
-      The harness refuses with 409 when that is no longer so. */
-  deleteSession(id: string, kept?: string, carryToken?: string): Promise<void>;
+  /** told is the preview the person saw of what stays on disk. The harness
+      refuses with 409 when that is no longer so. */
+  deleteSession(id: string, told?: DeletionPreview): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   /** Files are read by the harness and inlined into the message. What comes
       back is the attachments as it stored them, ids included, and the

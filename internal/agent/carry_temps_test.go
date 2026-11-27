@@ -166,7 +166,7 @@ func TestDeleteWithFolderConsentWaitsForTheInterruptedDestination(t *testing.T) 
 			}
 			writeText(t, filepath.Join(h.project, "new.txt"), "replacement")
 		}
-		if err := e.DeleteConfirmed(s.ID, dir, ""); !errors.Is(err, ErrKeptChanged) {
+		if err := e.DeleteConfirmed(s.ID, DeletionPreview{Kept: dir}); !errors.Is(err, ErrKeptChanged) {
 			t.Fatalf("Missing copy confirmation: %v", err)
 		}
 		if _, err := os.Stat(e.scratchLedger().Temps(dir)); err != nil {
@@ -258,10 +258,10 @@ func TestConfirmedDeleteKeepsTheInterruptedNames(t *testing.T) {
 		if p.Carry == nil || !p.Carry.Unavailable || p.Carry.Destination != h.project || len(p.Carry.Names) != 2 || p.Token == "" {
 			t.Fatalf("Preview = %+v, carry = %+v", p, p.Carry)
 		}
-		if err := e.DeleteConfirmed(s.ID, p.Kept, "obsolete"); !errors.Is(err, ErrKeptChanged) {
+		if err := e.DeleteConfirmed(s.ID, DeletionPreview{Kept: p.Kept, Token: "obsolete"}); !errors.Is(err, ErrKeptChanged) {
 			t.Fatalf("Stale confirmation: %v", err)
 		}
-		if err := e.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+		if err := e.DeleteConfirmed(s.ID, p); err != nil {
 			t.Fatal(err)
 		}
 		var record CarryNotice
@@ -292,7 +292,7 @@ func TestDeletePreviewListsPartialsBeforeAndAfterRetry(t *testing.T) {
 	}
 	p := preview(h.engine)
 	assertScratchNote(t, left[0], "ne")
-	if err := h.engine.DeleteConfirmed(s.ID, p.Kept, ""); !errors.Is(err, ErrKeptChanged) {
+	if err := h.engine.DeleteConfirmed(s.ID, DeletionPreview{Kept: p.Kept}); !errors.Is(err, ErrKeptChanged) {
 		t.Fatalf("Delete without names: %v", err)
 	}
 	if !h.engine.carry(s) {
@@ -300,7 +300,7 @@ func TestDeletePreviewListsPartialsBeforeAndAfterRetry(t *testing.T) {
 	}
 	e := h.reopen(t)
 	p = preview(e)
-	if err := e.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+	if err := e.DeleteConfirmed(s.ID, p); err != nil {
 		t.Fatal(err)
 	}
 	assertScratchNote(t, left[1], "mine")
@@ -381,7 +381,7 @@ func TestUnreadableDestinationCanBeConfirmed(t *testing.T) {
 			if wire["recovery"] != record {
 				t.Fatalf("Recovery path = %v, want %s", wire["recovery"], record)
 			}
-			if err := h.engine.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+			if err := h.engine.DeleteConfirmed(s.ID, p); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(record)
@@ -437,7 +437,7 @@ func TestDeleteWithUnreadableSourceKeepsThePartial(t *testing.T) {
 	if err != nil || p.Carry == nil || p.Carry.Unavailable || !slices.Equal(p.Carry.Names, []string{"new.txt"}) {
 		t.Fatalf("Notice = %+v, %v", p.Carry, err)
 	}
-	if err := h.engine.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+	if err := h.engine.DeleteConfirmed(s.ID, p); err != nil {
 		t.Fatal(err)
 	}
 	assertScratchNote(t, left[1], "ne")

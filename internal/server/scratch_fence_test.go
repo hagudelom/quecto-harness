@@ -167,7 +167,7 @@ func TestDeleteBodyRequiresAStringKeptFolder(t *testing.T) {
 	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch"))
 	doc := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
 	url := "/api/sessions/" + doc["id"].(string)
-	for _, body := range []string{"{}", "null", `{"kept":null}`, `{"kept":3}`, `{"Kept":""}`, `{"kept":""} {}`} {
+	for _, body := range []string{"{}", "null", `{"kept":null}`, `{"kept":3}`, `{"Kept":""}`, `{"kept":""} {}`, `{"kept":"","deferred":"yes"}`} {
 		req := newRequest("DELETE", url, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+testToken)
 		w := httptest.NewRecorder()

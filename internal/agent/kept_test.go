@@ -117,10 +117,10 @@ func TestADeleteKeepsTheFolderItWasToldStays(t *testing.T) {
 		}
 		if restored {
 			os.WriteFile(owner, record, 0o600)
-			if err := h.engine.DeleteConfirmed(s.ID, told, ""); !errors.Is(err, ErrKeptChanged) {
+			if err := h.engine.DeleteConfirmed(s.ID, DeletionPreview{Kept: told}); !errors.Is(err, ErrKeptChanged) {
 				t.Errorf("restored: delete = %v, want ErrKeptChanged", err)
 			}
-		} else if err := h.engine.DeleteConfirmed(s.ID, told, ""); err != nil {
+		} else if err := h.engine.DeleteConfirmed(s.ID, DeletionPreview{Kept: told}); err != nil {
 			t.Fatal(err)
 		}
 		h.engine.sweepOnce(time.Now().AddDate(1, 0, 0))
@@ -156,11 +156,11 @@ func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
 	os.WriteFile(file, []byte("{"), 0o600)
 
 	e := h.reopen(t)
-	told, err := e.Kept(s.ID)
-	if err != nil || told != dir {
-		t.Fatalf("kept with a run unread = %q, %v, want %s", told, err, dir)
+	told, err := e.PreviewDelete(s.ID)
+	if err != nil || told.Kept != dir || !told.Deferred {
+		t.Fatalf("preview with a run unread = %+v, %v, want %s kept until it reads", told, err, dir)
 	}
-	if err := e.DeleteConfirmed(s.ID, told, ""); err != nil {
+	if err := e.DeleteConfirmed(s.ID, told); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(file, record, 0o600)
@@ -175,7 +175,7 @@ func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
 	if got, err := e.Kept(run.ID); err != nil || got != "" {
 		t.Errorf("kept for the run = %q, %v, want none", got, err)
 	}
-	if err := e.DeleteConfirmed(run.ID, "", ""); err != nil {
+	if err := e.DeleteConfirmed(run.ID, DeletionPreview{}); err != nil {
 		t.Fatal(err)
 	}
 	e.sweepOnce(time.Now())
@@ -185,7 +185,7 @@ func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
 }
 
 func TestConfirmedDeleteKeepsTheFolderLeftByAMove(t *testing.T) {
-	for _, reason := range []string{"project edit", "unread session", "legacy order"} {
+	for _, reason := range []string{"project edit", "legacy order"} {
 		t.Run(reason, func(t *testing.T) {
 			h := scratchHarness(t)
 			s, err := h.engine.CreateScratch()
@@ -202,13 +202,10 @@ func TestConfirmedDeleteKeepsTheFolderLeftByAMove(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.engine.applyMove(s)
-			unread := filepath.Join(h.paths.Sessions, store.NewID()+".json")
 			dst := filepath.Join(h.project, "note")
 			switch reason {
 			case "project edit":
 				writeText(t, dst, "edited")
-			case "unread session":
-				writeText(t, unread, "{")
 			case "legacy order":
 				if err := h.engine.scratchLedger().Order(from, s.ID, store.RemoveCopied, "", time.Now()); err != nil {
 					t.Fatal(err)
@@ -218,20 +215,15 @@ func TestConfirmedDeleteKeepsTheFolderLeftByAMove(t *testing.T) {
 			if kept, err := e.Kept(s.ID); err != nil || kept != from {
 				t.Fatalf("Kept folder = %q, %v", kept, err)
 			}
-			if err := e.DeleteConfirmed(s.ID, "", ""); !errors.Is(err, ErrKeptChanged) {
+			if err := e.DeleteConfirmed(s.ID, DeletionPreview{}); !errors.Is(err, ErrKeptChanged) {
 				t.Fatalf("Stale confirmation = %v", err)
 			}
-			if err := e.DeleteConfirmed(s.ID, from, ""); err != nil {
+			if err := e.DeleteConfirmed(s.ID, DeletionPreview{Kept: from}); err != nil {
 				t.Fatal(err)
 			}
 			order := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(from)+".remove.json")
 			if _, err := os.Stat(order); !os.IsNotExist(err) {
 				t.Fatalf("Confirmed retention left an order: %v", err)
-			}
-			if reason == "unread session" {
-				if err := os.Remove(unread); err != nil {
-					t.Fatal(err)
-				}
 			}
 			writeText(t, dst, "original")
 			h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
@@ -244,7 +236,7 @@ func TestStaleConfirmationLeavesTheInterruptedCopyAlone(t *testing.T) {
 	h := scratchHarness(t)
 	s, dir, left := cutOffCopy(t, h)
 	e := h.reopen(t)
-	if err := e.DeleteConfirmed(s.ID, "obsolete", ""); !errors.Is(err, ErrKeptChanged) {
+	if err := e.DeleteConfirmed(s.ID, DeletionPreview{Kept: "obsolete"}); !errors.Is(err, ErrKeptChanged) {
 		t.Fatal(err)
 	}
 	for _, path := range left {
@@ -278,13 +270,13 @@ func TestOrphanedRunsShareTheirLaunchersFolder(t *testing.T) {
 	if kept, err := e.Kept(ids[0]); err != nil || kept != dir {
 		t.Fatalf("First run would keep %q, %v", kept, err)
 	}
-	if err := e.DeleteConfirmed(ids[0], dir, ""); err != nil {
+	if err := e.DeleteConfirmed(ids[0], DeletionPreview{Kept: dir}); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := e.Kept(ids[1]); err != nil || kept != "" {
 		t.Fatalf("Last run would keep %q, %v", kept, err)
 	}
-	if err := e.DeleteConfirmed(ids[1], "", ""); err != nil {
+	if err := e.DeleteConfirmed(ids[1], DeletionPreview{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -309,11 +301,70 @@ func TestAFolderRemovedByHandIsNotPromised(t *testing.T) {
 	if err != nil || told != "" {
 		t.Fatalf("kept = %q, %v, want none", told, err)
 	}
-	if err := h.engine.DeleteConfirmed(s.ID, told, ""); err != nil {
+	if err := h.engine.DeleteConfirmed(s.ID, DeletionPreview{Kept: told}); err != nil {
 		t.Fatal(err)
 	}
 	owner := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(dir)+".owner.json")
 	if _, err := os.Stat(owner); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the owner record of the removed folder = %v, want it gone", err)
+	}
+}
+
+// A folder kept at a confirmed delete only because an unrelated session file
+// could not be read is removed by the sweep once every file reads: a scratch
+// folder, and the source of a move that was copied whole.
+func TestAFolderHeldOnlyByAnUnreadFileGoesOnceItReads(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	plain, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainDir, _ := plain.Where()
+	writeText(t, filepath.Join(plainDir, "doc.txt"), "draft")
+	moved, _ := h.engine.CreateScratch()
+	from, _ := moved.Where()
+	writeText(t, filepath.Join(from, "note"), "original")
+	runner, _ := tools.NewRunner(from, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(moved, runner, moveCall(h.project), h.project); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(moved)
+	stays, _ := h.engine.CreateScratch()
+	staysDir, _ := stays.Where()
+	writeText(t, filepath.Join(staysDir, "doc.txt"), "the only copy")
+	os.Remove(filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(staysDir)+".owner.json"))
+	other := filepath.Join(h.paths.Sessions, store.NewID()+".json")
+	writeText(t, other, "{")
+
+	e := h.reopen(t)
+	for _, c := range []struct {
+		id, dir  string
+		deferred bool
+	}{{plain.ID, plainDir, true}, {moved.ID, from, true}, {stays.ID, staysDir, false}} {
+		p, err := e.PreviewDelete(c.id)
+		if err != nil || p.Kept != c.dir || p.Deferred != c.deferred {
+			t.Fatalf("preview = %+v, %v, want %s kept, deferred %t", p, err, c.dir, c.deferred)
+		}
+		swapped := p
+		swapped.Deferred = !p.Deferred
+		if err := e.DeleteConfirmed(c.id, swapped); !errors.Is(err, ErrKeptChanged) {
+			t.Fatalf("a delete told the other outcome = %v, want ErrKeptChanged", err)
+		}
+		if err := e.DeleteConfirmed(c.id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
+	for _, dir := range []string{plainDir, from} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s outlived the unread file: %v", dir, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(staysDir, "doc.txt")); err != nil {
+		t.Errorf("the folder promised to stay went: %v", err)
 	}
 }

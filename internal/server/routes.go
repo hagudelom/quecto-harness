@@ -793,8 +793,9 @@ func (s *Server) putEffort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "effort": body.Effort})
 }
 
-// deleteSession removes a session. A body carries kept and carry_token from
-// the preview the person saw, and the delete answers 409 when either changed.
+// deleteSession removes a session. A body carries kept, deferred and
+// carry_token from the preview the person saw, and the delete answers 409
+// when any of them changed.
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.session(w, r)
 	if !ok {
@@ -814,12 +815,16 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "The deletion request must contain a string named kept")
 			return
 		}
-		var token string
-		if raw, ok := body["carry_token"]; ok && json.Unmarshal(raw, &token) != nil {
+		told := agent.DeletionPreview{Kept: *kept}
+		if raw, ok := body["carry_token"]; ok && json.Unmarshal(raw, &told.Token) != nil {
 			writeError(w, http.StatusBadRequest, "The copy confirmation must be a string")
 			return
 		}
-		err = s.engine.DeleteConfirmed(sess.ID, *kept, token)
+		if raw, ok := body["deferred"]; ok && json.Unmarshal(raw, &told.Deferred) != nil {
+			writeError(w, http.StatusBadRequest, "The deferred removal must be true or false")
+			return
+		}
+		err = s.engine.DeleteConfirmed(sess.ID, told)
 	}
 	if err != nil {
 		writeEngineError(w, err)

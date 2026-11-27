@@ -159,43 +159,58 @@ func (e *Engine) Kept(id string) (string, error) {
 		return "", err
 	}
 	e.store.Reread()
-	return e.keptBy(s, true), nil
+	kept, _ := e.keptBy(s, true)
+	return kept, nil
 }
 
 // keptBy is Kept for a session in hand. A run whose launcher is gone holds
-// the launcher's folder in its place. told is a person asked: their scratch
-// folder stays while a session file is unread, since a run may still name it.
-func (e *Engine) keptBy(s *Session, told bool) string {
+// the launcher's folder in its place. told is a person asked: a folder that
+// could go stays while a session file is unread, and deferred reports that.
+func (e *Engine) keptBy(s *Session, told bool) (kept string, deferred bool) {
 	s.mu.Lock()
 	owner, project, scratch, parent, leftIn := s.ID, s.Project, s.Scratch, s.Parent, s.LeftIn
 	keeps := (&store.Session{Parent: s.Parent, LeftIn: s.LeftIn, Carried: s.Carried}).Keeps()
 	s.mu.Unlock()
 	if scratch && store.IsScratch(e.scratch, project) && e.scratchLedger().Missing(project) {
-		return ""
+		return "", false
 	}
 	if parent != "" {
 		if !e.LauncherGone(parent) {
-			return ""
+			return "", false
 		}
 		owner = parent
 		if scratch && told && e.siblingHolds(parent, s.ID, project) {
-			return project
+			return project, false
 		}
 	}
+	replaced := e.store.Replaced() != nil
+	unread := told && len(e.store.Unread()) > 0
 	switch {
 	case scratch && store.IsScratch(e.scratch, project):
-		unread := told && len(e.store.Unread()) > 0
-		if e.store.Replaced() == nil && !unread && e.scratchLedger().Owns(project, owner) {
-			return ""
+		if replaced || !e.scratchLedger().Owns(project, owner) {
+			return project, false
 		}
-		return project
+		return keptIf(project, unread)
 	case keeps != "":
-		return keeps
+		return keeps, false
 	case leftIn != "":
-		hold := e.store.Replaced() != nil || (told && len(e.store.Unread()) > 0)
-		return e.scratchLedger().KeptCopy(leftIn, hold)
+		if replaced {
+			return e.scratchLedger().KeptCopy(leftIn, true), false
+		}
+		if kept := e.scratchLedger().KeptCopy(leftIn, false); kept != "" || !unread {
+			return kept, false
+		}
+		return keptIf(e.scratchLedger().KeptCopy(leftIn, true), true)
 	}
-	return ""
+	return "", false
+}
+
+// keptIf is folder, deferred, while a session file is unread, and none after.
+func keptIf(folder string, unread bool) (string, bool) {
+	if !unread || folder == "" {
+		return "", false
+	}
+	return folder, true
 }
 
 // siblingHolds checks the other runs that can still use an absent launcher's folder.
@@ -722,9 +737,10 @@ type CarryNotice struct {
 }
 
 type DeletionPreview struct {
-	Kept  string       `json:"kept"`
-	Carry *CarryNotice `json:"carry,omitempty"`
-	Token string       `json:"carry_token,omitempty"`
+	Kept     string       `json:"kept"`
+	Deferred bool         `json:"deferred,omitempty"`
+	Carry    *CarryNotice `json:"carry,omitempty"`
+	Token    string       `json:"carry_token,omitempty"`
 }
 
 func (n *CarryNotice) token() string {
@@ -741,12 +757,12 @@ func (e *Engine) PreviewDelete(id string) (DeletionPreview, error) {
 		return DeletionPreview{}, err
 	}
 	e.store.Reread()
-	kept := e.keptBy(s, true)
+	kept, deferred := e.keptBy(s, true)
 	n, err := e.checkCarry(s, false)
 	if err != nil {
 		return DeletionPreview{}, fmt.Errorf("Could not check the interrupted copy: %w. Check the destination and try again", err)
 	}
-	return DeletionPreview{Kept: kept, Carry: n, Token: n.token()}, nil
+	return DeletionPreview{Kept: kept, Deferred: deferred, Carry: n, Token: n.token()}, nil
 }
 
 // checkCarry inspects the copy journal. Cleanup only touches the destination

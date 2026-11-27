@@ -575,7 +575,7 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
       if (!again) return;
       continue;
     }
-    const { kept, carry } = preview;
+    const { kept, deferred, carry } = preview;
     let copy = "";
     if (carry) {
       copy = carry.unavailable
@@ -590,17 +590,21 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
         lead +
         (scratch
           ? kept
-            ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
+            ? deferred
+              ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, and every file in it are removed once every session file can be read.`
+              : `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
             : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
           : kept
-            ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
+            ? deferred
+              ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is removed once every session file can be read, if its files still match their copies.`
+              : `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
             : "Its transcript is removed from disk. This cannot be undone.") + copy,
       files: carry?.names,
       confirmLabel: "Delete",
     });
     if (!ok) return;
     try {
-      await api.deleteSession(id, kept, preview.carry_token);
+      await api.deleteSession(id, preview);
       app.error = "";
       if (carry?.recovery) toast(`The recovery list is saved in ${carry.recovery}.`, "ok", true);
     } catch (err) {

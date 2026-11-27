@@ -923,11 +923,11 @@ var ErrKeptChanged = errors.New("The files this deletion leaves on disk have cha
 // record allows, the scratch folder it worked in.
 func (e *Engine) Delete(id string) error { return e.delete(id, nil) }
 
-// DeleteConfirmed deletes after the person has seen what stays on disk. kept
-// and token are the Kept and Token of the PreviewDelete they saw, the token
-// empty only when it was; any change since is refused with ErrKeptChanged.
-func (e *Engine) DeleteConfirmed(id, kept, token string) error {
-	return e.delete(id, &DeletionPreview{Kept: kept, Token: token})
+// DeleteConfirmed deletes after the person has seen told, the PreviewDelete
+// of what stays on disk. Its Kept, Deferred and Token are checked, and any
+// change since is refused with ErrKeptChanged.
+func (e *Engine) DeleteConfirmed(id string, told DeletionPreview) error {
+	return e.delete(id, &told)
 }
 
 func (e *Engine) delete(id string, told *DeletionPreview) error {
@@ -944,8 +944,8 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 	if err != nil {
 		return err
 	}
-	kept := e.keptBy(s, told != nil)
-	if told != nil && told.Kept != kept {
+	kept, deferred := e.keptBy(s, told != nil)
+	if told != nil && (told.Kept != kept || told.Deferred != deferred) {
 		release(family)
 		return ErrKeptChanged
 	}
@@ -961,8 +961,10 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 	if s.Parent != "" && e.LauncherGone(s.Parent) {
 		owner = s.Parent
 	}
+	// A folder kept only while a session file is unread keeps its order,
+	// which nothing carries out until every file reads.
 	ordered := false
-	if kept != "" && told != nil {
+	if kept != "" && told != nil && !deferred {
 		source := project
 		if !scratch {
 			source = leftIn
@@ -978,7 +980,7 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 			release(family)
 			return err
 		}
-		if ordered && kept != "" {
+		if ordered && kept != "" && !deferred {
 			if err := e.scratchLedger().Withdraw(project); err != nil {
 				release(family)
 				return fmt.Errorf("Keep %s: %w", kept, err)
