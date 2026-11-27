@@ -549,7 +549,7 @@ export interface GitFile {
   state: GitState;
   binary: boolean;
   /** An untracked link, shown without what it points to. */
-  link?: boolean;
+  link: boolean;
   added: number;
   removed: number;
   /** Diff lines past the server's limit that were counted but not sent. */

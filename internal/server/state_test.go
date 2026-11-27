@@ -51,18 +51,17 @@ func TestAProjectOverlappingTheStateIsRefused(t *testing.T) {
 		t.Errorf("git init in the folder holding the state = %d %s, want 409", w.Code, w.Body.String())
 	}
 	q := url.QueryEscape(home)
-	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/sessions/" + id + "/file?path=secret.txt"},
-		{"GET", "/api/sessions/" + id + "/dir?path="},
-		{"GET", "/api/projects/files?q=secret&project=" + q},
-		{"GET", "/api/git?project=" + q},
-		{"POST", "/api/git/init"},
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/api/sessions/" + id + "/file?path=secret.txt", nil},
+		{"GET", "/api/sessions/" + id + "/dir?path=", nil},
+		{"GET", "/api/projects/files?q=secret&project=" + q, nil},
+		{"GET", "/api/git?project=" + q, nil},
+		{"POST", "/api/git/init", map[string]string{"project": home}},
 	} {
-		var body any
-		if c.path == "/api/git/init" {
-			body = map[string]string{"project": home}
-		}
-		if w := f.do(t, c.method, c.path, body); w.Code != http.StatusConflict {
+		if w := f.do(t, c.method, c.path, c.body); w.Code != http.StatusConflict {
 			t.Errorf("%s %s = %d %s, want 409", c.method, c.path, w.Code, w.Body.String())
 		}
 	}
@@ -136,12 +135,23 @@ func TestAttachingFromTheStateIsRefused(t *testing.T) {
 	}
 }
 
-// A project whose repository holds the state folder in its working tree is
-// refused by every git route, though the project itself does not overlap it.
-func TestARepositoryHoldingTheStateIsRefused(t *testing.T) {
+// gitInit runs git init with args, away from the user's Git configuration,
+// and skips the test when git is not installed.
+func gitInit(t *testing.T, args ...string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
+	cmd := exec.Command("git", append([]string{"init", "-q"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+}
+
+// A project whose repository holds the state folder in its working tree is
+// refused by every git route, though the project itself does not overlap it.
+func TestARepositoryHoldingTheStateIsRefused(t *testing.T) {
 	f := newFixture(t)
 	top := filepath.Dir(f.cfg.Paths().Home)
 	project := filepath.Join(top, "proj")
@@ -151,11 +161,7 @@ func TestARepositoryHoldingTheStateIsRefused(t *testing.T) {
 	if w := f.do(t, "POST", "/api/projects", map[string]string{"path": project}); w.Code != http.StatusOK {
 		t.Fatalf("add project = %d %s", w.Code, w.Body.String())
 	}
-	cmd := exec.Command("git", "init", "-q", top)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
+	gitInit(t, top)
 	real, _ := filepath.EvalSymlinks(project)
 	q := url.QueryEscape(real)
 	for _, path := range []string{"/api/git?project=" + q, "/api/git/patch?project=" + q} {
@@ -168,16 +174,8 @@ func TestARepositoryHoldingTheStateIsRefused(t *testing.T) {
 // A repository whose git directory is kept in the state folder is refused,
 // though its working tree is apart from it.
 func TestARepositoryKeptInTheStateIsRefused(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not installed")
-	}
 	f := newFixture(t)
-	gitDir := filepath.Join(f.cfg.Paths().Home, "repo.git")
-	cmd := exec.Command("git", "init", "-q", "--separate-git-dir="+gitDir, f.project)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
+	gitInit(t, "--separate-git-dir="+filepath.Join(f.cfg.Paths().Home, "repo.git"), f.project)
 	if w := f.do(t, "GET", "/api/git?project="+url.QueryEscape(f.project), nil); w.Code != http.StatusConflict {
 		t.Errorf("GET /api/git = %d %s, want 409", w.Code, w.Body.String())
 	}

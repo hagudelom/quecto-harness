@@ -17,8 +17,6 @@ func (e hiddenError) Error() string {
 	return "path is in the harness state folder, which no tool reaches: " + e.arg
 }
 
-func hiddenPath(arg string) error { return hiddenError{arg} }
-
 // resolve turns a tool path argument into an absolute path, relative ones
 // taken from Root, or returns the message the model is shown. A path outside
 // Root resolves; whether it may be used is the permission policy's call.
@@ -45,7 +43,7 @@ func (r *Runner) resolve(p string) (string, error) {
 	}
 	resolved := filepath.Join(real, tail)
 	if r.Hidden != "" && within(r.Hidden, resolved) {
-		return "", hiddenPath(arg)
+		return "", hiddenError{arg}
 	}
 	return resolved, nil
 }

@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-func stateStore(t *testing.T) (*Store, string) {
+// storeAt opens a store whose state folder is home.
+func storeAt(t *testing.T, home string) *Store {
 	t.Helper()
-	base, _ := filepath.EvalSymlinks(t.TempDir())
-	p := DiscoverPathsIn(filepath.Join(base, "home"))
+	p := DiscoverPathsIn(home)
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,13 @@ func stateStore(t *testing.T) (*Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, base
+	return s
+}
+
+func stateStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	return storeAt(t, filepath.Join(base, "home")), base
 }
 
 // A project that lies inside the state folder, is it, or reaches it through a
@@ -105,14 +111,7 @@ func TestAProjectHoldingThePathToTheStateIsRefused(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(project, "state")); err != nil {
 		t.Fatal(err)
 	}
-	p := DiscoverPathsIn(filepath.Join(project, "state", "home"))
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := storeAt(t, filepath.Join(project, "state", "home"))
 	if err := s.CheckRepo(project); !errors.Is(err, ErrStateOverlap) {
 		t.Errorf("CheckRepo = %v, want the overlap refused", err)
 	}
@@ -135,14 +134,7 @@ func TestAProjectHoldingAnAliasedPathToTheStateIsRefused(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(project, "state")); err != nil {
 		t.Fatal(err)
 	}
-	p := DiscoverPathsIn(filepath.Join(base, "alias", "state", "home"))
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := storeAt(t, filepath.Join(base, "alias", "state", "home"))
 	if err := s.CheckRepo(project); !errors.Is(err, ErrStateOverlap) {
 		t.Errorf("CheckRepo = %v, want the overlap refused", err)
 	}
@@ -168,14 +160,7 @@ func TestALinkCrossedBeforeADotDotStillCounts(t *testing.T) {
 	if err := os.Symlink("project/state/../h", filepath.Join(base, "jump")); err != nil {
 		t.Fatal(err)
 	}
-	p := DiscoverPathsIn(filepath.Join(base, "jump"))
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := storeAt(t, filepath.Join(base, "jump"))
 	if err := s.CheckRepo(project); !errors.Is(err, ErrStateOverlap) {
 		t.Errorf("CheckRepo = %v, want the overlap refused", err)
 	}
@@ -197,14 +182,7 @@ func TestAFolderThePathPassesThroughCounts(t *testing.T) {
 	if err := os.Symlink("project/sub/../../h", filepath.Join(base, "jump")); err != nil {
 		t.Fatal(err)
 	}
-	p := DiscoverPathsIn(filepath.Join(base, "jump"))
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := storeAt(t, filepath.Join(base, "jump"))
 	if err := s.CheckRepo(project); !errors.Is(err, ErrStateOverlap) {
 		t.Errorf("CheckRepo = %v, want the overlap refused", err)
 	}
