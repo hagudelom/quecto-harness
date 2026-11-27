@@ -88,9 +88,11 @@ func TestStateOwnersCannotShareTheSessionsDirectory(t *testing.T) {
 	if err := os.Symlink(filepath.Join(firstHome, "sessions"), filepath.Join(secondHome, "sessions")); err != nil {
 		t.Fatal(err)
 	}
-	if second, _ := startStateOwner(t, secondHome); second != nil {
+	if second, reason := startStateOwner(t, secondHome); second != nil {
 		second()
 		t.Fatal("Shared sessions accepted a second writer")
+	} else if !strings.Contains(reason, "sessions directory") || strings.Contains(reason, "--home") {
+		t.Fatal(reason)
 	}
 	owner()
 	if next, why := startStateOwner(t, secondHome); next == nil {
