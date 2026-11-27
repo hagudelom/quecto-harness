@@ -744,22 +744,24 @@ export async function compact(): Promise<void> {
   await guard(() => api.compact(app.sessionId));
 }
 
+/** Answers a card, and reports whether the harness took this answer. */
 export async function decide(
   item: TranscriptItem,
   decision: PermissionDecision,
-): Promise<void> {
+): Promise<boolean> {
   // A card answered from its buttons and from a key in the same moment is
   // sent once: the outcome is written before the first answer goes out.
-  if (item.kind !== "permission" || item.outcome !== null) return;
+  if (item.kind !== "permission" || item.outcome !== null) return false;
   item.outcome = outcomeLabel(decision);
   const done = await guard(() => api.decide(item.id, decision));
   if (done === null) {
     item.outcome = null;
-    return;
+    return false;
   }
   if (decision.decision === "always" && app.projectPath !== NO_FOLDER) {
     app.allowlist = (await guard(() => api.listAllowlist(app.projectPath))) ?? app.allowlist;
   }
+  return true;
 }
 
 /** The answer is written onto the row before it is sent, so the card closes on

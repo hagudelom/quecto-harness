@@ -1,3 +1,9 @@
+<script module lang="ts">
+  // A typed path is kept by permission id while the harness checks it. The
+  // card closes on the click, so a refused path comes back in the field.
+  const drafts = new Map<string, string>();
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
   import ShieldCheck from "phosphor-svelte/lib/ShieldCheckIcon";
@@ -16,16 +22,16 @@
 
   let prefix = $state(untrack(() => item.prefix));
   let reason = $state("");
-  let typed = $state("");
+  let typed = $state(untrack(() => drafts.get(item.id) ?? ""));
   let asking = $state(false);
   // Set from the first answer until the harness has it, so a second click
   // cannot send another.
   let sent = $state(false);
 
-  function send(decision: PermissionDecision): void {
-    if (sent) return;
+  function send(decision: PermissionDecision): Promise<boolean> {
+    if (sent) return Promise.resolve(false);
     sent = true;
-    void decide(item, decision).finally(() => (sent = false));
+    return decide(item, decision).finally(() => (sent = false));
   }
 
   // What the card says the call is about. The mono block below shows the
@@ -42,14 +48,17 @@
   async function pick(): Promise<void> {
     if (sent) return;
     const path = await pickFolder();
-    if (path) send({ decision: "once", path });
+    if (path) void send({ decision: "once", path });
   }
 
   // A host without a folder dialog still takes a path typed on the card. The
   // harness checks it and leaves the card open if it is refused.
   function useTyped(): void {
     const path = typed.trim();
-    if (path) send({ decision: "once", path });
+    if (!path || sent) return;
+    const id = item.id;
+    drafts.set(id, path);
+    void send({ decision: "once", path }).then((taken) => taken && drafts.delete(id));
   }
 
   // An MCP call's arguments arrive as one JSON line; the card lays them out.
