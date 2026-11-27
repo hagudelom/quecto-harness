@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,11 +87,47 @@ func TestKeptNamesAReplacementFolder(t *testing.T) {
 }
 
 // A delete and a sweep reach the scratch folders through one ledger, so a
-// removal by one excludes the other.
+// sweep that comes while a delete is moving the folder waits for it.
 func TestOneLedgerServesEveryRemoval(t *testing.T) {
 	h := scratchHarness(t)
-	if h.engine.scratchLedger() != h.engine.scratchLedger() {
-		t.Error("each call made a new ledger")
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moving, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	saved := store.TrashHome
+	store.TrashHome = func() string {
+		if calls.Add(1) == 1 {
+			close(moving)
+			<-resume
+		}
+		return home
+	}
+	t.Cleanup(func() { store.TrashHome = saved })
+	deleted := make(chan error, 1)
+	go func() { deleted <- h.engine.Delete(s.ID) }()
+	<-moving
+	swept := make(chan []string, 1)
+	go func() { swept <- h.engine.sweepOnce(time.Now().AddDate(1, 0, 0)) }()
+	time.Sleep(300 * time.Millisecond)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("The sweep reached the trash %d times while the delete held the folder", n-1)
+	}
+	close(resume)
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	if moved := <-swept; len(moved) != 0 {
+		t.Errorf("The sweep moved %v after the delete", moved)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("The folder is still in place: %v", err)
 	}
 }
 
