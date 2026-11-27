@@ -959,3 +959,25 @@ func TestRemovedIdsAreLetGo(t *testing.T) {
 		t.Errorf("kept during the read = %v, kept after = %d, want true and 0", during, n)
 	}
 }
+
+// A run whose file was emptied to {} is still known to its launcher after a
+// restart: the delete names the file and keeps the launcher.
+func TestARunEmptiedToNothingKeepsItsLauncher(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	path := filepath.Join(h.paths.Sessions, child.ID+".json")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restart(t, h)
+
+	err := h.engine.Delete(parent.ID)
+	if !errors.Is(err, store.ErrUnreadable) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Delete = %v, want the run's file named", err)
+	}
+	if !onDisk(h, parent.ID) || !onDisk(h, child.ID) {
+		t.Error("a file went although a run could not be read")
+	}
+}

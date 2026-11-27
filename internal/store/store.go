@@ -315,9 +315,6 @@ func Open(dir string) (*Sessions, error) {
 			keepRelation(parents, s.led.Parents, id)
 			continue
 		}
-		if sess.ID == "" {
-			continue
-		}
 		if sess.ID+".json" != e.Name() {
 			log.Printf("sessions/%s: the file names session %q: the file is skipped", e.Name(), sess.ID)
 			keepRelation(parents, s.led.Parents, id)
