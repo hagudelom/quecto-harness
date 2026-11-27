@@ -299,7 +299,7 @@ func TestAFreedesktopTrashRecordsEachItem(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(home, "info", "notes a%b.trashinfo"), "taken")
 	before := time.Now().Add(-time.Second)
-	dest, err := can.put(dir, FileID(info), dir)
+	dest, err := can.put(dir, FileID(info), dir, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestAFreedesktopTrashRecordsEachItem(t *testing.T) {
 	}
 
 	// A move that fails takes its record back.
-	if _, err := can.put(filepath.Join(root, "gone"), "0:0", filepath.Join(root, "gone")); err == nil {
+	if _, err := can.put(filepath.Join(root, "gone"), "0:0", filepath.Join(root, "gone"), true); err == nil {
 		t.Error("a missing folder was trashed")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(home, "info")); len(entries) != 2 {
@@ -344,7 +344,7 @@ func TestAFreedesktopTrashRecordsEachItem(t *testing.T) {
 	if !ok || tcan.files != filepath.Join(top, ".Trash-"+strconv.Itoa(os.Getuid()), "files") {
 		t.Fatalf("top trash = %+v, %v", tcan, ok)
 	}
-	if _, err := tcan.put(sub, FileID(sinfo), sub); err != nil {
+	if _, err := tcan.put(sub, FileID(sinfo), sub, true); err != nil {
 		t.Fatal(err)
 	}
 	trec, _ := os.ReadFile(filepath.Join(filepath.Dir(tcan.files), "info", "scratch.trashinfo"))

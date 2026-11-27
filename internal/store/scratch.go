@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -553,7 +554,12 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		if !clean {
 			continue
 		}
-		if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// A second link goes; a sole one may hold an edit, so it is trashed.
+		if linked {
+			if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				kept = append(kept, e.Name)
+			}
+		} else if !trashLeft(to, e.Name, e.ID, final) {
 			kept = append(kept, e.Name)
 		}
 	}
@@ -572,6 +578,33 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return nil, err
 	}
 	return kept, nil
+}
+
+// trashLeft moves name, a file with identity id that a copy left in to, to
+// the trash under the base of final, or of name when final is empty. It
+// reports whether the file went.
+func trashLeft(to *os.Root, name, id, final string) bool {
+	if final == "" {
+		final = name
+	}
+	path := filepath.Join(to.Name(), name)
+	trash, err := moveFileToTrash(path, id, filepath.Join(to.Name(), final))
+	if err != nil {
+		return false
+	}
+	log.Printf("Moved %s, left by an interrupted copy, to the trash as %s", path, trash)
+	return true
+}
+
+// unchanged reports whether now is the file before was, with the same size
+// and modification and change times. A change time not known is a change.
+func unchanged(before, now os.FileInfo) bool {
+	if before == nil || now == nil || !os.SameFile(before, now) || before.Size() != now.Size() || !before.ModTime().Equal(now.ModTime()) {
+		return false
+	}
+	a, okA := changeTime(before)
+	b, okB := changeTime(now)
+	return okA && okB && a.Equal(b)
 }
 
 func writeCarryEntries(path string, entries []tempEntry) error {
@@ -642,7 +675,11 @@ func compareCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (par
 	if err != nil || dest == nil {
 		return partialUnknown, err
 	}
-	source, err := prefix(from, nil)
+	original, err := from.Lstat(name)
+	if err != nil {
+		return partialUnknown, nil
+	}
+	source, err := prefix(from, original)
 	if err != nil || source == nil {
 		return partialUnknown, nil
 	}
@@ -654,7 +691,10 @@ func compareCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (par
 	if err != nil {
 		return partialUnknown, err
 	}
-	if !os.SameFile(partial, now) || partial.Size() != now.Size() || !partial.ModTime().Equal(now.ModTime()) {
+	if !unchanged(partial, now) {
+		return partialUnknown, nil
+	}
+	if latest, err := from.Lstat(name); err != nil || !unchanged(original, latest) {
 		return partialUnknown, nil
 	}
 	if !bytes.Equal(source, dest) {
@@ -703,10 +743,12 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	}
 	defer out.Close()
 	var linked string
+	// written is the file as this copy last wrote it.
+	written, _ := out.Stat()
 	defer func() {
 		// Replay needs both names when the completed link could not be recorded.
 		if linked == "" || err == nil {
-			log.discard(to, tmp, out, linked)
+			log.discard(to, tmp, out, rel, written)
 		}
 	}()
 	if err := logOpened(log, out, tempEntry{Name: tmp, LinkName: rel}); err != nil {
@@ -714,6 +756,9 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	}
 	limit := min(int64(carryFile), room)
 	n, err := io.Copy(out, io.LimitReader(in, limit+1))
+	if info, statErr := out.Stat(); statErr == nil {
+		written = info
+	}
 	if err == nil && n > limit {
 		err = errTooLarge
 	}
@@ -849,16 +894,25 @@ func sameCopyLink(to *os.Root, name, final string, info os.FileInfo) bool {
 	return err == nil && os.SameFile(info, target)
 }
 
-// discard removes a name that still refers to the open file when its metadata
-// is accessible through the final link or the file has no extra metadata.
-func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string) {
+// discard takes name, which still refers to the open file, out of the
+// destination. A second link to final is removed, and so is a name unchanged
+// since written. Any other goes to the trash. A name holding metadata no other
+// link has, or that cannot be moved, is kept.
+func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, written os.FileInfo) {
 	current, err := to.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	opened, statErr := file.Stat()
-	if err == nil && statErr == nil && os.SameFile(current, opened) && (sameCopyLink(to, name, final, current) || !hasAttrs(file)) {
-		if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
+	if err == nil && statErr == nil && os.SameFile(current, opened) {
+		linked := sameCopyLink(to, name, final, current)
+		attrs := !linked && hasAttrs(file)
+		switch {
+		case linked || !attrs && unchanged(written, current):
+			if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
+				return
+			}
+		case !attrs && trashLeft(to, name, FileID(current), final):
 			return
 		}
 	}
@@ -871,8 +925,9 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err != nil {
 		return err
 	}
+	created, _ := out.Stat()
 	if err := logOpened(log, out, tempEntry{Name: rel, Partial: true}); err != nil {
-		log.discard(to, rel, out, "")
+		log.discard(to, rel, out, rel, created)
 		out.Close()
 		return err
 	}
@@ -887,7 +942,8 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 		err = logCopied(log, out, rel, attrs)
 	}
 	if err != nil {
-		log.discard(to, rel, out, "")
+		// The name is visible, so what it holds may be an edit.
+		log.discard(to, rel, out, rel, nil)
 		out.Close()
 		return err
 	}

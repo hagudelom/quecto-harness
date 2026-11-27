@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -49,6 +51,7 @@ func TestCarryWithoutHardLinks(t *testing.T) {
 		return &os.LinkError{Op: "link", Err: syscall.ENOTSUP}
 	}
 	t.Cleanup(func() { linkFile = saved })
+	home := useTrash(t)
 	src, dst := t.TempDir(), t.TempDir()
 	os.MkdirAll(filepath.Join(src, "sub"), 0o700)
 	writeFile(t, filepath.Join(src, "a.txt"), "new")
@@ -73,6 +76,9 @@ func TestCarryWithoutHardLinks(t *testing.T) {
 	}
 	if names, err := InspectCarry(nil, nil, temps); err != nil || len(names) > 0 {
 		t.Errorf("the list still names %v, %v after the copy", names, err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) > 0 {
+		t.Errorf("the copy put %d entries in the trash", len(entries))
 	}
 }
 
@@ -385,5 +391,172 @@ func TestCarryRecordKeepsCompleteEntriesAtEOF(t *testing.T) {
 				t.Fatalf("Preview modified the record")
 			}
 		})
+	}
+}
+
+// trashedFile is what the file named base holds in the trash at home.
+func trashedFile(t *testing.T, home, base string) string {
+	t.Helper()
+	files := home
+	if runtime.GOOS == "linux" {
+		files = filepath.Join(home, "files")
+	}
+	b, err := os.ReadFile(filepath.Join(files, base))
+	if err != nil {
+		t.Fatalf("%s is not in the trash: %v", base, err)
+	}
+	return string(b)
+}
+
+// journal writes entries as a copy's list of names and returns its path.
+func journal(t *testing.T, entries ...tempEntry) string {
+	t.Helper()
+	var lines []string
+	for _, e := range entries {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(b))
+	}
+	path := filepath.Join(t.TempDir(), "carry.log")
+	writeFile(t, path, strings.Join(lines, "\n")+"\n")
+	return path
+}
+
+func fileID(t *testing.T, path string) string {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return FileID(info)
+}
+
+func openRoots(t *testing.T, src, dst string) (*os.Root, *os.Root) {
+	t.Helper()
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { from.Close() })
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { to.Close() })
+	return from, to
+}
+
+// A partial copy rewritten after its hash with its modification time put
+// back, or whose source is, is kept under its name.
+func TestClearingKeepsAPartialChangedAfterItsHash(t *testing.T) {
+	for _, side := range []string{"destination", "source"} {
+		t.Run(side, func(t *testing.T) {
+			useTrash(t)
+			src, dst := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(src, "note"), "original")
+			path := filepath.Join(dst, "note")
+			writeFile(t, path, "orig")
+			temps := journal(t, tempEntry{Name: "note", ID: fileID(t, path), Partial: true})
+			changed, body, want := path, "edit", "edit"
+			if side == "source" {
+				changed, body, want = filepath.Join(src, "note"), "ORIGINAL", "orig"
+			}
+			saved := partialHashed
+			t.Cleanup(func() { partialHashed = saved })
+			partialHashed = func(string) {
+				info, err := os.Lstat(changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, changed, body)
+				if err := os.Chtimes(changed, info.ModTime(), info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			from, to := openRoots(t, src, dst)
+			kept, err := ClearCarry(from, to, temps)
+			if got, _ := os.ReadFile(path); err != nil || !slices.Equal(kept, []string{"note"}) || string(got) != want {
+				t.Fatalf("Kept %v, %v; the partial holds %q", kept, err, got)
+			}
+		})
+	}
+}
+
+// A partial copy that matches its source goes to the trash, not away, since
+// it can change after its last check.
+func TestAPartialThatMatchesItsSourceGoesToTheTrash(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "original")
+	path := filepath.Join(dst, "note")
+	writeFile(t, path, "orig")
+	temps := journal(t, tempEntry{Name: "note", ID: fileID(t, path), Partial: true})
+	from, to := openRoots(t, src, dst)
+	if kept, err := ClearCarry(from, to, temps); err != nil || len(kept) != 0 {
+		t.Fatalf("Kept %v, %v", kept, err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("The partial is still in place: %v", err)
+	}
+	if got := trashedFile(t, home, "note"); got != "orig" {
+		t.Fatalf("The trash holds %q", got)
+	}
+}
+
+type editingRead struct{ edit func() }
+
+func (r editingRead) Read([]byte) (int, error) {
+	r.edit()
+	return 0, errors.New("copy interrupted")
+}
+
+// An edit to a file a direct copy is writing, made as the copy fails, is
+// still there afterwards, in the trash.
+func TestAFailedDirectCopyKeepsAnEditToItsFile(t *testing.T) {
+	home := useTrash(t)
+	dst := t.TempDir()
+	_, to := openRoots(t, t.TempDir(), dst)
+	path := filepath.Join(dst, "note")
+	read := editingRead{func() { writeFile(t, path, "my edit") }}
+	log, err := openTemps(filepath.Join(t.TempDir(), "carry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.f.Close()
+	if err := fillNew(to, "note", read, 0600, log, false); err == nil {
+		t.Fatal("Expected a copy failure")
+	}
+	if got, err := os.ReadFile(path); err == nil {
+		if string(got) != "my edit" {
+			t.Fatalf("The file holds %q", got)
+		}
+		return
+	}
+	if got := trashedFile(t, home, "note"); got != "my edit" {
+		t.Fatalf("The trash holds %q", got)
+	}
+}
+
+// A temporary file a copy cut short left without its final name, edited
+// since, goes to the trash under the name it was copied for.
+func TestAnEditedTemporaryWithoutItsFinalNameGoesToTheTrash(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "work")
+	tmp := filepath.Join(dst, ".carry-123456789abc")
+	writeFile(t, tmp, "work")
+	temps := journal(t, tempEntry{Name: filepath.Base(tmp), ID: fileID(t, tmp), LinkName: "note"})
+	writeFile(t, tmp, "my edit")
+	from, to := openRoots(t, src, dst)
+	if kept, err := ClearCarry(from, to, temps); err != nil || len(kept) != 0 {
+		t.Fatalf("Kept %v, %v", kept, err)
+	}
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("The temporary file is still in place: %v", err)
+	}
+	if got := trashedFile(t, home, "note"); got != "my edit" {
+		t.Fatalf("The trash holds %q", got)
 	}
 }

@@ -40,24 +40,43 @@ func TrashScratch(root, folder, id string) (string, error) {
 // moveToTrash renames the folder with identity id into its own volume's trash.
 // The restore path is origin. The returned path names the folder in the trash.
 func moveToTrash(path, id, origin string) (string, error) {
+	return trashEntry(path, id, origin, true)
+}
+
+// moveFileToTrash is moveToTrash for a regular file.
+func moveFileToTrash(path, id, origin string) (string, error) {
+	return trashEntry(path, id, origin, false)
+}
+
+func trashEntry(path, id, origin string, dir bool) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() || id == "" || FileID(info) != id {
+	if !isEntry(info, id, dir) {
 		return "", errNotTheFolder
 	}
 	can, err := trashOf(path, info)
 	if err != nil {
 		return "", err
 	}
-	return can.put(path, id, origin)
+	return can.put(path, id, origin, dir)
+}
+
+// isEntry reports whether info is a folder, or a regular file when dir is
+// false, with identity id.
+func isEntry(info os.FileInfo, id string, dir bool) bool {
+	kind := info.Mode().IsRegular()
+	if dir {
+		kind = info.IsDir()
+	}
+	return kind && id != "" && FileID(info) == id
 }
 
 // put renames path into the trash under the first free name, the base of
 // origin or that with a number after it. The identity is checked again right
 // before the rename.
-func (c trashCan) put(path, id, origin string) (string, error) {
+func (c trashCan) put(path, id, origin string, dir bool) (string, error) {
 	base := filepath.Base(origin)
 	for i := 1; i <= 100; i++ {
 		name := base
@@ -73,7 +92,7 @@ func (c trashCan) put(path, id, origin string) (string, error) {
 			return "", err
 		}
 		info, err := os.Lstat(path)
-		if err == nil && (!info.IsDir() || FileID(info) != id) {
+		if err == nil && !isEntry(info, id, dir) {
 			err = errNotTheFolder
 		}
 		if err == nil {
@@ -81,7 +100,7 @@ func (c trashCan) put(path, id, origin string) (string, error) {
 			err = renameNoReplace(path, dest)
 		}
 		if err == nil {
-			if err := movedWhole(path, dest, id, release); err != nil {
+			if err := movedWhole(path, dest, id, dir, release); err != nil {
 				return "", err
 			}
 			return dest, nil
@@ -98,11 +117,11 @@ func (c trashCan) put(path, id, origin string) (string, error) {
 // rename. Tests replace it to put another entry under the name in between.
 var beforeRename = func(path string) {}
 
-// movedWhole checks that the folder renamed from path to dest has identity id.
+// movedWhole checks that the entry renamed from path to dest has identity id.
 // Another entry renamed in its place goes back under path, and the rename
 // counts as refused; one that cannot go back is named in the error.
-func movedWhole(path, dest, id string, release func()) error {
-	if info, err := os.Lstat(dest); err == nil && info.IsDir() && FileID(info) == id {
+func movedWhole(path, dest, id string, dir bool, release func()) error {
+	if info, err := os.Lstat(dest); err == nil && isEntry(info, id, dir) {
 		return nil
 	}
 	if renameNoReplace(dest, path) != nil {
