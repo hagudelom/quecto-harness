@@ -287,3 +287,45 @@ func TestACopyRunAgainBeforeItsResultIsSavedIsComplete(t *testing.T) {
 		t.Errorf("after a copied file was replaced = %+v, want it counted as there", third)
 	}
 }
+
+// A partial copy that changes after it was hashed and before it is checked
+// again is not taken for a prefix of its source.
+func TestAPartialChangedAfterItsHashIsKept(t *testing.T) {
+	for _, change := range []string{"none", "appended"} {
+		t.Run(change, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			name := "note.txt"
+			writeFile(t, filepath.Join(src, name), "original")
+			path := filepath.Join(dst, name)
+			writeFile(t, path, "orig")
+			partial, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := partialHashed
+			t.Cleanup(func() { partialHashed = saved })
+			partialHashed = func(string) {
+				if change == "none" {
+					return
+				}
+				f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.WriteString(" and my edit")
+				f.Close()
+			}
+			from, _ := os.OpenRoot(src)
+			defer from.Close()
+			to, _ := os.OpenRoot(dst)
+			defer to.Close()
+			want := partialMatches
+			if change != "none" {
+				want = partialUnknown
+			}
+			if got, err := compareCopyPrefix(from, to, name, partial); err != nil || got != want {
+				t.Fatalf("compareCopyPrefix = %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,5 +106,65 @@ func TestAWalkKnowsTheFenceRootByIdentity(t *testing.T) {
 	found, err := FindFiles(project, "note", 10, Fence{Root: root})
 	if err != nil || len(found) != 1 || filepath.Base(found[0]) != "note-mine" {
 		t.Fatalf("FindFiles = %v, %v", found, err)
+	}
+}
+
+// A fence root named through a link is still known by identity, so the
+// check runs on volumes that tell letter case apart.
+func TestAWalkKnowsTheFenceRootThroughALink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "project")
+	for _, d := range []string{"Scratch/other", "src"} {
+		if err := os.MkdirAll(filepath.Join(project, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(project, filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Root: project, Fence: Fence{Root: filepath.Join(base, "alias", "Scratch")}}
+	walk := fenceWalk{}
+	if !r.fencedIn(filepath.Join(project, "Scratch", "other", "note"), walk) {
+		t.Error("a file in another conversation's folder was reached")
+	}
+	if r.fencedIn(filepath.Join(project, "src", "note"), walk) {
+		t.Error("a file beside the fence root was fenced")
+	}
+}
+
+// A walk compares each folder at the fence root's depth once, however many
+// files are below it.
+func TestAWalkComparesEachFolderOnce(t *testing.T) {
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const folders, files = 20, 30
+	for i := range folders {
+		d := filepath.Join(project, fmt.Sprintf("a%02d", i), "b")
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for j := range files {
+			os.WriteFile(filepath.Join(d, fmt.Sprintf("f%02d.txt", j)), nil, 0o600)
+		}
+	}
+	root := filepath.Join(project, "s")
+	os.Mkdir(root, 0o700)
+	saved := sameFenceDir
+	t.Cleanup(func() { sameFenceDir = saved })
+	calls := 0
+	sameFenceDir = func(a, b string) bool {
+		calls++
+		return saved(a, b)
+	}
+	if _, err := FindFiles(project, "zzz", 30, Fence{Root: root}); err != nil {
+		t.Fatal(err)
+	}
+	if calls > folders+1 {
+		t.Errorf("the walk compared %d folders, want at most %d", calls, folders+1)
 	}
 }

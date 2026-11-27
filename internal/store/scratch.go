@@ -701,6 +701,7 @@ func compareCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (par
 	if err != nil || source == nil {
 		return partialUnknown, nil
 	}
+	partialHashed(name)
 	now, err := to.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return partialUnknown, nil
@@ -716,6 +717,10 @@ func compareCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (par
 	}
 	return partialMatches, nil
 }
+
+// partialHashed runs between hashing a partial copy and checking it again.
+// Tests replace it to change the file in between.
+var partialHashed = func(name string) {}
 
 // errTooLarge is a file past what is left of the copy limits.
 var errTooLarge = errors.New("the file is past the copy limit")

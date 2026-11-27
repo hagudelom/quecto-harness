@@ -146,7 +146,9 @@ func (r *Runner) fencedIn(p string, walk fenceWalk) bool {
 	return true
 }
 
-func sameFenceDir(a, b string) bool {
+// sameFenceDir reports whether a and b are one directory. A variable so tests
+// can count the comparisons a walk makes.
+var sameFenceDir = func(a, b string) bool {
 	if a == b {
 		return true
 	}
