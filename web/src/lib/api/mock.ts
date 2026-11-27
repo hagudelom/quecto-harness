@@ -1233,7 +1233,7 @@ export class MockApi implements HarnessApi {
     if (session) session.title = title;
   }
 
-  async deleteSession(id: string): Promise<void> {
+  async deleteSession(id: string, _kept?: string): Promise<void> {
     await this.tick();
     this.sessions = this.sessions.filter((s) => s.id !== id);
     this.transcripts.delete(id);

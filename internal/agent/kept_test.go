@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -89,5 +90,41 @@ func TestOneLedgerServesEveryRemoval(t *testing.T) {
 	h := scratchHarness(t)
 	if h.engine.scratchLedger() != h.engine.scratchLedger() {
 		t.Error("each call made a new ledger")
+	}
+}
+
+// A delete told a scratch folder stays keeps it. When its owner record is
+// missing as the person is asked and back by the delete, the delete is
+// refused rather than remove the folder it promised to keep.
+func TestADeleteKeepsTheFolderItWasToldStays(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	owners := filepath.Join(h.paths.Home, "scratch-owners")
+	for _, restored := range []bool{true, false} {
+		s, err := h.engine.CreateScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir, _ := s.Where()
+		writeText(t, filepath.Join(dir, "doc.txt"), "the only copy")
+		owner := filepath.Join(owners, filepath.Base(dir)+".owner.json")
+		record, _ := os.ReadFile(owner)
+		os.Remove(owner)
+		told, err := h.engine.Kept(s.ID)
+		if err != nil || told != dir {
+			t.Fatalf("kept = %q, %v, want %s", told, err, dir)
+		}
+		if restored {
+			os.WriteFile(owner, record, 0o600)
+			if err := h.engine.DeleteKeeping(s.ID, told); !errors.Is(err, ErrKeptChanged) {
+				t.Errorf("restored: delete = %v, want ErrKeptChanged", err)
+			}
+		} else if err := h.engine.DeleteKeeping(s.ID, told); err != nil {
+			t.Fatal(err)
+		}
+		h.engine.sweepOnce(time.Now().AddDate(1, 0, 0))
+		if _, err := os.Stat(filepath.Join(dir, "doc.txt")); err != nil {
+			t.Errorf("restored %t: the folder the delete was told stays went: %v", restored, err)
+		}
 	}
 }

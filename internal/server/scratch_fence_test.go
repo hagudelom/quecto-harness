@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jesdga95/quecto-harness/internal/store"
@@ -103,5 +104,56 @@ func TestKeptRouteNamesTheFolderThatStays(t *testing.T) {
 	}
 	if w := f.do(t, "GET", "/api/sessions/sess_aaaaaaaaaaaaaaaa/kept", nil); w.Code != http.StatusNotFound {
 		t.Errorf("an unknown session = %d, want 404", w.Code)
+	}
+}
+
+// A delete carries the folder the dialog said stays. When what would stay has
+// changed since, the delete is refused with a conflict and nothing is removed,
+// even when the change would let the folder go.
+func TestADeleteKeepsWhatTheDialogPromised(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch-workspaces"))
+	body := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
+	id, _ := body["id"].(string)
+	dir, _ := body["project"].(string)
+	writeFileT(t, filepath.Join(dir, "doc.txt"), "the only copy")
+	owner := filepath.Join(f.cfg.Paths().Home, "scratch-owners", filepath.Base(dir)+".owner.json")
+	record, err := os.ReadFile(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(owner)
+	if got := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/kept", nil)); got["kept"] != dir {
+		t.Fatalf("kept = %v, want %s", got, dir)
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+id, map[string]any{"kept": ""}); w.Code != http.StatusConflict {
+		t.Errorf("a delete told nothing stays = %d, want 409", w.Code)
+	}
+	os.WriteFile(owner, record, 0o600)
+	w := f.do(t, "DELETE", "/api/sessions/"+id, map[string]any{"kept": dir})
+	if w.Code != http.StatusConflict {
+		t.Errorf("a delete told %s stays = %d, want 409", dir, w.Code)
+	}
+	if msg, _ := decode(t, w)["error"].(string); msg == "" || msg[:1] != strings.ToUpper(msg[:1]) {
+		t.Errorf("error = %q, want a sentence", msg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "doc.txt")); err != nil {
+		t.Fatalf("the folder the dialog promised to keep went: %v", err)
+	}
+	if got := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/kept", nil)); got["kept"] != "" {
+		t.Fatalf("kept = %v, want none", got)
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+id, map[string]any{"kept": ""}); w.Code != http.StatusNoContent {
+		t.Fatalf("the confirmed delete = %d, want 204", w.Code)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the folder the dialog said goes is still there: %v", err)
+	}
+}
+
+func writeFileT(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

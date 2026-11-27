@@ -1757,8 +1757,8 @@ class HttpApi implements HarnessApi {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}/mode`, "PUT", { mode });
   }
 
-  async deleteSession(id: string): Promise<void> {
-    await call<unknown>(`/sessions/${encodeURIComponent(id)}`, "DELETE");
+  async deleteSession(id: string, kept?: string): Promise<void> {
+    await call<unknown>(`/sessions/${encodeURIComponent(id)}`, "DELETE", kept === undefined ? undefined : { kept });
     summaries.delete(id);
   }
 

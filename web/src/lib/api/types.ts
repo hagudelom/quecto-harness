@@ -888,7 +888,9 @@ export interface HarnessApi {
   pickedUrl(path: string): string;
   /** Where a file the harness stored for a message is served from. */
   attachmentUrl(file: string): string;
-  deleteSession(id: string): Promise<void>;
+  /** kept is the folder the person was told stays on disk, empty for none.
+      The harness refuses with 409 when that is no longer so. */
+  deleteSession(id: string, kept?: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   /** Files are read by the harness and inlined into the message. What comes
       back is the attachments as it stored them, ids included, and the

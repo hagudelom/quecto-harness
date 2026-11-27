@@ -555,19 +555,65 @@ export async function renameSession(id: string, title: string): Promise<void> {
   await loadSessions();
 }
 
-/** The folder that stays on disk when the session is deleted. A question the
-    harness does not answer is taken as the folder staying, so the dialog never
-    promises a removal. */
-export async function keptFolder(id: string, fallback: string): Promise<string> {
-  try {
-    return await api.keptFolder(id);
-  } catch {
-    return fallback;
+/** Asks before deleting a session, naming the folder the harness says stays
+    on disk, and deletes it with that answer. Nothing is offered until the
+    harness answers, and a delete it refuses because the answer changed is
+    asked again. */
+export async function deleteSessionAsked(id: string, scratch: boolean): Promise<void> {
+  let changed = "";
+  for (;;) {
+    let kept: string;
+    try {
+      kept = await api.keptFolder(id);
+    } catch (err) {
+      const again = await confirm({
+        title: "Could not check what stays on disk",
+        body: `${sentence(err instanceof Error ? err.message : String(err))} The session is not deleted.`,
+        confirmLabel: "Try again",
+      });
+      if (!again) return;
+      continue;
+    }
+    const lead = changed ? `${changed} ` : "";
+    const ok = await confirm({
+      title: "Delete this session?",
+      body:
+        lead +
+        (scratch
+          ? kept
+            ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
+            : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+          : kept
+            ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
+            : "Its transcript is removed from disk. This cannot be undone."),
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    try {
+      await api.deleteSession(id, kept);
+      app.error = "";
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.message) {
+        changed = sentence(err.message);
+        continue;
+      }
+      fail(err);
+      return;
+    }
+    await forgetSession(id);
+    return;
   }
 }
 
-export async function deleteSession(id: string): Promise<void> {
-  if ((await guard(() => api.deleteSession(id))) === null) return;
+/** A message from the harness ended as a sentence. */
+function sentence(message: string): string {
+  const text = message.trim();
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/** Takes a deleted session off the page, and opens the next one in its
+    project when it was the one open. */
+async function forgetSession(id: string): Promise<void> {
   const wasActive = app.sessionId === id;
   if (wasActive) clearSession();
   await loadSessions();

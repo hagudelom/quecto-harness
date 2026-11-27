@@ -25,8 +25,7 @@
     selectSession,
     sessionsOf,
     removeProject,
-    deleteSession,
-    keptFolder,
+    deleteSessionAsked,
     renameSession,
     reorderProjects,
     NO_FOLDER,
@@ -260,23 +259,7 @@
                 draft = session.title;
                 renaming = session.id;
               }}
-              ondelete={async () => {
-                const scratch = path === NO_FOLDER;
-                const fallback = scratch ? session.project : (session.kept ?? "");
-                const kept = scratch && !app.removesFolders ? session.project : await keptFolder(session.id, fallback);
-                const ok = await confirm({
-                  title: "Delete this session?",
-                  body: scratch
-                    ? kept
-                      ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
-                      : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
-                    : kept
-                      ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
-                      : "Its transcript is removed from disk. This cannot be undone.",
-                  confirmLabel: "Delete",
-                });
-                if (ok) await deleteSession(session.id);
-              }}
+              ondelete={() => deleteSessionAsked(session.id, path === NO_FOLDER)}
             />
           </div>
         </div>

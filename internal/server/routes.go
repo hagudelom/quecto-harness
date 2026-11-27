@@ -790,12 +790,26 @@ func (s *Server) putEffort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "effort": body.Effort})
 }
 
+// deleteSession removes a session. A body naming kept, the folder the person
+// was told stays on disk, makes the delete refuse with 409 when that changed.
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.session(w, r)
 	if !ok {
 		return
 	}
-	if err := s.engine.Delete(sess.ID); err != nil {
+	var body struct {
+		Kept *string `json:"kept"`
+	}
+	if r.ContentLength != 0 && !readJSON(w, r, &body) {
+		return
+	}
+	var err error
+	if body.Kept != nil {
+		err = s.engine.DeleteKeeping(sess.ID, *body.Kept)
+	} else {
+		err = s.engine.Delete(sess.ID)
+	}
+	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
@@ -1185,7 +1199,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (*agent.Session
 
 func writeEngineError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrNotLast),
+	case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrNotLast), errors.Is(err, agent.ErrKeptChanged),
 		errors.Is(err, agent.ErrCompacting), errors.Is(err, agent.ErrTooShort), errors.Is(err, agent.ErrNoShell):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, agent.ErrNotFound):

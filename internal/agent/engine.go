@@ -915,7 +915,19 @@ func (e *Engine) Rename(id, title string) error {
 	return nil
 }
 
-func (e *Engine) Delete(id string) error {
+// ErrKeptChanged is a delete whose folder left on disk is no longer the one
+// the person was told of.
+var ErrKeptChanged = errors.New("The folder this delete leaves on disk changed since you were asked: confirm the delete again")
+
+// Delete removes the session, every run it launched and, when its owner
+// record allows, the scratch folder it worked in.
+func (e *Engine) Delete(id string) error { return e.delete(id, nil) }
+
+// DeleteKeeping is Delete for a person told that kept stays on disk, empty
+// for none. It is refused with ErrKeptChanged when that is no longer so.
+func (e *Engine) DeleteKeeping(id, kept string) error { return e.delete(id, &kept) }
+
+func (e *Engine) delete(id string, told *string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
@@ -937,12 +949,26 @@ func (e *Engine) Delete(id string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("Remove what an interrupted copy left in %s, then delete again: %w", to, err)
 	}
+	kept := e.keptBy(s)
+	if told != nil && *told != kept {
+		release(family)
+		return ErrKeptChanged
+	}
 	project, scratch := s.Where()
 	ordered := false
 	if scratch && s.Parent == "" {
 		if ordered, err = e.orderRemoval(project, s.ID); err != nil {
 			release(family)
 			return err
+		}
+		// A folder the person was told stays is not removed, whatever the
+		// records allow by now.
+		if ordered && kept != "" {
+			if err := e.scratchLedger().Withdraw(project); err != nil {
+				release(family)
+				return fmt.Errorf("Keep %s: %w", project, err)
+			}
+			ordered = false
 		}
 	}
 	for i := len(family) - 1; i >= 0; i-- {

@@ -156,24 +156,30 @@ func (e *Engine) Kept(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return e.keptBy(s), nil
+}
+
+// keptBy is Kept for a session in hand.
+func (e *Engine) keptBy(s *Session) string {
+	id := s.ID
 	s.mu.Lock()
 	project, scratch, parent, leftIn := s.Project, s.Scratch, s.Parent, s.LeftIn
 	keeps := (&store.Session{Parent: s.Parent, LeftIn: s.LeftIn, Carried: s.Carried}).Keeps()
 	s.mu.Unlock()
 	switch {
 	case parent != "":
-		return "", nil
+		return ""
 	case scratch && store.IsScratch(e.scratch, project):
 		if e.store.Replaced() == nil && e.scratchLedger().Owns(project, id) {
-			return "", nil
+			return ""
 		}
-		return project, nil
+		return project
 	case keeps != "":
-		return keeps, nil
+		return keeps
 	case leftIn != "" && (e.store.Replaced() != nil || !e.scratchLedger().Goes(leftIn)):
-		return leftIn, nil
+		return leftIn
 	}
-	return "", nil
+	return ""
 }
 
 // removeScratch removes the scratch folder a deleted conversation worked in,
