@@ -139,11 +139,23 @@
   // The context after every request, turn by turn. A turn that kept no
   // requests of its own adds its last one. The scale is the window where one
   // is known, so the headroom and the compaction line read true.
+  // Whether the growth chart has the two points it needs to draw a line.
+  function hasGrowth(): boolean {
+    let n = 0;
+    for (const c of turns) {
+      const each = (c.perRequest ?? []).filter((r) => r.window !== undefined).length;
+      n += each > 0 ? each : c.window !== undefined ? 1 : 0;
+    }
+    return n >= 2;
+  }
+
+  // The two charts share a row when both are drawn, each half its width.
   let width = $state(0);
-  const W = $derived(Math.max(width, 240));
-  const H = 150;
-  const TOP = 10;
-  const BASE = 124;
+  const pair = $derived(turns.length > 0 && hasGrowth() && turns.some((c) => c.llmMs !== undefined));
+  const W = $derived(Math.max(pair ? (width - 14) / 2 : width, 160));
+  const H = 118;
+  const TOP = 8;
+  const BASE = 96;
   const growth = $derived.by(() => {
     const points: { turn: number; req: number; v: number }[] = [];
     turns.forEach((c, i) => {
@@ -217,7 +229,7 @@
   );
   const bars = $derived.by(() => {
     if (timed.length === 0) return null;
-    const base = 108;
+    const base = 84;
     const peak = Math.max(...timed.map((t) => (t.c.firstMs ?? 0) + (t.c.genMs ?? 0) + (t.c.toolMs ?? 0)), 1);
     const slot = W / timed.length;
     const w = Math.min(56, slot * 0.62);
@@ -368,57 +380,99 @@
         </section>
       {/if}
 
+      {#if growth || bars}
+        <div class="ctxv-charts" class:is-pair={pair} bind:clientWidth={width}>
       {#if growth}
-        <section>
-          <h4>Growth<span>By request</span></h4>
-          <div class="ctxv-chart-wrap" bind:clientWidth={width}>
-            <svg class="ctxv-chart" viewBox="0 0 {W} {H}" width={W} height={H} role="img" aria-label="Context after each request">
-              <line x1="4" x2={growth.right} y1={BASE} y2={BASE} stroke="var(--hair)" />
-              {#if growth.top !== null}
-                <line x1="4" x2={growth.right} y1={growth.top} y2={growth.top} stroke="var(--hair)" />
-              {/if}
-              {#if growth.tick !== null}
-                <line x1="4" x2={growth.right} y1={growth.tick} y2={growth.tick} class="ctxv-threshold" />
-              {/if}
-              {#each growth.dividers as dx (dx)}
-                <line x1={dx} x2={dx} y1={TOP} y2={BASE} stroke="var(--hair)" stroke-dasharray="2 3" />
-              {/each}
-              {#each growth.labels as l (l.x)}
-                <text x={l.x} y={BASE + 15} text-anchor="middle">{l.text}</text>
-              {/each}
-              <polygon points={growth.area} fill="var(--c-msg)" opacity="0.14" />
-              <polyline points={growth.line} fill="none" stroke="var(--c-msg)" stroke-width="2" stroke-linejoin="round" />
-              {#each growth.placed as m (m.cls)}
-                <text x={growth.right + 6} y={m.y + 3} class={m.cls}>{m.text}</text>
-              {/each}
-              <circle
-                cx={growth.at[growth.at.length - 1].x}
-                cy={growth.at[growth.at.length - 1].y}
-                r="4"
-                class="ctxv-point"
-              />
+          <section>
+            <h4>Growth<span>By request</span></h4>
+            <div class="ctxv-chart-wrap">
+              <svg class="ctxv-chart" viewBox="0 0 {W} {H}" width={W} height={H} role="img" aria-label="Context after each request">
+                <line x1="4" x2={growth.right} y1={BASE} y2={BASE} stroke="var(--hair)" />
+                {#if growth.top !== null}
+                  <line x1="4" x2={growth.right} y1={growth.top} y2={growth.top} stroke="var(--hair)" />
+                {/if}
+                {#if growth.tick !== null}
+                  <line x1="4" x2={growth.right} y1={growth.tick} y2={growth.tick} class="ctxv-threshold" />
+                {/if}
+                {#each growth.dividers as dx (dx)}
+                  <line x1={dx} x2={dx} y1={TOP} y2={BASE} stroke="var(--hair)" stroke-dasharray="2 3" />
+                {/each}
+                {#each growth.labels as l (l.x)}
+                  <text x={l.x} y={BASE + 15} text-anchor="middle">{l.text}</text>
+                {/each}
+                <polygon points={growth.area} fill="var(--c-msg)" opacity="0.14" />
+                <polyline points={growth.line} fill="none" stroke="var(--c-msg)" stroke-width="2" stroke-linejoin="round" />
+                {#each growth.placed as m (m.cls)}
+                  <text x={growth.right + 6} y={m.y + 3} class={m.cls}>{m.text}</text>
+                {/each}
+                <circle
+                  cx={growth.at[growth.at.length - 1].x}
+                  cy={growth.at[growth.at.length - 1].y}
+                  r="4"
+                  class="ctxv-point"
+                />
+                {#if point}
+                  <line x1={point.x} x2={point.x} y1={TOP} y2={BASE} class="ctxv-cross" />
+                  <circle cx={point.x} cy={point.y} r="4" class="ctxv-point" />
+                {/if}
+                <rect
+                  x="0"
+                  y={TOP}
+                  width={growth.right + 4}
+                  height={BASE - TOP}
+                  fill="transparent"
+                  role="presentation"
+                  onpointermove={track}
+                  onpointerleave={() => (hover = null)}
+                />
+              </svg>
               {#if point}
-                <line x1={point.x} x2={point.x} y1={TOP} y2={BASE} class="ctxv-cross" />
-                <circle cx={point.x} cy={point.y} r="4" class="ctxv-point" />
+                <div class="ctxv-tip" style="left:{Math.min(Math.max(point.x, 60), W - 60)}px">
+                  Turn {point.turn}, request {point.req} <b>{k(point.v)}</b>
+                </div>
               {/if}
-              <rect
-                x="0"
-                y={TOP}
-                width={growth.right + 4}
-                height={BASE - TOP}
-                fill="transparent"
-                role="presentation"
-                onpointermove={track}
-                onpointerleave={() => (hover = null)}
-              />
+            </div>
+          </section>
+        {/if}
+  
+      {#if bars}
+          <section>
+            <h4>
+              Time by turn<span class="num">{timed.length < turns.length ? `Last ${timed.length} turns` : duration(sums.ms)}</span>
+            </h4>
+            <svg class="ctxv-chart" viewBox="0 0 {W} {bars.base + 32}" width={W} height={bars.base + 32} role="img" aria-label="Time by turn">
+              <line x1="0" x2={W} y1={bars.base} y2={bars.base} stroke="var(--hair)" />
+              {#each bars.cols as col (col.n)}
+                <g>
+                  <title>{turnLine(col.n, col.c)}</title>
+                  {#each col.segs as seg, j (j)}
+                    <rect class={seg.cls} x={col.x} y={seg.y} width={col.w} height={seg.h} rx="2" />
+                  {/each}
+                  <rect x={col.x} y="0" width={col.w} height={bars.base} fill="transparent" />
+                </g>
+                {#if bars.cols.length <= 8}
+                  <text x={col.x + col.w / 2} y={col.top - 5} text-anchor="middle" class="is-end">{duration(col.c.ms)}</text>
+                {/if}
+                {#if col.label}
+                  <text x={col.x + col.w / 2} y={bars.base + 14} text-anchor="middle">
+                    {bars.cols.length <= 4 ? `Turn ${col.n}` : col.n}
+                  </text>
+                {/if}
+                {#if bars.cols.length <= 4}
+                  <text x={col.x + col.w / 2} y={bars.base + 26} text-anchor="middle">
+                    {col.c.window !== undefined ? `${k(col.c.window)} · ` : ""}{col.c.requests} req
+                  </text>
+                {/if}
+              {/each}
             </svg>
-            {#if point}
-              <div class="ctxv-tip" style="left:{Math.min(Math.max(point.x, 60), W - 60)}px">
-                Turn {point.turn}, request {point.req} <b>{k(point.v)}</b>
-              </div>
-            {/if}
-          </div>
-        </section>
+            <div class="ctxv-legend">
+              <span title="Waiting for the first token"><span class="ctxdot seg-system"></span>First token<b class="num">{duration(sums.first)}</b></span>
+              <span><span class="ctxdot seg-msg"></span>Generating<b class="num">{duration(sums.gen)}</b></span>
+              <span><span class="ctxdot seg-tools"></span>Tools<b class="num">{duration(sums.tool)}</b></span>
+            </div>
+          </section>
+        {/if}
+        </div>
       {/if}
 
       {#if turns.length > 0}
@@ -506,43 +560,6 @@
         </section>
       {/if}
 
-      {#if bars}
-        <section>
-          <h4>
-            Time by turn<span class="num">{timed.length < turns.length ? `Last ${timed.length} turns` : duration(sums.ms)}</span>
-          </h4>
-          <svg class="ctxv-chart" viewBox="0 0 {W} {bars.base + 32}" width={W} height={bars.base + 32} role="img" aria-label="Time by turn">
-            <line x1="0" x2={W} y1={bars.base} y2={bars.base} stroke="var(--hair)" />
-            {#each bars.cols as col (col.n)}
-              <g>
-                <title>{turnLine(col.n, col.c)}</title>
-                {#each col.segs as seg, j (j)}
-                  <rect class={seg.cls} x={col.x} y={seg.y} width={col.w} height={seg.h} rx="2" />
-                {/each}
-                <rect x={col.x} y="0" width={col.w} height={bars.base} fill="transparent" />
-              </g>
-              {#if bars.cols.length <= 8}
-                <text x={col.x + col.w / 2} y={col.top - 5} text-anchor="middle" class="is-end">{duration(col.c.ms)}</text>
-              {/if}
-              {#if col.label}
-                <text x={col.x + col.w / 2} y={bars.base + 14} text-anchor="middle">
-                  {bars.cols.length <= 4 ? `Turn ${col.n}` : col.n}
-                </text>
-              {/if}
-              {#if bars.cols.length <= 4}
-                <text x={col.x + col.w / 2} y={bars.base + 26} text-anchor="middle">
-                  {col.c.window !== undefined ? `${k(col.c.window)} · ` : ""}{col.c.requests} req
-                </text>
-              {/if}
-            {/each}
-          </svg>
-          <div class="ctxv-legend">
-            <span><span class="ctxdot seg-system"></span>Waiting for the first token<b class="num">{duration(sums.first)}</b></span>
-            <span><span class="ctxdot seg-msg"></span>Generating<b class="num">{duration(sums.gen)}</b></span>
-            <span><span class="ctxdot seg-tools"></span>Tools<b class="num">{duration(sums.tool)}</b></span>
-          </div>
-        </section>
-      {/if}
     </div>
 
     <div class="ctxv-foot">
