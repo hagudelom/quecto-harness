@@ -11,8 +11,8 @@ async function load(t) {
   });
   t.after(() => vite.close());
   const { api } = await vite.ssrLoadModule("/src/lib/api/index.ts");
-  const { notice } = await vite.ssrLoadModule("/src/lib/storage.ts");
-  return { api, notice };
+  const { notice, heading } = await vite.ssrLoadModule("/src/lib/storage.ts");
+  return { api, notice, heading };
 }
 
 test("Storage keeps the kind, record and trash path of each notice", async (t) => {
@@ -22,6 +22,7 @@ test("Storage keeps the kind, record and trash path of each notice", async (t) =
     { path: "/scratch/b", reason: "permission denied, and its record could not be read", record: "/state/b.owner.json" },
     { path: "/scratch/c", reason: "it could not be checked", waiting: true, trash: "/home/.Trash/c" },
     { path: "/scratch/d", reason: "another entry took its place", foreign: true, trash: "/home/.Trash/d", kept: "yes" },
+    { path: "/project/note", reason: "its entry in the trash has not been read back yet", waiting: true, file: true, trash: "/t" },
     { reason: "no path" },
   ];
   t.mock.method(globalThis, "fetch", async () => Response.json({ trash_failures: wire }));
@@ -30,6 +31,7 @@ test("Storage keeps the kind, record and trash path of each notice", async (t) =
     { path: "/scratch/b", reason: "permission denied, and its record could not be read", record: "/state/b.owner.json" },
     { path: "/scratch/c", reason: "it could not be checked", waiting: true, trash: "/home/.Trash/c" },
     { path: "/scratch/d", reason: "another entry took its place", foreign: true, trash: "/home/.Trash/d" },
+    { path: "/project/note", reason: "its entry in the trash has not been read back yet", waiting: true, file: true, trash: "/t" },
   ]);
 });
 
@@ -37,7 +39,8 @@ test("Storage says what each kind of notice means", async (t) => {
   const { notice } = await load(t);
   const kept = notice({ path: "/a", reason: "it changed after its conversation was deleted", kept: true });
   assert.equal(kept.status, "Kept (it changed after its conversation was deleted).");
-  assert.match(kept.advice, /Delete it yourself/);
+  assert.equal(kept.advice, "Delete it yourself when you no longer need it.");
+  assert.equal(kept.copy, "Copy folder path");
   assert.equal(kept.record, undefined);
 
   const damaged = notice({ path: "/b", reason: "permission denied, and its record could not be read", record: "/r" });
@@ -61,4 +64,12 @@ test("Deleting a session preserves an unverified trash move", async (t) => {
   const failure = { path: "/scratch/work", trash: "/trash/work", waiting: true, reason: "could not verify the entry" };
   t.mock.method(globalThis, "fetch", () => Response.json(failure));
   assert.deepEqual(await api.deleteSession("session"), failure);
+});
+
+test("Storage names a file notice as a file", async (t) => {
+  const { notice, heading } = await load(t);
+  const file = { path: "/project/note", reason: "x", waiting: true, file: true };
+  assert.equal(notice(file).copy, "Copy file path");
+  assert.equal(heading([file]), "Folders and files to check");
+  assert.equal(heading([{ path: "/a", reason: "x", kept: true }]), "Folders to check");
 });

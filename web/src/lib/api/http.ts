@@ -89,7 +89,7 @@ function retainedFolders(raw: unknown): TrashFailure[] {
   return raw.flatMap((f) => {
     if (typeof f?.path !== "string" || !f.path || typeof f.reason !== "string") return [];
     const out: TrashFailure = { path: f.path, reason: f.reason };
-    for (const key of ["kept", "waiting", "foreign"] as const) if (f[key] === true) out[key] = true;
+    for (const key of ["kept", "waiting", "foreign", "file"] as const) if (f[key] === true) out[key] = true;
     for (const key of ["record", "trash"] as const) if (typeof f[key] === "string" && f[key]) out[key] = f[key];
     return [out];
   });

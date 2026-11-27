@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, type TrashFailure } from "../api";
   import CopyButton from "./CopyButton.svelte";
-  import { notice } from "../storage";
+  import { heading, notice } from "../storage";
 
   let failures = $state<TrashFailure[] | null>(null);
   let error = $state("");
@@ -33,13 +33,13 @@
     <p class="text-[12px] text-muted">{error}</p>
   {/if}
   {#if failures?.length}
-    <p class="text-[12px] text-muted">Folders to check</p>
+    <p class="text-[12px] text-muted">{heading(failures)}</p>
     {#each failures as failure, i (i)}
       {@const lines = notice(failure)}
       <div>
         <div class="flex items-center gap-1">
           <code class="min-w-0 select-all break-all">{failure.path}</code>
-          <CopyButton text={failure.path} label="Copy folder path" />
+          <CopyButton text={failure.path} label={lines.copy} />
         </div>
         <p class="break-words text-[12px] text-muted">{lines.status}</p>
         {#if failure.trash}

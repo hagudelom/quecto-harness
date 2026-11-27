@@ -48,6 +48,8 @@ export interface TrashFailure {
   /** The move happened but its result could not be checked yet. */
   waiting?: boolean;
   foreign?: boolean;
+  /** The notice names a file a copy left in a project, not a folder. */
+  file?: boolean;
 }
 
 export interface DeletionPreview {

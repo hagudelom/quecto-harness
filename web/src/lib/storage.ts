@@ -1,8 +1,10 @@
 import type { TrashFailure } from "./api/types";
 
-/** What Settings says about a folder Storage names, line by line. */
+/** What Settings says about a folder or file Storage names, line by line. */
 export interface Notice {
   status: string;
+  /** Labels the button that copies the notice's path. */
+  copy: string;
   /** Labels the trash path, when the notice has one. */
   trash?: string;
   /** What the person can do about a kept folder. */
@@ -15,11 +17,19 @@ export function notice(failure: TrashFailure): Notice {
   let status = failure.kept ? "Kept" : "Move failed";
   if (failure.waiting) status = failure.trash ? "Move awaiting verification" : "Not moved yet";
   if (failure.foreign) status = "Another entry went to the trash in its place";
-  const out: Notice = { status: `${status} (${failure.reason}).` };
+  const out: Notice = {
+    status: `${status} (${failure.reason}).`,
+    copy: failure.file ? "Copy file path" : "Copy folder path",
+  };
   if (failure.trash) out.trash = failure.foreign ? "That entry is now in the trash at:" : "Trash path to check:";
   if (failure.kept && !failure.record) {
-    out.advice = "It is no longer moved to the trash. Delete it yourself when you no longer need it.";
+    out.advice = "Delete it yourself when you no longer need it.";
   }
   if (failure.record) out.record = "Record to inspect or repair:";
   return out;
+}
+
+/** The heading over a list of notices. */
+export function heading(failures: TrashFailure[]): string {
+  return failures.some((f) => f.file) ? "Folders and files to check" : "Folders to check";
 }
