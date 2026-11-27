@@ -1802,11 +1802,7 @@ func TestStateWithNoAgents(t *testing.T) {
 
 func TestSSEReplayAndResync(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	// Every event here is one the hub passes straight through, so the ring
 	// holds one frame per publish.
 	for i := 0; i < 3; i++ {
@@ -1880,11 +1876,7 @@ func TestSlowSubscriberGetsResyncAndStaysAttached(t *testing.T) {
 
 func TestStreamedTextGoesOutAsOneFrame(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	for _, word := range []string{"one ", "two ", "three"} {
 		f.hub.Publish(id, agent.Event{Type: "delta", Fields: map[string]any{"text": word}})
 	}
@@ -1896,11 +1888,7 @@ func TestStreamedTextGoesOutAsOneFrame(t *testing.T) {
 
 func TestAnEventSendsTheTextWaitingBeforeIt(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	f.hub.Publish(id, agent.Event{Type: "delta", Fields: map[string]any{"text": "hi"}})
 	f.hub.Publish(id, agent.Event{Type: "done", Fields: map[string]any{}})
 	got := f.readStream(t, "/api/events?session="+id+"&from=0", 2)
@@ -1911,11 +1899,7 @@ func TestAnEventSendsTheTextWaitingBeforeIt(t *testing.T) {
 
 func TestThinkingAndTheReplyAreSeparateFrames(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	f.hub.Publish(id, agent.Event{Type: "reasoning", Fields: map[string]any{"text": "why"}})
 	f.hub.Publish(id, agent.Event{Type: "delta", Fields: map[string]any{"text": "because"}})
 	got := f.readStream(t, "/api/events?session="+id+"&from=0", 2)
@@ -1932,11 +1916,7 @@ func TestThinkingAndTheReplyAreSeparateFrames(t *testing.T) {
 // reconnect from.
 func TestAFrameNamesItsIDInLowercase(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	f.hub.Publish(id, agent.Event{Type: "status_entry", Fields: map[string]any{"content": "x"}})
 	req := newRequest("GET", "/api/events?session="+id+"&from=0", nil)
 	req.Header.Set("Authorization", "Bearer "+testToken)
@@ -1951,11 +1931,7 @@ func TestAFrameNamesItsIDInLowercase(t *testing.T) {
 // turn twice.
 func TestAReconnectResumesFromTheHeaderNotTheStaleURL(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	for i := 0; i < 4; i++ {
 		f.hub.Publish(id, agent.Event{Type: "status_entry", Fields: map[string]any{"content": fmt.Sprint(i)}})
 	}
@@ -2117,11 +2093,7 @@ func TestSSENeedsASession(t *testing.T) {
 
 func TestToolEventsCarryTheIndex(t *testing.T) {
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := sess.ID
+	id := f.sessionID(t)
 	f.hub.Publish(id, agent.Event{Type: "tool_call", Fields: map[string]any{
 		"index": 0, "id": "call_0", "name": "bash", "arguments": "{"}})
 	f.hub.Publish(id, agent.Event{Type: "tool_output", Fields: map[string]any{
@@ -2391,6 +2363,16 @@ func (f *fixture) newSession(t *testing.T) string {
 	}
 	f.waitIdle(t, id)
 	return id
+}
+
+// sessionID creates a session in the engine directly and returns its id.
+func (f *fixture) sessionID(t *testing.T) string {
+	t.Helper()
+	sess, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess.ID
 }
 
 func (f *fixture) waitIdle(t *testing.T, id string) {
@@ -2902,29 +2884,23 @@ func TestADroppedChannelStaysGone(t *testing.T) {
 	}
 
 	f := newFixture(t)
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := f.do(t, "DELETE", "/api/sessions/"+sess.ID, nil); w.Code != http.StatusNoContent {
+	sess := f.sessionID(t)
+	if w := f.do(t, "DELETE", "/api/sessions/"+sess, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d", w.Code)
 	}
-	if w := f.do(t, "GET", "/api/events?session="+sess.ID, nil); w.Code != http.StatusNoContent {
+	if w := f.do(t, "GET", "/api/events?session="+sess, nil); w.Code != http.StatusNoContent {
 		t.Errorf("events of a deleted session = %d, want 204", w.Code)
 	}
 
 	// After a restart the hub knows nothing of the delete; the store does.
-	kept, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
+	kept := f.sessionID(t)
 	f.hub = NewHub()
 	f.srv.hub = f.hub
-	if w := f.do(t, "GET", "/api/events?session="+sess.ID, nil); w.Code != http.StatusNoContent {
+	if w := f.do(t, "GET", "/api/events?session="+sess, nil); w.Code != http.StatusNoContent {
 		t.Errorf("events of a deleted session after a restart = %d, want 204", w.Code)
 	}
-	f.hub.Publish(kept.ID, agent.Event{Type: "status", Fields: map[string]any{"state": "idle"}})
-	if got := f.readStream(t, "/api/events?session="+kept.ID+"&from=0", 1); len(got) != 1 {
+	f.hub.Publish(kept, agent.Event{Type: "status", Fields: map[string]any{"state": "idle"}})
+	if got := f.readStream(t, "/api/events?session="+kept+"&from=0", 1); len(got) != 1 {
 		t.Errorf("events of a kept session after a restart = %v, want its event", got)
 	}
 }
@@ -2945,27 +2921,21 @@ func TestTheEventStreamIsForSessionsAlone(t *testing.T) {
 	}
 
 	// Live and not on the index, as after a failed first save.
-	sess, err := f.engine.Create(f.project)
-	if err != nil {
+	sess := f.sessionID(t)
+	if err := f.srv.store.Delete(sess); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.srv.store.Delete(sess.ID); err != nil {
-		t.Fatal(err)
-	}
-	if f.srv.store.Has(sess.ID) || !f.engine.IsLive(sess.ID) {
+	if f.srv.store.Has(sess) || !f.engine.IsLive(sess) {
 		t.Fatal("the session is not live and off the index")
 	}
-	f.hub.Publish(sess.ID, agent.Event{Type: "status", Fields: map[string]any{"state": "idle"}})
-	if got := f.readStream(t, "/api/events?session="+sess.ID+"&from=0", 1); len(got) != 1 {
+	f.hub.Publish(sess, agent.Event{Type: "status", Fields: map[string]any{"state": "idle"}})
+	if got := f.readStream(t, "/api/events?session="+sess+"&from=0", 1); len(got) != 1 {
 		t.Errorf("events of a live session off the index = %v, want its event", got)
 	}
 
 	// On disk and not live, as after a restart: a new engine and store over
 	// the same folder still stream it.
-	kept, err := f.engine.Create(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
+	kept := f.sessionID(t)
 	sessions, err := store.Open(f.cfg.Paths().Sessions)
 	if err != nil {
 		t.Fatal(err)
@@ -2975,14 +2945,14 @@ func TestTheEventStreamIsForSessionsAlone(t *testing.T) {
 	hub := NewHub()
 	fresh := agent.NewEngine(ctx, f.cfg, sessions, f.files, agent.Clients{Pool: llm.NewPool()}, search.NewProviders(), f.perms, hub)
 	f.srv.engine, f.srv.store, f.srv.hub, f.hub = fresh, sessions, hub, hub
-	if fresh.IsLive(kept.ID) {
+	if fresh.IsLive(kept) {
 		t.Fatal("the new engine holds the session already")
 	}
-	hub.Publish(kept.ID, agent.Event{Type: "status", Fields: map[string]any{"state": "idle"}})
-	if got := f.readStream(t, "/api/events?session="+kept.ID+"&from=0", 1); len(got) != 1 {
+	hub.Publish(kept, agent.Event{Type: "status", Fields: map[string]any{"state": "idle"}})
+	if got := f.readStream(t, "/api/events?session="+kept+"&from=0", 1); len(got) != 1 {
 		t.Errorf("events of a session on disk after a restart = %v, want its event", got)
 	}
-	if w := f.do(t, "GET", "/api/events?session="+sess.ID, nil); w.Code != http.StatusNoContent {
+	if w := f.do(t, "GET", "/api/events?session="+sess, nil); w.Code != http.StatusNoContent {
 		t.Errorf("events of a session neither live nor on disk = %d, want 204", w.Code)
 	}
 }

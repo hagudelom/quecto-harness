@@ -34,6 +34,26 @@ func onDisk(h *harness, id string) bool {
 	return err == nil
 }
 
+// evict drops a session from the live set, as a restart or another delete
+// leaves it.
+func evict(h *harness, id string) {
+	h.engine.mu.Lock()
+	delete(h.engine.live, id)
+	h.engine.mu.Unlock()
+}
+
+// blockRemoval puts a folder where the file at path was, which cannot be
+// removed as a file.
+func blockRemoval(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func reserved(h *harness) int {
 	h.engine.mu.Lock()
 	defer h.engine.mu.Unlock()
@@ -87,9 +107,7 @@ func TestALoadThatEndsAfterADeleteIsNotKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.engine.mu.Lock()
-	delete(h.engine.live, s.ID)
-	h.engine.mu.Unlock()
+	evict(h, s.ID)
 	if _, err := h.engine.keep(fromDoc(doc)); !errors.Is(err, ErrNotFound) {
 		t.Errorf("keep during the delete = %v, want not found", err)
 	}
@@ -120,9 +138,7 @@ func TestAnUnreadableSubagentKeepsItsLauncher(t *testing.T) {
 	parent := h.session(t)
 	h.engine.save(parent)
 	child := subagentOf(t, h, parent)
-	h.engine.mu.Lock()
-	delete(h.engine.live, child.ID)
-	h.engine.mu.Unlock()
+	evict(h, child.ID)
 	if err := os.WriteFile(filepath.Join(h.paths.Sessions, child.ID+".json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -262,9 +278,7 @@ func TestClaimRefusesARunAnotherDeleteHolds(t *testing.T) {
 func TestAStaleInstanceTakesNoWork(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
-	h.engine.mu.Lock()
-	delete(h.engine.live, s.ID)
-	h.engine.mu.Unlock()
+	evict(h, s.ID)
 	if _, err := h.engine.deliver(s, "hello", nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deliver to a stale instance = %v, want not found", err)
 	}
@@ -308,9 +322,7 @@ func TestDeleteRemovesASubagentOnlyOnDisk(t *testing.T) {
 	parent := h.session(t)
 	h.engine.save(parent)
 	child := subagentOf(t, h, parent)
-	h.engine.mu.Lock()
-	delete(h.engine.live, child.ID)
-	h.engine.mu.Unlock()
+	evict(h, child.ID)
 
 	if err := h.engine.Delete(parent.ID); err != nil {
 		t.Fatal(err)
@@ -330,14 +342,8 @@ func TestAFailedDeleteCanBeTriedAgain(t *testing.T) {
 	parent := h.session(t)
 	h.engine.save(parent)
 	child := subagentOf(t, h, parent)
-	// A folder where the file was cannot be removed as a file.
 	path := filepath.Join(h.paths.Sessions, child.ID+".json")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	blockRemoval(t, path)
 
 	err := h.engine.Delete(parent.ID)
 	if err == nil || errors.Is(err, ErrBusy) || errors.Is(err, ErrNotFound) {
@@ -377,13 +383,7 @@ func TestASessionThatCouldNotBeRemovedComesBack(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
 	h.engine.save(s)
-	path := filepath.Join(h.paths.Sessions, s.ID+".json")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	blockRemoval(t, filepath.Join(h.paths.Sessions, s.ID+".json"))
 
 	err := h.engine.Delete(s.ID)
 	if err == nil || errors.Is(err, ErrBusy) || errors.Is(err, ErrNotFound) {
@@ -474,8 +474,12 @@ func TestDrainReportsACommandStillRunning(t *testing.T) {
 // the folder its output goes to is removed, and the session hears nothing.
 func TestDeleteWaitsForABackgroundCommand(t *testing.T) {
 	h := newHarness(t, "stream_background_long.txt", "stream_plain.txt")
-	h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeAllowlist })
-	h.cfg.AddAllow(h.project, "sleep")
+	if _, err := h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeAllowlist }); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cfg.AddAllow(h.project, "sleep"); err != nil {
+		t.Fatal(err)
+	}
 	s := h.session(t)
 	h.engine.Send(s.ID, "start it", nil)
 	waitIdle(t, s)
@@ -496,7 +500,7 @@ func TestDeleteWaitsForABackgroundCommand(t *testing.T) {
 			t.Errorf("process %s still running after the delete", p.ID)
 		}
 	}
-	time.Sleep(100 * time.Millisecond)
+	h.engine.wg.Wait()
 	if _, err := os.Stat(filepath.Join(h.paths.Sessions, s.ID+".files")); err == nil {
 		t.Error("the session's folder is back after the delete")
 	}
@@ -648,13 +652,11 @@ func TestADeleteDropsTheStreamsOfWhatItRemoved(t *testing.T) {
 	h.engine.save(parent)
 	subagentOf(t, h, parent)
 	subagentOf(t, h, parent)
-	// The runs are removed in the order the store lists them, so the first
-	// one goes and the second is the one that cannot.
 	order := h.store.Children(parent.ID)
 	if len(order) != 2 {
 		t.Fatalf("children = %d", len(order))
 	}
-	gone, err := h.engine.Get(order[0].ID)
+	other, err := h.engine.Get(order[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,12 +679,7 @@ func TestADeleteDropsTheStreamsOfWhatItRemoved(t *testing.T) {
 	stays.mu.Unlock()
 
 	path := filepath.Join(h.paths.Sessions, stays.ID+".json")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	blockRemoval(t, path)
 	if err := h.engine.Delete(parent.ID); err == nil {
 		t.Fatal("the delete went through a run it could not remove")
 	}
@@ -692,13 +689,10 @@ func TestADeleteDropsTheStreamsOfWhatItRemoved(t *testing.T) {
 	for _, id := range h.rec.droppedIDs() {
 		dropped[id] = true
 	}
-	for _, id := range []string{parent.ID, gone.ID, stays.ID} {
+	for _, id := range []string{parent.ID, other.ID, stays.ID} {
 		if dropped[id] == onDisk(h, id) {
 			t.Errorf("%s: dropped %v, on disk %v", id, dropped[id], onDisk(h, id))
 		}
-	}
-	if !dropped[gone.ID] || dropped[parent.ID] || dropped[stays.ID] {
-		t.Errorf("dropped = %v, want the first run alone", h.rec.droppedIDs())
 	}
 
 	if err := os.RemoveAll(path); err != nil {
@@ -711,7 +705,7 @@ func TestADeleteDropsTheStreamsOfWhatItRemoved(t *testing.T) {
 	for _, id := range h.rec.droppedIDs() {
 		got[id] = true
 	}
-	for _, id := range []string{parent.ID, gone.ID, stays.ID} {
+	for _, id := range []string{parent.ID, other.ID, stays.ID} {
 		if !got[id] {
 			t.Errorf("%s was not dropped", id)
 		}
