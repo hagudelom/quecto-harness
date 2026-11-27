@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -525,7 +526,7 @@ func TestAFailedDirectCopyKeepsAnEditToItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.f.Close()
-	if err := fillNew(to, "note", read, 0600, log, false); err == nil {
+	if err := fillNew(to, "note", read, 0600, log, false, ""); err == nil {
 		t.Fatal("Expected a copy failure")
 	}
 	if got, err := os.ReadFile(path); err == nil {
@@ -630,5 +631,80 @@ func TestFailedCopySyncPreservesAnEarlierEdit(t *testing.T) {
 	}
 	if got := trashedFile(t, home, "note"); got != "edited" {
 		t.Fatalf("Recoverable contents = %q", got)
+	}
+}
+
+// A temporary file nothing touched after a copy failed before its final name
+// is removed, since its bytes are still in the source, and the trash stays
+// empty.
+func TestAnUntouchedTemporaryOfAFailedCopyIsRemoved(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "source")
+	from, to := openRoots(t, src, dst)
+	saved := syncCopy
+	t.Cleanup(func() { syncCopy = saved })
+	syncCopy = func(*os.File) error { return syscall.EIO }
+	if _, err := copyOne(from, to, "note", carryFile, &tempLog{}); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Copy error = %v", err)
+	}
+	for _, dir := range []string{dst, home} {
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("%s holds %d entries", dir, len(entries))
+		}
+	}
+}
+
+// A direct copy that fails partway, untouched since, is removed when its bytes
+// are the start of the file it was copied from.
+func TestAnUntouchedFailedDirectCopyIsRemoved(t *testing.T) {
+	home := useTrash(t)
+	dst := t.TempDir()
+	_, to := openRoots(t, t.TempDir(), dst)
+	writeFile(t, filepath.Join(dst, ".carry-source"), "source")
+	read := io.MultiReader(strings.NewReader("sou"), editingRead{func() {}})
+	log, err := openTemps(filepath.Join(t.TempDir(), "carry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.f.Close()
+	if err := fillNew(to, "note", read, 0600, log, false, ".carry-source"); err == nil {
+		t.Fatal("Expected a copy failure")
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "note")); !os.IsNotExist(err) {
+		t.Fatalf("The partial copy is still there: %v", err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("The trash holds %d entries", len(entries))
+	}
+}
+
+// A file put under a temporary name after it was found to be a second link
+// of its final name is not removed with it.
+func TestARedundantNameReplacedBeforeItsRemovalIsKept(t *testing.T) {
+	useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "work")
+	tmp := filepath.Join(dst, ".carry-123456789abc")
+	writeFile(t, tmp, "work")
+	if err := os.Link(tmp, filepath.Join(dst, "note")); err != nil {
+		t.Fatal(err)
+	}
+	temps := journal(t, tempEntry{Name: filepath.Base(tmp), ID: fileID(t, tmp), LinkName: "note"})
+	saved := beforeDrop
+	t.Cleanup(func() { beforeDrop = saved })
+	beforeDrop = func(string) {
+		if err := os.Remove(tmp); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, tmp, "someone else's file")
+	}
+	from, to := openRoots(t, src, dst)
+	kept, err := ClearCarry(from, to, temps)
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("Kept %v, %v", kept, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, kept[0])); err != nil || string(got) != "someone else's file" {
+		t.Fatalf("%s holds %q, %v", kept[0], got, err)
 	}
 }

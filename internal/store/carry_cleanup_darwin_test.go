@@ -60,7 +60,7 @@ func TestFailedDirectCopyKeepsPartialMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.f.Close()
-	if err := fillNew(to, name, read, 0600, log, false); err == nil {
+	if err := fillNew(to, name, read, 0600, log, false, ""); err == nil {
 		t.Fatal("Expected a copy failure")
 	}
 	names, err := InspectCarry(nil, to, log.f.Name())
