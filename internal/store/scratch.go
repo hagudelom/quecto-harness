@@ -523,6 +523,9 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 	return processTemps(from, to, path, true)
 }
 
+// ErrCarryDestination marks a read failure in the destination of an interrupted copy.
+var ErrCarryDestination = errors.New("could not read the copy destination")
+
 // InspectCarry lists unresolved names without changing the journal or its files.
 // With the destination unavailable, every outstanding name is reported.
 func InspectCarry(from, to *os.Root, path string) ([]string, error) {
@@ -574,19 +577,23 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			continue
 		}
 		if err != nil {
-			failed = err
-			continue
+			return nil, fmt.Errorf("%w: %w", ErrCarryDestination, err)
 		}
 		if e.Kept || !info.Mode().IsRegular() || FileID(info) != e.ID {
 			kept = append(kept, e.Name)
 			continue
 		}
-		if e.Partial && !matchesCopyPrefix(from, to, e.Name, info) {
-			// With nothing to check it against it may still be half written.
-			if from == nil {
-				kept = append(kept, e.Name)
+		if e.Partial {
+			match, err := matchesCopyPrefix(from, to, e.Name, info)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrCarryDestination, err)
 			}
-			continue
+			if !match {
+				if from == nil {
+					kept = append(kept, e.Name)
+				}
+				continue
+			}
 		}
 		if !clean {
 			continue
@@ -621,36 +628,40 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 
 // A partial file may have been edited in place since the copy stopped.
 // Only discard it if all its bytes can be recovered from the source.
-func matchesCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) bool {
+func matchesCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (bool, error) {
 	if from == nil || partial.Size() > carryFile {
-		return false
+		return false, nil
 	}
-	prefix := func(root *os.Root, expected os.FileInfo) ([]byte, bool) {
+	prefix := func(root *os.Root, expected os.FileInfo) ([]byte, error) {
 		info, err := root.Lstat(name)
 		if err != nil || !info.Mode().IsRegular() {
-			return nil, false
+			return nil, err
 		}
 		f, err := root.Open(name)
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		defer f.Close()
 		info, err = f.Stat()
 		if err != nil || !info.Mode().IsRegular() || (expected != nil && !os.SameFile(info, expected)) {
-			return nil, false
+			return nil, err
 		}
 		h := sha256.New()
-		_, err = io.CopyN(h, f, partial.Size())
-		return h.Sum(nil), err == nil
+		if _, err = io.CopyN(h, f, partial.Size()); err != nil {
+			return nil, err
+		}
+		return h.Sum(nil), nil
 	}
-	source, ok := prefix(from, nil)
-	if !ok {
-		return false
+	dest, err := prefix(to, partial)
+	if err != nil || dest == nil {
+		return false, err
 	}
-	dest, ok := prefix(to, partial)
+	source, _ := prefix(from, nil)
+	if !bytes.Equal(source, dest) {
+		return false, nil
+	}
 	now, err := to.Lstat(name)
-	return ok && bytes.Equal(source, dest) && err == nil && os.SameFile(partial, now) &&
-		partial.Size() == now.Size() && partial.ModTime().Equal(now.ModTime())
+	return err == nil && os.SameFile(partial, now) && partial.Size() == now.Size() && partial.ModTime().Equal(now.ModTime()), err
 }
 
 // errTooLarge is a file past what is left of the copy limits.

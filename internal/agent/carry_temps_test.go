@@ -350,3 +350,50 @@ func TestBodylessDeleteArchivesAnUnavailableDestination(t *testing.T) {
 	}
 	assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
 }
+
+func TestUnreadableDestinationCanBeConfirmed(t *testing.T) {
+	for _, which := range []string{"folder", "partial"} {
+		t.Run(which, func(t *testing.T) {
+			h := scratchHarness(t)
+			s, dir, left := cutOffCopy(t, h)
+			target, mode := h.project, os.FileMode(0700)
+			if which == "partial" {
+				target, mode = left[1], 0600
+			}
+			if err := os.Chmod(target, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(target, mode) })
+			probe := left[1]
+			if _, err := os.ReadFile(probe); !errors.Is(err, os.ErrPermission) {
+				t.Skip("Filesystem does not enforce the denied read")
+			}
+			p, err := h.engine.PreviewDelete(s.ID)
+			if err != nil || p.Carry == nil || !p.Carry.Unavailable || !slices.Equal(p.Carry.Names, []string{filepath.Base(left[0]), "new.txt"}) {
+				t.Fatalf("Preview = %+v, notice = %+v, error = %v", p, p.Carry, err)
+			}
+			var wire map[string]any
+			raw, err := json.Marshal(p.Carry)
+			if err != nil || json.Unmarshal(raw, &wire) != nil {
+				t.Fatal("Invalid copy notice")
+			}
+			record := h.engine.scratchLedger().Temps(dir) + ".kept.json"
+			if wire["recovery"] != record {
+				t.Fatalf("Recovery path = %v, want %s", wire["recovery"], record)
+			}
+			if err := h.engine.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(record)
+			if err != nil || !strings.Contains(string(data), "new.txt") {
+				t.Fatalf("Recovery record = %q, %v", data, err)
+			}
+			if err := os.Chmod(target, mode); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range left {
+				assertScratchNote(t, file, "ne")
+			}
+		})
+	}
+}

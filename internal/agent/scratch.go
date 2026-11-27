@@ -715,6 +715,7 @@ type CarryNotice struct {
 	Names         []string `json:"names,omitempty"`
 	Count         int      `json:"count"`
 	Unavailable   bool     `json:"unavailable,omitempty"`
+	Recovery      string   `json:"recovery,omitempty"`
 }
 
 type DeletionPreview struct {
@@ -749,65 +750,70 @@ func (e *Engine) PreviewDelete(id string) (DeletionPreview, error) {
 // recorded by the move. A completed move reports the names saved with it.
 func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 	s.mu.Lock()
-	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
+	from := carryFolder{s.LeftIn, s.LeftInID, s.leftInfo}
+	to := carryFolder{s.CarryTo, s.CarryToID, s.carryInfo}
 	c := s.Carried
-	fromSeen, toSeen := s.leftInfo, s.carryInfo
 	s.mu.Unlock()
-	if from == "" || to == "" {
+	if from.path == "" || to.path == "" {
 		return nil, nil
 	}
-	n := &CarryNotice{Destination: to, DestinationID: toID}
+	temps := e.scratchLedger().Temps(from.path)
+	n := &CarryNotice{Destination: to.path, DestinationID: to.id}
 	if c != nil {
-		if c.Interrupted == 0 {
-			return nil, nil
-		}
 		n.Names, n.Count, n.Unavailable = c.InterruptedNames, c.Interrupted, c.DestinationUnavailable
-		return n, nil
-	}
-	temps := e.scratchLedger().Temps(from)
-	if _, err := os.Lstat(temps); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	dst, err := os.OpenRoot(to)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+	} else {
+		if _, err := os.Lstat(temps); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
 			return nil, err
 		}
-		n.Unavailable = true
-	} else {
-		defer dst.Close()
-		info, err := dst.Stat(".")
+		names, err := checkPendingCarry(from, to, temps, clean)
+		if errors.Is(err, store.ErrCarryDestination) {
+			n.Unavailable = true
+			names, err = store.InspectCarry(nil, nil, temps)
+		}
 		if err != nil {
 			return nil, err
 		}
-		n.Unavailable = !matchesFolderInfo(info, toSeen, toID)
+		n.Names, n.Count = names, len(names)
+	}
+	if n.Count == 0 {
+		return nil, nil
 	}
 	if n.Unavailable {
-		n.Names, err = store.InspectCarry(nil, nil, temps)
-	} else {
-		var src *os.Root
-		if r, openErr := os.OpenRoot(from); openErr == nil {
-			defer r.Close()
-			if sameFolder(r, fromSeen, fromID) {
-				src = r
-			}
-		} else if !errors.Is(openErr, os.ErrNotExist) && !errors.Is(openErr, syscall.ENOTDIR) {
-			return nil, openErr
-		}
-		if clean {
-			n.Names, err = store.ClearCarry(src, dst, temps)
-		} else {
-			n.Names, err = store.InspectCarry(src, dst, temps)
-		}
+		n.Recovery = temps + ".kept.json"
 	}
-	if err != nil || len(n.Names) == 0 {
+	return n, nil
+}
+
+type carryFolder struct {
+	path, id string
+	seen     os.FileInfo
+}
+
+func checkPendingCarry(from, to carryFolder, temps string, clean bool) ([]string, error) {
+	dst, err := os.OpenRoot(to.path)
+	if err != nil {
+		return nil, store.ErrCarryDestination
+	}
+	defer dst.Close()
+	if !sameFolder(dst, to.seen, to.id) {
+		return nil, store.ErrCarryDestination
+	}
+	var src *os.Root
+	if r, err := os.OpenRoot(from.path); err == nil {
+		defer r.Close()
+		if sameFolder(r, from.seen, from.id) {
+			src = r
+		}
+	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 		return nil, err
 	}
-	n.Count = len(n.Names)
-	return n, nil
+	if clean {
+		return store.ClearCarry(src, dst, temps)
+	}
+	return store.InspectCarry(src, dst, temps)
 }
 
 // An explicit confirmation is checked before cleanup and against its result.
@@ -827,7 +833,7 @@ func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
 			if err != nil {
 				return err
 			}
-			return config.WriteAtomic(e.scratchLedger().Temps(s.LeftIn)+".kept.json", data, 0600)
+			return config.WriteAtomic(notice.Recovery, data, 0600)
 		}
 	}
 	return nil

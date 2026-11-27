@@ -38,7 +38,7 @@ export interface Project {
 
 export interface DeletionPreview {
   kept: string;
-  carry?: { destination: string; count: number; names?: string[]; unavailable?: boolean };
+  carry?: { destination: string; count: number; names?: string[]; unavailable?: boolean; recovery?: string };
   carry_token?: string;
 }
 

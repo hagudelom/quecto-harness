@@ -579,7 +579,7 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
     let copy = "";
     if (carry) {
       copy = carry.unavailable
-        ? ` The original destination, ${carry.destination}, is unavailable. The recorded names are kept for recovery.`
+        ? ` The original destination, ${carry.destination}, is unavailable. ${carry.recovery ? `The recovery list is saved in ${carry.recovery}.` : "The recorded names are kept for recovery."}`
         : ` The interrupted copy left ${carry.count} ${carry.count === 1 ? "file" : "files"} in ${carry.destination}.`;
     }
     const lead = changed ? `${changed} ` : "";
