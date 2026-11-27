@@ -296,7 +296,9 @@ func Open(dir string) (*Sessions, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
 	}
-	s.led = readLedger(filepath.Join(dir, ledgerFile))
+	if s.led, err = readLedger(filepath.Join(dir, ledgerFile)); err != nil {
+		return nil, err
+	}
 	parents := map[string]relation{}
 	for _, e := range entries {
 		if e.IsDir() || !namePattern.MatchString(e.Name()) {
@@ -401,22 +403,35 @@ func (s *Sessions) relate(sess *Session) error {
 	return nil
 }
 
-// readLedger reads the ledger, or starts an empty one where there is none or
-// it does not parse.
-func readLedger(path string) ledger {
+// readLedger reads the ledger, or starts an empty one where there is none. One
+// that does not parse is moved aside rather than written over, and one that
+// cannot be read is an error. Entries naming no session are dropped.
+func readLedger(path string) (ledger, error) {
 	var l ledger
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return l, nil
+	}
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("sessions/%s: %v: it is started again", ledgerFile, err)
-		}
-		return l
+		return l, fmt.Errorf("Read %s: %v: check the permissions on the file", path, err)
 	}
 	if err := json.Unmarshal(raw, &l); err != nil {
-		log.Printf("sessions/%s: %v: it is started again", ledgerFile, err)
-		return ledger{}
+		aside := path + ".unreadable"
+		if rerr := os.Rename(path, aside); rerr != nil {
+			return l, fmt.Errorf("Read %s: it is not valid JSON and cannot be moved aside: move or remove it", path)
+		}
+		log.Printf("sessions/%s: %v: moved to %s and started again", ledgerFile, err, filepath.Base(aside))
+		return ledger{}, nil
 	}
-	return l
+	for _, m := range []map[string]relation{l.Parents, l.Cleanup} {
+		for id, r := range m {
+			if !ValidID(id) || (r.Parent != "" && !ValidID(r.Parent)) {
+				log.Printf("sessions/%s: %q is not a session: the entry is dropped", ledgerFile, id)
+				delete(m, id)
+			}
+		}
+	}
+	return l, nil
 }
 
 // writeLedgerLocked saves the ledger. The caller holds ledMu.
@@ -437,20 +452,23 @@ func (s *Sessions) Pending(id string) bool {
 	return ok
 }
 
-// markPending records that the session's side folder is still to be removed.
-func (s *Sessions) markPending(id string) {
+// markPending records that the session's side folder is to be removed, before
+// anything is. A failed write records nothing.
+func (s *Sessions) markPending(id string) error {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
 	if _, ok := s.led.Cleanup[id]; ok {
-		return
+		return nil
 	}
 	if s.led.Cleanup == nil {
 		s.led.Cleanup = map[string]relation{}
 	}
 	s.led.Cleanup[id] = s.led.Parents[id]
 	if err := s.writeLedgerLocked(); err != nil {
-		log.Printf("sessions/%s: %v", ledgerFile, err)
+		delete(s.led.Cleanup, id)
+		return err
 	}
+	return nil
 }
 
 // settle drops the session's pending cleanup, and its launcher too once the
@@ -485,14 +503,14 @@ func (s *Sessions) retryCleanup(skip string) {
 		}
 		lock := s.lockFor(id)
 		lock.Lock()
-		var err error
 		_, statErr := os.Stat(s.path(id))
 		back := statErr == nil
-		if !back {
-			err = os.RemoveAll(s.filesDir(id))
+		done := back
+		if errors.Is(statErr, os.ErrNotExist) {
+			done = s.removeFolder(id) == nil
 		}
 		lock.Unlock()
-		if err != nil {
+		if !done {
 			continue
 		}
 		s.settle(id, !back)
@@ -503,6 +521,22 @@ func (s *Sessions) retryCleanup(skip string) {
 			s.mu.Unlock()
 		}
 	}
+}
+
+// removeFolder removes a session's side folder. Only a folder that is then
+// not there counts as removed.
+func (s *Sessions) removeFolder(id string) error {
+	if err := os.RemoveAll(s.filesDir(id)); err != nil {
+		return err
+	}
+	_, err := os.Lstat(s.filesDir(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = errors.New("it is still there")
+	}
+	return err
 }
 
 // List returns the sessions of one project, newest first, or every session
@@ -643,38 +677,51 @@ func (s *Sessions) SpillDir(id string) string {
 	return filepath.Join(s.filesDir(id), "spill")
 }
 
-// Delete removes the session file, then its side folder of saved tool output.
-// A folder that cannot be removed keeps the session indexed and is recorded,
-// so a later delete or the next start removes it.
+// Delete records the cleanup, then removes the session file and its side
+// folder of saved tool output. A folder that cannot be removed keeps the
+// session indexed and its cleanup recorded, for a later delete or the next
+// start.
 func (s *Sessions) Delete(id string) error {
 	s.retryCleanup(id)
 	lock := s.lockFor(id)
 	lock.Lock()
-	err := os.Remove(s.path(id))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		// The session is still there, so its side folder stays with it and
-		// the delete can be tried again.
+	_, statErr := os.Stat(s.path(id))
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		lock.Unlock()
+		return fmt.Errorf("Delete session %s: %w", id, statErr)
+	}
+	if statErr != nil && !s.Pending(id) {
+		lock.Unlock()
+		s.mu.Lock()
+		delete(s.index, id)
+		delete(s.locks, id)
+		s.mu.Unlock()
+		return ErrNotFound
+	}
+	if err := s.markPending(id); err != nil {
 		lock.Unlock()
 		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
-	missing := err != nil
-	rmErr := os.RemoveAll(s.filesDir(id))
+	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// The session is still there, so its side folder stays with it and
+		// the delete can be tried again.
+		lock.Unlock()
+		s.settle(id, false)
+		return fmt.Errorf("Delete session %s: %w", id, err)
+	}
+	rmErr := s.removeFolder(id)
 	lock.Unlock()
 	if rmErr != nil {
-		s.markPending(id)
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
 		return &fileError{kind: ErrLeftBehind, msg: fmt.Sprintf(
 			"Session %s is deleted, but its saved output in %s could not be removed: check the permissions on that folder, then delete the session again",
 			id, s.filesDir(id))}
 	}
-	was := s.settle(id, true)
+	s.settle(id, true)
 	s.mu.Lock()
 	delete(s.index, id)
 	delete(s.locks, id)
 	s.mu.Unlock()
-	if missing && !was {
-		return ErrNotFound
-	}
 	return nil
 }
 

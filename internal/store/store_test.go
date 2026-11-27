@@ -549,3 +549,108 @@ func TestALeftFolderIsRemovedLater(t *testing.T) {
 		})
 	}
 }
+
+// A delete whose cleanup cannot be recorded removes nothing: the session file
+// stays, and so does its place in the index.
+func TestADeleteThatCannotRecordItsCleanupKeepsTheSession(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := s.Save(sample(id, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	// A folder in the ledger's place fails its write.
+	if err := os.MkdirAll(filepath.Join(dir, ledgerFile, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(id); err == nil {
+		t.Fatal("the delete went through without its cleanup recorded")
+	}
+	if _, err := os.Stat(filepath.Join(dir, id+".json")); err != nil {
+		t.Errorf("the session file went: %v", err)
+	}
+	if !s.Has(id) {
+		t.Error("the session left the index")
+	}
+}
+
+// An id in the ledger that is not a session's is never used on disk.
+func TestALedgerIdThatIsNoSessionIsIgnored(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "sessions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(base, "victim.files")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	led := `{"cleanup":{"../victim":{"parent":"","project":""}},"parents":{"../x":{"parent":"sess_aaaaaaaaaaaaaaaa","project":"/p"}}}`
+	if err := os.WriteFile(filepath.Join(dir, ledgerFile), []byte(led), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("a folder outside the sessions went: %v", err)
+	}
+	if got := s.Family("sess_aaaaaaaaaaaaaaaa"); len(got) != 0 {
+		t.Errorf("family = %v, want nothing from a bad id", got)
+	}
+}
+
+// A ledger that cannot be read stops the start and is left as it was, and one
+// that does not parse is kept aside rather than written over.
+func TestALedgerThatCannotBeReadIsKept(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, child := NewID(), NewID()
+	if err := s.Save(sample(parent, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	run := sample(child, time.Now())
+	run.Parent = parent
+	if err := s.Save(run); err != nil {
+		t.Fatal(err)
+	}
+	// The run's file says what a rebuilt ledger would hold, so a ledger
+	// holding less shows whether it was written over.
+	path := filepath.Join(dir, ledgerFile)
+	want := []byte(`{"parents":{}}`)
+	if err := os.WriteFile(path, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Error("the start went on without the ledger")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(want) {
+		t.Errorf("the unreadable ledger was written over: %s", got)
+	}
+
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path + ".unreadable"); err != nil || string(got) != "{not json" {
+		t.Errorf("the ledger that did not parse = %q, %v, want it kept aside", got, err)
+	}
+}
