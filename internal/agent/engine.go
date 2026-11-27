@@ -928,17 +928,18 @@ func (e *Engine) Delete(id string) error {
 		return err
 	}
 	project, scratch := s.Where()
-	s.mu.Lock()
-	made, madeID := s.scratchInfo, s.ScratchID
-	s.mu.Unlock()
+	ordered := scratch && s.Parent == "" && e.orderRemoval(project, s.ID)
 	for i := len(family) - 1; i >= 0; i-- {
 		if err := e.deleteOne(family[i]); err != nil {
 			release(family[:i+1])
+			if ordered {
+				e.ledger().Withdraw(project)
+			}
 			return err
 		}
 	}
-	if scratch && s.Parent == "" {
-		e.removeScratch(project, made, madeID)
+	if ordered {
+		e.removeScratch(project)
 	}
 	return nil
 }

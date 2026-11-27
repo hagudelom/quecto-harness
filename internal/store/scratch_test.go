@@ -31,48 +31,86 @@ func TestMintScratchMakesAPrivateFolder(t *testing.T) {
 	}
 }
 
-// A sweep removes only folders no session holds, dated after it first ran,
-// once they have sat unused long enough.
-func TestSweepTakesOnlyOrphansPastTheirTime(t *testing.T) {
-	root := t.TempDir()
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	old := now.Add(-8 * 24 * time.Hour)
-	mk := func(name string, file bool, at time.Time) string {
+// A sweep removes a folder only on a removal order bound to the record made
+// with the folder, once its wait is over and while nothing in it changed. A
+// folder with no record, no order, an unreadable or mismatched one, or that a
+// session claims, is kept.
+func TestSweepTakesOnlyOrderedFolders(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	l := NewLedger(state, root, "1:1")
+	now := time.Now()
+	copied := now.Add(-8 * 24 * time.Hour)
+	mk := func(name string) string {
 		dir := filepath.Join(root, name)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if file {
-			f := filepath.Join(dir, "a.txt")
-			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			os.Chtimes(f, at, at)
-		}
-		os.Chtimes(dir, at, at)
+		writeFile(t, filepath.Join(dir, "a.txt"), "x")
+		os.Chtimes(filepath.Join(dir, "a.txt"), copied.Add(-time.Hour), copied.Add(-time.Hour))
+		os.Chtimes(dir, copied.Add(-time.Hour), copied.Add(-time.Hour))
 		return dir
 	}
-	held := mk("scratch-2026-12-01-aaaaaa", false, old)
-	emptyOld := mk("scratch-2026-12-01-bbbbbb", false, now.Add(-2*time.Hour))
-	emptyNew := mk("scratch-2026-12-01-cccccc", false, now.Add(-10*time.Minute))
-	fullOld := mk("scratch-2026-12-01-dddddd", true, old)
-	fullNew := mk("scratch-2026-12-01-eeeeee", true, now.Add(-24*time.Hour))
-	early := mk("scratch-2026-11-01-ffffff", false, old)
-	other := mk("projects", false, old)
+	owned := func(name, session string) string {
+		dir := mk(name)
+		info, _ := os.Lstat(dir)
+		if err := l.Own(dir, session, info); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	order := func(dir, session, reason string, at time.Time) {
+		if err := l.Order(dir, session, reason, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bare := mk("scratch-2026-12-01-aaaaaa")
+	unordered := owned("scratch-2026-12-01-bbbbbb", "s1")
+	deleted := owned("scratch-2026-12-01-cccccc", "s1")
+	order(deleted, "s1", RemoveDeleted, now)
+	waiting := owned("scratch-2026-12-01-dddddd", "s1")
+	order(waiting, "s1", RemoveCopied, now.Add(-time.Hour))
+	done := owned("scratch-2026-12-01-eeeeee", "s1")
+	order(done, "s1", RemoveCopied, copied)
+	changed := owned("scratch-2026-12-01-ffffff", "s1")
+	order(changed, "s1", RemoveCopied, copied)
+	os.Chtimes(filepath.Join(changed, "a.txt"), copied.Add(time.Hour), copied.Add(time.Hour))
+	claimed := owned("scratch-2026-12-01-111111", "s1")
+	order(claimed, "s1", RemoveDeleted, now)
+	unreadable := owned("scratch-2026-12-01-222222", "s1")
+	order(unreadable, "s1", RemoveDeleted, now)
+	writeFile(t, l.orderPath(unreadable), "{")
+	replaced := owned("scratch-2026-12-01-333333", "s1")
+	order(replaced, "s1", RemoveDeleted, now)
+	os.Rename(replaced, replaced+"-old")
+	mk(filepath.Base(replaced))
+	otherStore := mk("scratch-2026-12-01-444444")
+	other := NewLedger(state, root, "2:2")
+	oinfo, _ := os.Lstat(otherStore)
+	if other.Own(otherStore, "s1", oinfo) != nil || other.Order(otherStore, "s1", RemoveDeleted, now) != nil {
+		t.Fatal("the other store's records were not written")
+	}
+	if err := l.Order(unordered, "s2", RemoveDeleted, now); err == nil {
+		t.Error("an order was given for a session that does not own the folder")
+	}
 
-	removed := Sweep(root, []string{held}, since, now)
+	removed := l.Sweep([]string{claimed}, now)
 	gone := map[string]bool{}
 	for _, d := range removed {
 		gone[filepath.Base(d)] = true
 	}
-	for dir, want := range map[string]bool{held: false, emptyOld: true, emptyNew: false, fullOld: true, fullNew: false, early: false, other: false} {
+	for dir, want := range map[string]bool{
+		bare: false, unordered: false, deleted: true, waiting: false, done: true,
+		changed: false, claimed: false, unreadable: false, replaced: false, otherStore: false,
+	} {
 		if gone[filepath.Base(dir)] != want {
 			t.Errorf("%s removed = %v, want %v", filepath.Base(dir), !want, want)
 		}
 		if _, err := os.Stat(dir); (err == nil) == want {
 			t.Errorf("%s on disk after the sweep = %v", filepath.Base(dir), err == nil)
 		}
+	}
+	if _, err := os.Stat(l.ownerPath(done)); !os.IsNotExist(err) {
+		t.Errorf("the records of a removed folder were kept: %v", err)
 	}
 }
 
@@ -256,8 +294,7 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	}
 	cinfo, _ := os.Lstat(claimed)
 	writeFile(t, claimed+".id", FileID(cinfo))
-	now := time.Now()
-	Sweep(root, []string{claimed}, now.Add(-30*24*time.Hour), now)
+	FinishRemovals(root, []string{claimed})
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
 		t.Errorf("a removal cut short was not finished: %v", err)
 	}
@@ -324,8 +361,7 @@ func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
 		t.Fatalf("identity files = %v, want the one kept for a retry", ids)
 	}
 	os.Chmod(strings.TrimSuffix(ids[0], ".id"), 0o700)
-	now := time.Now()
-	Sweep(root, nil, now.Add(-30*24*time.Hour), now)
+	FinishRemovals(root, nil)
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Errorf("the root still holds %d entries after the sweep", len(left))
 	}

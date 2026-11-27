@@ -176,6 +176,7 @@ interface WireSummary {
   updated?: string;
   parent?: string;
   scratch?: boolean;
+  kept?: string;
 }
 
 interface WireToolCall {
@@ -496,6 +497,7 @@ function toSession(s: WireSummary): Session {
     parent: s.parent ?? "",
     children: [],
     scratch: s.scratch === true,
+    kept: s.kept ?? "",
   };
 }
 
@@ -582,6 +584,7 @@ function toPermission(p: WirePermission, outcome: string | null, fallback = ""):
     of the folder the harness made did. */
 function movedText(meta: Record<string, unknown>): string {
   const to = typeof meta.to === "string" ? meta.to : "";
+  const from = typeof meta.from === "string" ? meta.from : "";
   if (typeof meta.error === "string") return `Not moved to ${to}: ${meta.error}`;
   const parts = [`Moved to ${to}`];
   const n = (key: string) => (typeof meta[key] === "number" ? (meta[key] as number) : 0);
@@ -589,6 +592,7 @@ function movedText(meta: Record<string, unknown>): string {
     parts.push("nothing copied: the folder it came from was gone");
   } else if (typeof meta.reason === "string" && meta.reason !== "") {
     parts.push(`nothing copied: ${meta.reason}`);
+    if (from) parts.push(`the files stay in ${from}`);
   } else if ("copied" in meta) {
     parts.push(`copied ${n("copied")} ${n("copied") === 1 ? "file" : "files"}`);
     if (n("there")) parts.push(`kept ${n("there")} the folder already had`);
@@ -596,6 +600,8 @@ function movedText(meta: Record<string, unknown>): string {
     if (n("held")) parts.push(`left ${n("held")} links or repository folders`);
     if (n("dependencies")) parts.push(`left ${n("dependencies")} dependency folders`);
     if (meta.stopped === true) parts.push("stopped at the size limit");
+    const partial = n("there") || n("failed") || n("held") || n("dependencies") || meta.stopped === true;
+    if (partial && from) parts.push(`the rest stays in ${from}`);
   }
   return parts.join(", ");
 }

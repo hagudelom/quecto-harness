@@ -566,11 +566,10 @@ func TestADeleteLeavesAFolderPutInPlaceOfTheScratch(t *testing.T) {
 	if err := h.engine.Delete(s.ID); err != nil {
 		t.Fatal(err)
 	}
-	// It is kept, aside under a private name, rather than put back under a
-	// name something else may hold by now.
-	kept, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), ".removal-*", "theirs.txt"))
-	if len(kept) != 1 {
-		t.Errorf("the folder put in its place was not kept whole: %v", kept)
+	// Its identity is not the one recorded when the folder was made, so it is
+	// not moved or touched.
+	if _, err := os.Stat(filepath.Join(dir, "theirs.txt")); err != nil {
+		t.Errorf("the folder put in its place was not kept whole: %v", err)
 	}
 }
 

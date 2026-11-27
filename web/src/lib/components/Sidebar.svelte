@@ -265,7 +265,9 @@
                   body:
                     path === NO_FOLDER
                       ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
-                      : "Its transcript is removed from disk. This cannot be undone.",
+                      : session.kept
+                        ? `Its transcript is removed from disk. This cannot be undone. Files the move to this project did not copy stay in ${session.kept}, which is not removed.`
+                        : "Its transcript is removed from disk. This cannot be undone.",
                   confirmLabel: "Delete",
                 });
                 if (ok) await deleteSession(session.id);

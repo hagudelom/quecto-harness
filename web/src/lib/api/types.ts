@@ -52,6 +52,9 @@ export interface Session {
   /** Set for a conversation started without a project, whose project is a
       folder the harness made for it and never shows. */
   scratch: boolean;
+  /** The folder a move left with files it did not copy, which stays when the
+      conversation is deleted. Empty when there is none. */
+  kept?: string;
 }
 
 /** One subagent run, as its launcher lists it. */

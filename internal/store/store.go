@@ -248,6 +248,23 @@ type Carried struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Complete reports whether the copy brought every file across, so the folder
+// it came from holds nothing the new one lacks.
+func (c *Carried) Complete() bool {
+	return c != nil && c.There == 0 && c.Failed == 0 && c.Held == 0 && c.Dependencies == 0 &&
+		!c.Stopped && !c.Gone && c.Reason == ""
+}
+
+// Keeps is the scratch folder a move left that holds files the move did not
+// copy, or whose copy has not run, and which is kept after the conversation is
+// deleted. Empty when there is none.
+func (s *Session) Keeps() string {
+	if s.LeftIn == "" || s.Parent != "" || s.Carried.Complete() || (s.Carried != nil && s.Carried.Gone) {
+		return ""
+	}
+	return s.LeftIn
+}
+
 // ContextBase is the estimated token cost of the three parts of a prompt that
 // never change: the system message, the project's rules inside it and the tool
 // schemas. It is a character-count estimate rather than a measurement, so a
@@ -278,12 +295,17 @@ type Summary struct {
 	Scratch bool   `json:"scratch,omitempty"`
 	Pending string `json:"-"`
 	LeftIn  string `json:"-"`
+	// Kept is the folder that stays when the conversation is deleted.
+	Kept string `json:"kept,omitempty"`
 }
 
 // Sessions is the on-disk session set. One mutex per session id, so two
 // sessions never serialise against each other.
 type Sessions struct {
 	dir string
+	// id is the identity of dir when it was opened, which the records of
+	// scratch folders made for these sessions are bound to.
+	id string
 
 	mu    sync.RWMutex
 	index map[string]Summary
@@ -308,6 +330,9 @@ func Open(dir string) (*Sessions, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
+	}
+	if info, err := os.Stat(dir); err == nil {
+		s.id = FileID(info)
 	}
 	for _, e := range entries {
 		if e.IsDir() || !namePattern.MatchString(e.Name()) {
@@ -341,6 +366,10 @@ func readSession(path string) (*Session, int64, error) {
 	}
 	return &sess, int64(len(raw)), nil
 }
+
+// Identity is the identity of the session folder when it was opened, empty
+// where the system gives none.
+func (s *Sessions) Identity() string { return s.id }
 
 // List returns the sessions of one project, newest first, or every session
 // when project is empty. Subagent runs stay out of the listing; Children is
@@ -603,6 +632,7 @@ func summarise(sess *Session, size int64) Summary {
 		Scratch:  sess.Scratch,
 		Pending:  sess.Pending,
 		LeftIn:   sess.LeftIn,
+		Kept:     sess.Keeps(),
 	}
 }
 

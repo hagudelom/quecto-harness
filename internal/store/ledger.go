@@ -1,0 +1,219 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
+)
+
+// Reasons a removal order gives. A folder whose conversation was deleted goes
+// at the next chance; one whose files were all copied out waits sweepFull
+// from the copy.
+const (
+	RemoveDeleted = "deleted"
+	RemoveCopied  = "copied"
+)
+
+// sweepFull is how long a folder whose files were all copied stays after the
+// copy, for a change of mind.
+const sweepFull = 7 * 24 * time.Hour
+
+// ScratchOwner is written when a scratch folder is made: the folder, the
+// session it was made for, its identity then, and the session store.
+type ScratchOwner struct {
+	Folder  string    `json:"folder"`
+	Session string    `json:"session"`
+	ID      string    `json:"id"`
+	Store   string    `json:"store"`
+	Made    time.Time `json:"made"`
+}
+
+// RemovalOrder is the owner's leave to remove its folder, bound to the same
+// folder, session, identity and store as the owner record. At is when it was
+// given; nothing under the folder may have changed after it.
+type RemovalOrder struct {
+	Folder  string    `json:"folder"`
+	Session string    `json:"session"`
+	ID      string    `json:"id"`
+	Store   string    `json:"store"`
+	Reason  string    `json:"reason"`
+	At      time.Time `json:"at"`
+}
+
+// Ledger keeps the owner records and removal orders of the scratch folders in
+// root, in dir under the state home, which no tool reaches. store is the
+// identity of the session store the records belong to.
+type Ledger struct {
+	dir, root, store string
+}
+
+// NewLedger returns the ledger for the scratch folders in root.
+func NewLedger(dir, root, store string) *Ledger {
+	return &Ledger{dir: dir, root: root, store: store}
+}
+
+func (l *Ledger) ownerPath(folder string) string {
+	return filepath.Join(l.dir, filepath.Base(folder)+".owner.json")
+}
+
+func (l *Ledger) orderPath(folder string) string {
+	return filepath.Join(l.dir, filepath.Base(folder)+".remove.json")
+}
+
+// Own records that folder, as info shows it, was made for session.
+func (l *Ledger) Own(folder, session string, info os.FileInfo) error {
+	if !scratchName.MatchString(filepath.Base(folder)) {
+		return fmt.Errorf("%s is not a scratch folder", folder)
+	}
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", l.dir, err)
+	}
+	return writeJSON(l.ownerPath(folder), ScratchOwner{
+		Folder: folder, Session: session, ID: FileID(info), Store: l.store, Made: time.Now().UTC(),
+	})
+}
+
+// Order gives the sweep leave to remove folder, for session, which must be
+// the one its owner record names. A folder with no owner record gets none.
+func (l *Ledger) Order(folder, session, reason string, at time.Time) error {
+	owner, err := l.owner(folder)
+	if err != nil {
+		return err
+	}
+	if owner.Session != session {
+		return fmt.Errorf("%s was made for session %s, not %s", folder, owner.Session, session)
+	}
+	return writeJSON(l.orderPath(folder), RemovalOrder{
+		Folder: folder, Session: session, ID: owner.ID, Store: owner.Store, Reason: reason, At: at.UTC(),
+	})
+}
+
+// Withdraw takes back a removal order, so the folder is kept.
+func (l *Ledger) Withdraw(folder string) error {
+	if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Forget removes both records of a folder that is gone.
+func (l *Ledger) Forget(folder string) {
+	if l.Withdraw(folder) == nil {
+		os.Remove(l.ownerPath(folder))
+	}
+}
+
+func (l *Ledger) owner(folder string) (ScratchOwner, error) {
+	var o ScratchOwner
+	err := readJSON(l.ownerPath(folder), &o)
+	if err == nil && o.Folder != folder {
+		err = fmt.Errorf("the owner record of %s names %s", folder, o.Folder)
+	}
+	return o, err
+}
+
+// Remove removes folder now if its removal order holds: it is bound to the
+// folder's owner record and to this store, its wait is over, the folder has
+// the identity recorded when it was made, and nothing under it changed after
+// the order. Otherwise the folder is kept and the reason returned.
+func (l *Ledger) Remove(folder string, now time.Time) error {
+	owner, err := l.owner(folder)
+	if err != nil {
+		return fmt.Errorf("no owner record: %w", err)
+	}
+	var order RemovalOrder
+	if err := readJSON(l.orderPath(folder), &order); err != nil {
+		return fmt.Errorf("no removal order: %w", err)
+	}
+	switch {
+	case l.store == "" || owner.ID == "":
+		return errors.New("the folder's identity is not known")
+	case order.Folder != owner.Folder || order.Session != owner.Session || order.ID != owner.ID:
+		return errors.New("the removal order is not bound to the owner record")
+	case order.Store != l.store || owner.Store != l.store:
+		return errors.New("the records belong to another session store")
+	}
+	switch order.Reason {
+	case RemoveDeleted:
+	case RemoveCopied:
+		if now.Sub(order.At) < sweepFull {
+			return errors.New("the wait after the copy is not over")
+		}
+	default:
+		return fmt.Errorf("the removal order gives no known reason")
+	}
+	info, err := os.Lstat(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		l.Forget(folder)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || FileID(info) != owner.ID {
+		return errors.New("the folder is not the one that was made")
+	}
+	if latest, ok := newest(folder); !ok || latest.After(order.At) {
+		return errors.New("the folder changed after its removal was ordered")
+	}
+	if err := RemoveAside(l.root, folder, owner.ID); err != nil {
+		return err
+	}
+	l.Forget(folder)
+	return nil
+}
+
+// Sweep removes the folders whose removal orders hold and that no session
+// claims, and returns them. A folder with no order is never taken.
+func (l *Ledger) Sweep(claims []string, now time.Time) []string {
+	held := map[string]bool{}
+	for _, c := range claims {
+		held[filepath.Clean(c)] = true
+		held[config.ResolveLinks(c)] = true
+	}
+	entries, err := os.ReadDir(l.dir)
+	if err != nil {
+		return nil
+	}
+	var removed []string
+	for _, e := range entries {
+		base, ok := strings.CutSuffix(e.Name(), ".remove.json")
+		if !ok || !scratchName.MatchString(base) {
+			continue
+		}
+		var owner ScratchOwner
+		if err := readJSON(filepath.Join(l.dir, base+".owner.json"), &owner); err != nil ||
+			filepath.Base(owner.Folder) != base || held[filepath.Clean(owner.Folder)] {
+			continue
+		}
+		if err := l.Remove(owner.Folder, now); err == nil {
+			removed = append(removed, owner.Folder)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("%s is kept: %v", owner.Folder, err)
+		}
+	}
+	return removed
+}
+
+func writeJSON(path string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return config.WriteAtomic(path, append(data, '\n'), 0o600)
+}
+
+func readJSON(path string, v any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, v)
+}

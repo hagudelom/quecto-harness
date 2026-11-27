@@ -50,11 +50,19 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	}
 	s := newSession(store.NewID(), dir, a.ID, a.Model, e.cfg.Config().Toolset)
 	s.Scratch, s.ScratchID, s.scratchInfo = true, store.FileID(info), info
+	// The owner is on record before the session, so no folder a session
+	// names lacks one.
+	ledger := e.ledger()
+	if err := ledger.Own(dir, s.ID, info); err != nil {
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("Record the folder made for the conversation: %w", err)
+	}
 	s.mu.Lock()
 	doc := s.doc()
 	s.mu.Unlock()
 	if err := e.store.Save(doc); err != nil {
 		os.RemoveAll(dir)
+		ledger.Forget(dir)
 		return nil, err
 	}
 	e.mu.Lock()
@@ -89,19 +97,30 @@ func (e *Engine) claims() ([]string, bool) {
 	return claims, ok
 }
 
-// removeScratch deletes the scratch folder a deleted conversation worked in,
-// when it is still the folder made for it: the one this process saw, or the
-// one with the identity kept. It is left while any session names it, while a
-// session file cannot be read, since that one may, and when it cannot be
-// confirmed as the same folder.
-func (e *Engine) removeScratch(dir string, made os.FileInfo, madeID string) {
+// ledger is the record of who made each scratch folder and which may go.
+func (e *Engine) ledger() *store.Ledger {
+	return store.NewLedger(filepath.Join(e.cfg.Paths().Home, "scratch-owners"), e.scratch, e.store.Identity())
+}
+
+// orderRemoval records that the scratch folder dir, made for session id, may
+// be removed. It is written before the session record goes, so a crash in
+// between leaves the folder held by the record rather than unexplained.
+func (e *Engine) orderRemoval(dir, id string) bool {
 	if !store.IsScratch(e.scratch, dir) {
-		return
+		return false
 	}
-	id := madeID
-	if made != nil {
-		id = store.FileID(made)
+	if err := e.ledger().Order(dir, id, store.RemoveDeleted, time.Now()); err != nil {
+		log.Printf("%s is kept: %v", dir, err)
+		return false
 	}
+	return true
+}
+
+// removeScratch removes the scratch folder a deleted conversation worked in,
+// on the removal order written for it. It is left while any session names
+// it, while a session file cannot be read, since that one may, and when the
+// order does not hold.
+func (e *Engine) removeScratch(dir string) {
 	claims, ok := e.claims()
 	if !ok {
 		log.Printf("%s is left behind: a session file could not be read", dir)
@@ -112,9 +131,7 @@ func (e *Engine) removeScratch(dir string, made os.FileInfo, madeID string) {
 			return
 		}
 	}
-	// The folder is checked once it is out of the way, so one put under its
-	// name meanwhile is never the one removed.
-	if err := store.RemoveAside(e.scratch, dir, id); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := e.ledger().Remove(dir, time.Now()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("%s: %v: the folder is left behind", dir, err)
 	}
 }
@@ -153,31 +170,12 @@ func (e *Engine) sweepOnce(now time.Time) []string {
 		log.Printf("Scratch sweep skipped: a session file could not be read")
 		return nil
 	}
-	since, err := e.sweepSince(now)
-	if err != nil {
-		log.Printf("Scratch sweep skipped: %v", err)
-		return nil
-	}
-	removed := store.Sweep(e.scratch, claims, since, now)
+	removed := e.ledger().Sweep(claims, now)
+	removed = append(removed, store.FinishRemovals(e.scratch, claims)...)
 	if len(removed) > 0 {
 		log.Printf("Scratch sweep removed %d folders", len(removed))
 	}
 	return removed
-}
-
-// sweepSince is when the harness first swept, kept in the state folder. A
-// folder dated before it is not one this session store has known about.
-func (e *Engine) sweepSince(now time.Time) (time.Time, error) {
-	path := filepath.Join(e.cfg.Paths().Home, "scratch-known-since")
-	if raw, err := os.ReadFile(path); err == nil {
-		return time.Parse(time.RFC3339, strings.TrimSpace(string(raw)))
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, err
-	}
-	if err := config.WriteAtomic(path, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
-		return time.Time{}, err
-	}
-	return now, nil
 }
 
 // parseDirectoryArgs reads the path change_directory or request_directory
@@ -411,6 +409,13 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 	if err == nil && !e.cfg.HasProject(real) {
 		_, err = e.cfg.AddProject(real)
 	}
+	// An order left by a delete that did not finish no longer holds once the
+	// folder is left: it is kept until a copy shows nothing stays in it.
+	if project, scratch := s.Where(); err == nil && scratch {
+		if werr := e.ledger().Withdraw(project); werr != nil {
+			err = fmt.Errorf("keep %s: %w", project, werr)
+		}
+	}
 	s.mu.Lock()
 	before := s.moveState()
 	if err != nil {
@@ -463,6 +468,8 @@ func (e *Engine) carry(s *Session) bool {
 		return false
 	}
 	c := store.Carried{To: to}
+	// Anything in the folder changed after this is not in the copy.
+	began := time.Now()
 	retry := func(err error) bool {
 		e.publish(s.ID, ev("error", map[string]any{"kind": "move",
 			"message": "The files of this conversation's earlier folder were not copied yet: " + err.Error() + ". The copy is tried again before the next turn."}))
@@ -498,7 +505,7 @@ func (e *Engine) carry(s *Session) bool {
 	before := s.moveState()
 	s.Carried = &c
 	s.leftInfo, s.carryInfo = nil, nil
-	s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: movedMeta(&c)})
+	s.appendEntry(store.Entry{Kind: "moved", Role: "system", Visible: true, Meta: movedMeta(&c, from)})
 	s.mu.Unlock()
 	if err := e.commit(s); err != nil {
 		s.mu.Lock()
@@ -507,6 +514,13 @@ func (e *Engine) carry(s *Session) bool {
 		s.mu.Unlock()
 		e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": err.Error()}))
 		return false
+	}
+	// Only a folder whose every file is now in the new one may go, and only
+	// after the wait. One that keeps anything stays until the person acts.
+	if c.Complete() {
+		if err := e.ledger().Order(from, s.ID, store.RemoveCopied, began); err != nil {
+			log.Printf("%s is kept: %v", from, err)
+		}
 	}
 	return true
 }
@@ -525,11 +539,11 @@ func sameFolder(r *os.Root, seen os.FileInfo, id string) bool {
 	return id != "" && store.FileID(now) == id
 }
 
-// movedMeta is what the transcript shows of a move out of a scratch folder.
-// Every key is written, zero or not, and the counts stay integers.
-func movedMeta(c *store.Carried) map[string]any {
+// movedMeta is what the transcript shows of a move out of a scratch folder
+// from. Every key is written, zero or not, and the counts stay integers.
+func movedMeta(c *store.Carried, from string) map[string]any {
 	return map[string]any{
-		"to": c.To, "copied": c.Copied, "there": c.There, "failed": c.Failed,
+		"to": c.To, "from": from, "copied": c.Copied, "there": c.There, "failed": c.Failed,
 		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped, "gone": c.Gone, "reason": c.Reason,
 	}
 }

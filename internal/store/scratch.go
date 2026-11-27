@@ -183,23 +183,10 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// Sweep limits. An empty folder no conversation holds goes after an hour, one
-// with files after a week in which nothing in it changed.
-const (
-	sweepEmpty = time.Hour
-	sweepFull  = 7 * 24 * time.Hour
-)
-
-// sweepGrace is how long after the first sweep a folder's date has to be for
-// the sweep to take it.
-const sweepGrace = 24 * time.Hour
-
-// Sweep removes the scratch folders in root that no session claims and that
-// have sat unused long enough. A folder is only taken when its name dates it
-// more than a day after since, the time the harness first swept, so folders
-// from a session store it never knew are left alone. It returns the folders
-// it removed.
-func Sweep(root string, claims []string, since, now time.Time) []string {
+// FinishRemovals finishes the removals RemoveAside began and a crash or a
+// failed check cut short, for the folders whose identity was written down
+// beside them, and returns them. A folder a session claims is left.
+func FinishRemovals(root string, claims []string) []string {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil
@@ -216,38 +203,10 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 	var removed []string
 	for _, e := range entries {
 		dir := filepath.Join(real, e.Name())
-		// A removal cut short is finished, for the folder whose identity was
-		// written down before it was moved.
-		if removalName.MatchString(e.Name()) && e.IsDir() && !held[dir] {
-			if id, err := os.ReadFile(dir + ".id"); err == nil && len(id) > 0 && purge(dir, string(id)) == nil {
-				removed = append(removed, dir)
-			}
+		if !removalName.MatchString(e.Name()) || !e.IsDir() || held[dir] {
 			continue
 		}
-		m := scratchName.FindStringSubmatch(e.Name())
-		if m == nil || held[dir] {
-			continue
-		}
-		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		made, err := time.Parse(scratchDate, m[1])
-		if err != nil || !made.After(since.Add(sweepGrace)) || made.After(now) {
-			continue
-		}
-		inside, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		if len(inside) == 0 {
-			if now.Sub(info.ModTime()) < sweepEmpty {
-				continue
-			}
-		} else if latest, ok := newest(dir); !ok || now.Sub(latest) < sweepFull {
-			continue
-		}
-		if err := RemoveAside(real, dir, FileID(info)); err == nil {
+		if id, err := os.ReadFile(dir + ".id"); err == nil && len(id) > 0 && purge(dir, string(id)) == nil {
 			removed = append(removed, dir)
 		}
 	}
