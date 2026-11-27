@@ -301,10 +301,16 @@
     return (stored?.tools ?? []).map((t) => ({ name: t, description: "" }));
   });
 
+  /** Whether a list of the server's tools is known, even an empty one. */
+  const listed = $derived.by(() => {
+    const p: McpProbe | null = probe;
+    return (!!p?.ok && !!p.tools) || !!stored?.tools.length || stored?.state === "running";
+  });
+
   /** The offered tools, and those of them that run without asking. Before any
       list is known, the saved allowlist stands in for both. */
   const offeredNames = $derived(
-    tools.length ? tools.map((t) => t.name).filter(offered) : (draft?.allow ?? []).filter(offered),
+    listed ? tools.map((t) => t.name).filter(offered) : (draft?.allow ?? []).filter(offered),
   );
   const unasked = $derived(offeredNames.filter((t) => draft?.allow.includes(t)).length);
 
