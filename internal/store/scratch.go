@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"time"
@@ -284,7 +285,8 @@ const (
 )
 
 // dependencyDirs are folders a package manager fills, which a move leaves
-// behind rather than copy.
+// behind rather than copy when they sit at the top of the folder. Deeper down
+// a folder of that name is the project's own and is copied.
 var dependencyDirs = map[string]bool{"node_modules": true, ".venv": true, "vendor": true}
 
 // repoNames are repository metadata, a folder or, in a linked worktree, a
@@ -334,7 +336,7 @@ func CarryRoots(from, to *os.Root) (Carried, error) {
 				return fs.SkipDir
 			}
 			return nil
-		case d.IsDir() && dependencyDirs[d.Name()]:
+		case d.IsDir() && dependencyDirs[d.Name()] && path.Dir(rel) == ".":
 			c.Dependencies++
 			return fs.SkipDir
 		case d.IsDir():
