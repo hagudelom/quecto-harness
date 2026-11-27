@@ -135,14 +135,11 @@ func (r *Runner) isHidden(dir string) bool {
 	if within(r.Hidden, dir) {
 		return true
 	}
-	id := r.hiddenID
-	if id == nil {
-		// Read again rather than fall back to the name alone; a folder that
-		// still cannot be read holds nothing to reach.
-		var err error
-		if id, err = os.Stat(r.Hidden); err != nil {
-			return false
-		}
+	// The identity is read on every check, since the folder can be replaced
+	// during a turn. One that cannot be read holds nothing to reach.
+	id, err := os.Stat(r.Hidden)
+	if err != nil {
+		return false
 	}
 	info, err := os.Stat(dir)
 	return err == nil && os.SameFile(info, id)

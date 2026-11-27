@@ -126,3 +126,27 @@ func TestARootInAnotherCasingSkipsTheState(t *testing.T) {
 		t.Errorf("FindFiles = %v, want the state folder skipped", found)
 	}
 }
+
+// A state folder replaced after the runner was made is caught by another
+// casing all the same.
+func TestAReplacedStateFolderIsStillCaughtByAnotherCasing(t *testing.T) {
+	base, state := caseBlind(t)
+	r, err := NewRunner(base, config.Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Hide(state)
+	if err := os.RemoveAll(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "token"), []byte("needle token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arg, _ := json.Marshal(map[string]string{"path": ".QUECTO-HARNESS/token"})
+	if _, err := r.ReadFile(context.Background(), arg); err == nil || !strings.Contains(err.Error(), "state folder") {
+		t.Errorf("read of the replaced folder in another casing = %v, want it refused", err)
+	}
+}
