@@ -361,6 +361,9 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 			return Rendered{}, cctx.Err()
 		}
 		if client, err = in.ensure(cctx, m); err != nil {
+			if cctx.Err() != nil {
+				return Rendered{}, cctx.Err()
+			}
 			return Rendered{}, fmt.Errorf("MCP server %s is %w: %s", server, ErrNotRunning, err)
 		}
 		res, err = client.CallTool(cctx, tool, args)

@@ -408,3 +408,27 @@ func TestHTTPEndedSessionOnANotification(t *testing.T) {
 		t.Error("the client did not mark the session ended")
 	}
 }
+
+// Once the session is known to be ended, nothing more goes out on it: a
+// request would otherwise reach the server with no session id.
+func TestHTTPSendsNothingOnAnEndedSession(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	spec := HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}
+	tr, err := newHTTP(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	tr.mu.Lock()
+	tr.session = "sess-1"
+	tr.mu.Unlock()
+	h.mu.Lock()
+	h.session = "other"
+	h.mu.Unlock()
+	if err := tr.Send(context.Background(), []byte(`{"jsonrpc":"2.0","method":"notifications/x"}`)); !errors.Is(err, errSessionExpired) {
+		t.Fatalf("first send = %v", err)
+	}
+	if err := tr.Send(context.Background(), []byte(`{"jsonrpc":"2.0","id":9,"method":"ping"}`)); !errors.Is(err, errSessionExpired) {
+		t.Errorf("a send after the session ended = %v, want it refused before going out", err)
+	}
+}

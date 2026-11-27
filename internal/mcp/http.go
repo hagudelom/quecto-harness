@@ -41,6 +41,10 @@ type httpTransport struct {
 	session string
 	version string
 	closed  bool
+	// expired is set once the server answered that it no longer knows the
+	// session. Nothing more is sent on it: without its id a request would
+	// reach the server as a stranger's.
+	expired bool
 }
 
 func newHTTP(spec HTTPSpec) (*httpTransport, error) {
@@ -71,6 +75,10 @@ func (h *httpTransport) Send(ctx context.Context, frame []byte) error {
 	if h.closed {
 		h.mu.Unlock()
 		return ErrClosed
+	}
+	if h.expired {
+		h.mu.Unlock()
+		return errSessionExpired
 	}
 	h.wg.Add(1)
 	session, version := h.session, h.version
@@ -106,7 +114,7 @@ func (h *httpTransport) Send(ctx context.Context, frame []byte) error {
 			// for it.
 			h.mu.Lock()
 			if h.session == session {
-				h.session = ""
+				h.session, h.expired = "", true
 			}
 			h.mu.Unlock()
 		}
