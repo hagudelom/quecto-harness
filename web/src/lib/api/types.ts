@@ -39,6 +39,8 @@ export interface Project {
 export interface TrashFailure {
   path: string;
   reason: string;
+  /** The folder's removal was called off rather than refused. */
+  kept?: boolean;
 }
 
 export interface DeletionPreview {

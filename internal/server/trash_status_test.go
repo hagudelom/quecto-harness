@@ -185,3 +185,48 @@ func TestStorageSkipsDamagedFolderRecords(t *testing.T) {
 		})
 	}
 }
+
+// A folder edited after its removal was ordered stays, and Storage names it
+// for as long as it is there, after the order is settled.
+func TestStorageNamesAFolderKeptForAChangeAfterItsOrder(t *testing.T) {
+	f := newFixture(t)
+	root := t.TempDir()
+	f.engine.SetScratchRoot(root)
+	ledger := store.NewScratchLedger(filepath.Join(f.cfg.Paths().Home, "scratch-owners"), root, f.srv.store.Identity())
+	now := time.Now()
+	dir, err := store.MintScratch(root, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Own(dir, "session", info); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Order(dir, "session", store.RemoveDeleted, "", now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, filepath.Join(dir, "doc"), "written after the order")
+	for _, later := range []time.Time{now.AddDate(1, 0, 0), now.AddDate(2, 0, 0)} {
+		if moved := ledger.Sweep(nil, later); len(moved) != 0 {
+			t.Fatalf("Moved %v", moved)
+		}
+		w := f.do(t, "GET", "/api/storage", nil)
+		failures, _ := decode(t, w)["trash_failures"].([]any)
+		if len(failures) != 1 {
+			t.Fatalf("Storage = %d %s", w.Code, w.Body)
+		}
+		kept := failures[0].(map[string]any)
+		if reason, _ := kept["reason"].(string); kept["path"] != dir || kept["kept"] != true || !strings.Contains(reason, "changed") {
+			t.Fatalf("Kept folder = %v", kept)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.cfg.Paths().Home, "scratch-owners", filepath.Base(dir)+".remove.json")); !os.IsNotExist(err) {
+		t.Fatalf("The order outlived the change: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "doc")); err != nil || string(got) != "written after the order" {
+		t.Fatalf("Kept contents = %q, %v", got, err)
+	}
+}

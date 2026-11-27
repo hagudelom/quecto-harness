@@ -321,10 +321,18 @@ func (l *ScratchLedger) copyToCheck(folder string, hold bool) (string, RemovalOr
 	return folder, order
 }
 
+// errChangedSinceOrder is a folder changed after its removal was ordered,
+// which no later check can undo.
+var errChangedSinceOrder = errors.New("it changed after its removal was ordered")
+
 // checkSource verifies that the source is unchanged and its copy still exists.
 func (o RemovalOrder) checkSource(folder string) error {
-	if latest, ok := newest(folder); !ok || latest.After(o.At) {
-		return errors.New("the folder changed after its removal was ordered")
+	latest, ok := newest(folder)
+	if !ok {
+		return errors.New("part of the folder could not be read")
+	}
+	if latest.After(o.At) {
+		return errChangedSinceOrder
 	}
 	if o.Reason == RemoveCopied {
 		return sameCopy(folder, o.To)
@@ -410,6 +418,9 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 		return "", errors.New("the folder is not the one that was made")
 	}
 	if err := order.checkSource(folder); err != nil {
+		if errors.Is(err, errChangedSinceOrder) {
+			return "", l.settleKept(order, folder, err)
+		}
 		return "", err
 	}
 	if _, latest, err := l.bound(folder); err != nil || latest != order {
@@ -429,10 +440,12 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 	return trash, nil
 }
 
-// TrashFailure describes the last refused move of a folder with an active order.
+// TrashFailure describes the last refused move of a folder with an active
+// order, or a folder whose order was settled by keeping it.
 type TrashFailure struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	Kept   bool   `json:"kept,omitempty"`
 }
 
 type failedTrashMove struct {
@@ -477,6 +490,19 @@ func (l *ScratchLedger) recordTrashFailure(order RemovalOrder, path string, err 
 	return &failedTrashMove{failure: failure, cause: err}
 }
 
+// settleKept withdraws an order that can no longer hold for folder and
+// records why the folder is kept, for as long as its owner record stands.
+func (l *ScratchLedger) settleKept(order RemovalOrder, folder string, cause error) error {
+	if err := l.withdraw(folder); err != nil {
+		return err
+	}
+	failure := TrashFailure{Path: folder, Reason: cause.Error(), Kept: true}
+	if err := writeJSON(l.failurePath(folder), trashFailureRecord{order, failure}); err != nil {
+		log.Printf("Could not record why %s is kept: %v", folder, err)
+	}
+	return &failedTrashMove{failure: failure, cause: cause}
+}
+
 // TrashFailures lists refused moves still bound to the same folder and removal order.
 func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 	failures := []TrashFailure{}
@@ -500,6 +526,12 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		if record.Order.Store != l.store || filepath.Base(folder) != base || !inRoot(l.root, folder) {
 			continue
 		}
+		if record.Failure.Kept {
+			if l.keptStands(record) {
+				failures = append(failures, record.Failure)
+			}
+			continue
+		}
 		owner, order, err := l.bound(folder)
 		if err != nil || order != record.Order {
 			continue
@@ -515,6 +547,20 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		failures = append(failures, record.Failure)
 	}
 	return failures, nil
+}
+
+// keptStands reports whether a folder kept by a settled order is still the
+// one its owner record names, with no order since.
+func (l *ScratchLedger) keptStands(record trashFailureRecord) bool {
+	folder := record.Order.Folder
+	owner, err := l.owner(folder)
+	if err != nil || owner.Store != l.store || owner.ID != record.Order.ID || record.Failure.Path != folder {
+		return false
+	}
+	if _, err := os.Lstat(l.orderPath(folder)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	return owner.matchesFolder(folder)
 }
 
 // beforeTrash runs between the last check of a folder and its move to the

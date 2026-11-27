@@ -32,14 +32,14 @@
     <p class="text-[12px] text-muted">{error}</p>
   {/if}
   {#if failures?.length}
-    <p class="text-[12px] text-muted">Folders kept after a failed move to the trash</p>
+    <p class="text-[12px] text-muted">Folders kept instead of moved to the trash</p>
     {#each failures as failure (failure.path)}
       <div>
         <div class="flex items-center gap-1">
           <code class="min-w-0 select-all break-all">{failure.path}</code>
           <CopyButton text={failure.path} label="Copy folder path" />
         </div>
-        <p class="break-words text-[12px] text-muted">Move failed ({failure.reason}).</p>
+        <p class="break-words text-[12px] text-muted">{failure.kept ? "Kept" : "Move failed"} ({failure.reason}).</p>
       </div>
     {/each}
   {:else if !error}
