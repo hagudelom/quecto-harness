@@ -692,12 +692,12 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 // getKept names the folder that stays on disk when the session is deleted,
 // for the delete dialog. Empty is none.
 func (s *Server) getKept(w http.ResponseWriter, r *http.Request) {
-	kept, err := s.engine.Kept(r.PathValue("id"))
+	preview, err := s.engine.PreviewDelete(r.PathValue("id"))
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"kept": kept})
+	writeJSON(w, http.StatusOK, preview)
 }
 
 // getProjectFiles finds files in a project by name, for the composer's @
@@ -813,7 +813,12 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "The deletion request must contain a string named kept")
 			return
 		}
-		err = s.engine.DeleteKeeping(sess.ID, *kept)
+		var token string
+		if raw, ok := body["carry_token"]; ok && json.Unmarshal(raw, &token) != nil {
+			writeError(w, http.StatusBadRequest, "The copy confirmation must be a string")
+			return
+		}
+		err = s.engine.DeleteConfirmed(sess.ID, *kept, token)
 	}
 	if err != nil {
 		writeEngineError(w, err)

@@ -1,6 +1,7 @@
 import type {
   Agent,
   AgentPatch,
+  DeletionPreview,
   Answer,
   Attached,
   AttachedKind,
@@ -1715,10 +1716,13 @@ class HttpApi implements HarnessApi {
     return (wire.files ?? []).filter((f): f is string => typeof f === "string" && f !== "");
   }
 
-  async keptFolder(id: string): Promise<string> {
-    const wire = await call<{ kept?: string }>(`/sessions/${encodeURIComponent(id)}/kept`);
+  async previewDelete(id: string): Promise<DeletionPreview> {
+    const wire = await call<DeletionPreview>(`/sessions/${encodeURIComponent(id)}/kept`);
     if (typeof wire.kept !== "string") throw new Error("The harness did not identify which folder stays on disk");
-    return wire.kept;
+    if (wire.carry && (!wire.carry_token || !wire.carry.destination || !(wire.carry.count > 0))) {
+      throw new Error("The harness did not identify the interrupted copy");
+    }
+    return wire;
   }
 
   async listDir(id: string, path: string): Promise<ProjectDir> {
@@ -1758,8 +1762,8 @@ class HttpApi implements HarnessApi {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}/mode`, "PUT", { mode });
   }
 
-  async deleteSession(id: string, kept?: string): Promise<void> {
-    await call<unknown>(`/sessions/${encodeURIComponent(id)}`, "DELETE", kept === undefined ? undefined : { kept });
+  async deleteSession(id: string, kept?: string, carryToken?: string): Promise<void> {
+    await call<unknown>(`/sessions/${encodeURIComponent(id)}`, "DELETE", kept === undefined ? undefined : { kept, carry_token: carryToken });
     summaries.delete(id);
   }
 

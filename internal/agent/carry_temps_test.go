@@ -2,8 +2,10 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jesdga95/quecto-harness/internal/store"
@@ -229,4 +231,76 @@ func TestRetryKeepsInterruptedCountUntilTheMoveIsSaved(t *testing.T) {
 	if _, err := os.Stat(e.scratchLedger().Temps(dir)); !os.IsNotExist(err) {
 		t.Fatalf("Committed copy kept its log: %v", err)
 	}
+}
+
+func TestConfirmedDeleteKeepsTheInterruptedNames(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		h := scratchHarness(t)
+		s, dir, left := cutOffCopy(t, h)
+		if err := os.Rename(h.project, h.project+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if replaced {
+			if err := os.Mkdir(h.project, 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeText(t, left[1], "replacement")
+			if !h.engine.carry(s) || s.Carried.Reason == "" {
+				t.Fatal("Replacement left the copy pending")
+			}
+		}
+		e := h.reopen(t)
+		p, err := e.PreviewDelete(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Carry == nil || !p.Carry.Unavailable || p.Carry.Destination != h.project || len(p.Carry.Names) != 2 || p.Token == "" {
+			t.Fatalf("Preview = %+v, carry = %+v", p, p.Carry)
+		}
+		if err := e.DeleteConfirmed(s.ID, p.Kept, "obsolete"); !errors.Is(err, ErrKeptChanged) {
+			t.Fatalf("Stale confirmation: %v", err)
+		}
+		if err := e.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+			t.Fatal(err)
+		}
+		var record CarryNotice
+		raw, err := os.ReadFile(e.scratchLedger().Temps(dir) + ".kept.json")
+		if err != nil || json.Unmarshal(raw, &record) != nil || record.Destination != h.project || !slices.Equal(record.Names, []string{filepath.Base(left[0]), "new.txt"}) {
+			t.Fatalf("Recovery record = %s, %v", raw, err)
+		}
+		if replaced {
+			assertScratchNote(t, left[1], "replacement")
+		}
+	}
+}
+
+func TestDeletePreviewListsPartialsBeforeAndAfterRetry(t *testing.T) {
+	h := scratchHarness(t)
+	s, _, left := cutOffCopy(t, h)
+	writeText(t, left[1]+".new", "mine")
+	if err := os.Rename(left[1]+".new", left[1]); err != nil {
+		t.Fatal(err)
+	}
+	preview := func(e *Engine) DeletionPreview {
+		t.Helper()
+		p, err := e.PreviewDelete(s.ID)
+		if err != nil || p.Carry == nil || p.Carry.Unavailable || p.Carry.Destination != h.project || !slices.Equal(p.Carry.Names, []string{"new.txt"}) {
+			t.Fatalf("Preview = %+v, carry = %+v, err = %v", p, p.Carry, err)
+		}
+		return p
+	}
+	p := preview(h.engine)
+	assertScratchNote(t, left[0], "ne")
+	if err := h.engine.DeleteKeeping(s.ID, p.Kept); !errors.Is(err, ErrKeptChanged) {
+		t.Fatalf("Delete without names: %v", err)
+	}
+	if !h.engine.carry(s) {
+		t.Fatal("Copy did not finish")
+	}
+	e := h.reopen(t)
+	p = preview(e)
+	if err := e.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+		t.Fatal(err)
+	}
+	assertScratchNote(t, left[1], "mine")
 }

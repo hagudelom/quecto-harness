@@ -2,6 +2,7 @@ import type {
   Agent,
   Effort,
   AgentPatch,
+  DeletionPreview,
   Answer,
   Attached,
   Config,
@@ -1192,9 +1193,9 @@ export class MockApi implements HarnessApi {
       .slice(0, 30);
   }
 
-  async keptFolder(_id: string): Promise<string> {
+  async previewDelete(_id: string): Promise<DeletionPreview> {
     await this.tick();
-    return "";
+    return { kept: "" };
   }
 
   async listDir(id: string, path: string): Promise<ProjectDir> {

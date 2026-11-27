@@ -237,7 +237,9 @@ type Carried struct {
 	Failed int `json:"failed"`
 	// Interrupted is a name an earlier copy cut short left in the new folder
 	// that cannot be shown to be that copy's, which was kept.
-	Interrupted int `json:"interrupted"`
+	Interrupted            int      `json:"interrupted"`
+	InterruptedNames       []string `json:"interrupted_names,omitempty"`
+	DestinationUnavailable bool     `json:"destination_unavailable,omitempty"`
 	// Attrs counts files and directories whose extended attributes the copy leaves behind.
 	Attrs int `json:"attrs"`
 	// Held is a link, a special file or repository metadata, which is never

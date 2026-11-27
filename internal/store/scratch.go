@@ -460,6 +460,7 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 			// failed, which keeps the list for the next copy.
 			left, err = clearTemps(from, to, temps)
 			c.Interrupted = len(left)
+			c.InterruptedNames = left
 		}
 	}
 	return c, err
@@ -519,6 +520,16 @@ func (l *tempLog) add(e tempEntry) error {
 // with the identity recorded. Unresolved names stay on the list until the
 // session records the copy result.
 func clearTemps(from, to *os.Root, path string) ([]string, error) {
+	return processTemps(from, to, path, true)
+}
+
+// InspectCarry lists unresolved names without changing the journal or its files.
+// With the destination unavailable, every outstanding name is reported.
+func InspectCarry(from, to *os.Root, path string) ([]string, error) {
+	return processTemps(from, to, path, false)
+}
+
+func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -554,6 +565,10 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 		if (!e.Kept && e.ID == "") || (e.Partial && done[e.Name]) {
 			continue
 		}
+		if to == nil {
+			kept = append(kept, e.Name)
+			continue
+		}
 		info, err := to.Lstat(e.Name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -563,16 +578,17 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 			continue
 		}
 		if e.Kept || !info.Mode().IsRegular() || FileID(info) != e.ID {
-			if !slices.Contains(kept, e.Name) {
-				kept = append(kept, e.Name)
-			}
+			kept = append(kept, e.Name)
 			continue
 		}
 		if e.Partial && !matchesCopyPrefix(from, to, e.Name, info) {
 			// With nothing to check it against it may still be half written.
-			if from == nil && !slices.Contains(kept, e.Name) {
+			if from == nil {
 				kept = append(kept, e.Name)
 			}
+			continue
+		}
+		if !clean {
 			continue
 		}
 		if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -581,6 +597,11 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 	}
 	if failed != nil {
 		return nil, failed
+	}
+	slices.Sort(kept)
+	kept = slices.Compact(kept)
+	if !clean {
+		return kept, nil
 	}
 	if len(kept) > 0 {
 		var buf bytes.Buffer

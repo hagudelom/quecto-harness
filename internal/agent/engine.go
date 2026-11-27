@@ -917,17 +917,20 @@ func (e *Engine) Rename(id, title string) error {
 
 // ErrKeptChanged is a delete whose folder left on disk is no longer the one
 // the person was told of.
-var ErrKeptChanged = errors.New("The folder this delete leaves on disk changed since you were asked: confirm the delete again")
+var ErrKeptChanged = errors.New("The files this deletion leaves on disk have changed. Confirm the deletion again")
 
 // Delete removes the session, every run it launched and, when its owner
 // record allows, the scratch folder it worked in.
-func (e *Engine) Delete(id string) error { return e.delete(id, nil) }
+func (e *Engine) Delete(id string) error { return e.delete(id, nil, "") }
 
 // DeleteKeeping is Delete for a person told that kept stays on disk, empty
 // for none. It is refused with ErrKeptChanged when that is no longer so.
-func (e *Engine) DeleteKeeping(id, kept string) error { return e.delete(id, &kept) }
+func (e *Engine) DeleteKeeping(id, kept string) error { return e.delete(id, &kept, "") }
 
-func (e *Engine) delete(id string, told *string) error {
+// DeleteConfirmed deletes after the person has seen the retained folder and copy remnants.
+func (e *Engine) DeleteConfirmed(id, kept, token string) error { return e.delete(id, &kept, token) }
+
+func (e *Engine) delete(id string, told *string, token string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
@@ -946,13 +949,9 @@ func (e *Engine) delete(id string, told *string) error {
 		release(family)
 		return ErrKeptChanged
 	}
-	// A copy cut short does not run again once the conversation is gone.
-	if _, err := e.settleCarry(s); err != nil {
+	if err := e.finishCarryForDelete(s, token); err != nil {
 		release(family)
-		s.mu.Lock()
-		to := s.CarryTo
-		s.mu.Unlock()
-		return fmt.Errorf("Could not finish the interrupted copy in %s: %w. Check the destination and try again", to, err)
+		return err
 	}
 	s.mu.Lock()
 	project, scratch, leftIn := s.Project, s.Scratch, s.LeftIn

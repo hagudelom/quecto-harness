@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -143,7 +144,7 @@ func TestCarryKeepsWhatIsThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Carried{Copied: 1, There: 1, Held: 2, Dependencies: 1}
-	if c != want {
+	if !reflect.DeepEqual(c, want) {
 		t.Errorf("carried = %+v, want %+v", c, want)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "mine" {

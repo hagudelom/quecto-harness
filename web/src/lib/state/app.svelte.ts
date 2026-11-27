@@ -6,6 +6,7 @@ import type {
   Effort,
   Agent,
   AgentPatch,
+  DeletionPreview,
   Attached,
   Child,
   Config,
@@ -562,9 +563,9 @@ export async function renameSession(id: string, title: string): Promise<void> {
 export async function deleteSessionAsked(id: string, scratch: boolean): Promise<void> {
   let changed = "";
   for (;;) {
-    let kept: string;
+    let preview: DeletionPreview;
     try {
-      kept = await api.keptFolder(id);
+      preview = await api.previewDelete(id);
     } catch (err) {
       const again = await confirm({
         title: "Could not check what stays on disk",
@@ -573,6 +574,13 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
       });
       if (!again) return;
       continue;
+    }
+    const { kept, carry } = preview;
+    let copy = "";
+    if (carry) {
+      copy = carry.unavailable
+        ? ` The original destination, ${carry.destination}, is unavailable. The recorded names are kept for recovery.`
+        : ` The interrupted copy left ${carry.count} ${carry.count === 1 ? "file" : "files"} in ${carry.destination}.`;
     }
     const lead = changed ? `${changed} ` : "";
     const ok = await confirm({
@@ -585,12 +593,13 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
             : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
           : kept
             ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
-            : "Its transcript is removed from disk. This cannot be undone."),
+            : "Its transcript is removed from disk. This cannot be undone.") + copy,
+      files: carry?.names,
       confirmLabel: "Delete",
     });
     if (!ok) return;
     try {
-      await api.deleteSession(id, kept);
+      await api.deleteSession(id, kept, preview.carry_token);
       app.error = "";
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.code === "kept_changed") {

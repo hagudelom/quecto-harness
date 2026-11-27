@@ -194,3 +194,25 @@ func TestDeleteConflictsHaveDistinctCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteAcceptsOnlyTheConfirmedCopyList(t *testing.T) {
+	f := newFixture(t)
+	doc := &store.Session{ID: store.NewID(), Project: f.project, LeftIn: t.TempDir(), CarryTo: f.project, Carried: &store.Carried{To: f.project, Interrupted: 1, InterruptedNames: []string{"remaining.txt"}}}
+	if err := f.srv.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	route := "/api/sessions/" + doc.ID
+	p := decode(t, f.do(t, "GET", route+"/kept", nil))
+	n, ok := p["carry"].(map[string]any)
+	if !ok || n["destination"] != f.project || p["carry_token"] == "" {
+		t.Fatalf("Preview = %v", p)
+	}
+	body := map[string]any{"kept": p["kept"]}
+	if w := f.do(t, "DELETE", route, body); w.Code != http.StatusConflict {
+		t.Fatalf("Missing confirmation = %d", w.Code)
+	}
+	body["carry_token"] = p["carry_token"]
+	if w := f.do(t, "DELETE", route, body); w.Code != http.StatusNoContent {
+		t.Fatalf("Confirmed deletion = %d %s", w.Code, w.Body)
+	}
+}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
@@ -627,8 +629,10 @@ func (e *Engine) carry(s *Session) bool {
 		return false
 	}
 	settle := func() bool {
-		kept, err := e.settleCarry(s)
-		c.Interrupted = kept
+		notice, err := e.checkCarry(s, true)
+		if notice != nil {
+			c.Interrupted, c.InterruptedNames, c.DestinationUnavailable = notice.Count, notice.Names, notice.Unavailable
+		}
 		return err == nil || retry(err)
 	}
 	switch src, serr := os.OpenRoot(from); {
@@ -642,14 +646,16 @@ func (e *Engine) carry(s *Session) bool {
 	default:
 		defer src.Close()
 		dst, derr := os.OpenRoot(to)
-		if derr != nil {
+		if derr != nil && !errors.Is(derr, syscall.ENOTDIR) {
 			return retry(derr)
 		}
-		defer dst.Close()
+		if dst != nil {
+			defer dst.Close()
+		}
 		switch {
 		case !sameFolder(src, fromSeen, fromID):
 			c.Reason = "the folder this conversation left could not be confirmed as the same one"
-		case !sameFolder(dst, toSeen, toID):
+		case dst == nil || !sameFolder(dst, toSeen, toID):
 			c.Reason = "the folder this conversation moved to could not be confirmed as the same one"
 		}
 		switch {
@@ -702,45 +708,127 @@ func (e *Engine) forgetCarry(from string) {
 	}
 }
 
-// settleCarry clears what a copy cut short left in the folder a move went to,
-// for a copy that will not run again, and returns how many names it kept. A
-// folder that is gone or is not the one the move named is left alone.
-func (e *Engine) settleCarry(s *Session) (int, error) {
+// CarryNotice describes the unresolved files of an interrupted copy.
+type CarryNotice struct {
+	Destination   string   `json:"destination"`
+	DestinationID string   `json:"destination_id,omitempty"`
+	Names         []string `json:"names,omitempty"`
+	Count         int      `json:"count"`
+	Unavailable   bool     `json:"unavailable,omitempty"`
+}
+
+type DeletionPreview struct {
+	Kept  string       `json:"kept"`
+	Carry *CarryNotice `json:"carry,omitempty"`
+	Token string       `json:"carry_token,omitempty"`
+}
+
+func (n *CarryNotice) token() string {
+	if n == nil {
+		return ""
+	}
+	data, _ := json.Marshal(n)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (e *Engine) PreviewDelete(id string) (DeletionPreview, error) {
+	s, err := e.Get(id)
+	if err != nil {
+		return DeletionPreview{}, err
+	}
+	e.store.Reread()
+	kept := e.keptBy(s, true)
+	n, err := e.checkCarry(s, false)
+	return DeletionPreview{Kept: kept, Carry: n, Token: n.token()}, err
+}
+
+// checkCarry inspects the copy journal. Cleanup only touches the destination
+// recorded by the move. A completed move reports the names saved with it.
+func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 	s.mu.Lock()
 	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
-	complete := s.Carried != nil
+	c := s.Carried
 	fromSeen, toSeen := s.leftInfo, s.carryInfo
 	s.mu.Unlock()
-	if complete || from == "" || to == "" {
-		return 0, nil
+	if from == "" || to == "" {
+		return nil, nil
+	}
+	n := &CarryNotice{Destination: to, DestinationID: toID}
+	if c != nil {
+		if c.Interrupted == 0 {
+			return nil, nil
+		}
+		n.Names, n.Count, n.Unavailable = c.InterruptedNames, c.Interrupted, c.DestinationUnavailable
+		return n, nil
 	}
 	temps := e.scratchLedger().Temps(from)
 	if _, err := os.Lstat(temps); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
+			return nil, nil
 		}
-		return 0, err
+		return nil, err
 	}
 	dst, err := os.OpenRoot(to)
 	if err != nil {
-		return 0, err
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return nil, err
+		}
+		n.Unavailable = true
+	} else {
+		defer dst.Close()
+		info, err := dst.Stat(".")
+		if err != nil {
+			return nil, err
+		}
+		n.Unavailable = !matchesFolderInfo(info, toSeen, toID)
 	}
-	defer dst.Close()
-	if _, err := dst.Stat("."); err != nil {
-		return 0, err
-	}
-	if !sameFolder(dst, toSeen, toID) {
-		return 0, fmt.Errorf("the original destination is unavailable at %s", to)
-	}
-	var src *os.Root
-	if r, err := os.OpenRoot(from); err == nil {
-		defer r.Close()
-		if sameFolder(r, fromSeen, fromID) {
-			src = r
+	if n.Unavailable {
+		n.Names, err = store.InspectCarry(nil, nil, temps)
+	} else {
+		var src *os.Root
+		if r, openErr := os.OpenRoot(from); openErr == nil {
+			defer r.Close()
+			if sameFolder(r, fromSeen, fromID) {
+				src = r
+			}
+		} else if !errors.Is(openErr, os.ErrNotExist) && !errors.Is(openErr, syscall.ENOTDIR) {
+			return nil, openErr
+		}
+		if clean {
+			n.Names, err = store.ClearCarry(src, dst, temps)
+		} else {
+			n.Names, err = store.InspectCarry(src, dst, temps)
 		}
 	}
-	kept, err := store.ClearCarry(src, dst, temps)
-	return len(kept), err
+	if err != nil || len(n.Names) == 0 {
+		return nil, err
+	}
+	n.Count = len(n.Names)
+	return n, nil
+}
+
+// finishCarryForDelete requires confirmation of the names that will remain.
+// When the destination is unavailable, its list survives the transcript.
+func (e *Engine) finishCarryForDelete(s *Session, token string) error {
+	for _, clean := range []bool{false, true} {
+		notice, err := e.checkCarry(s, clean)
+		if err != nil {
+			return fmt.Errorf("Could not finish the interrupted copy: %w. Check the destination and try again", err)
+		}
+		if notice.token() != token {
+			return ErrKeptChanged
+		}
+		if clean && notice != nil && notice.Unavailable {
+			data, err := json.MarshalIndent(notice, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := config.WriteAtomic(e.scratchLedger().Temps(s.LeftIn)+".kept.json", data, 0600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // sameFolder reports whether an open folder is the one a move named: the one
@@ -751,6 +839,10 @@ func sameFolder(r *os.Root, seen os.FileInfo, id string) bool {
 	if err != nil {
 		return false
 	}
+	return matchesFolderInfo(now, seen, id)
+}
+
+func matchesFolderInfo(now, seen os.FileInfo, id string) bool {
 	if seen != nil {
 		return os.SameFile(now, seen)
 	}

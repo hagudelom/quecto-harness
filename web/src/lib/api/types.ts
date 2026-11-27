@@ -36,6 +36,12 @@ export interface Project {
   name: string;
 }
 
+export interface DeletionPreview {
+  kept: string;
+  carry?: { destination: string; count: number; names?: string[]; unavailable?: boolean };
+  carry_token?: string;
+}
+
 export interface Session {
   id: string;
   project: string;
@@ -881,7 +887,7 @@ export interface HarnessApi {
   listDir(id: string, path: string): Promise<ProjectDir>;
   /** The folder that stays on disk when the session is deleted, empty when
       none does. */
-  keptFolder(id: string): Promise<string>;
+  previewDelete(id: string): Promise<DeletionPreview>;
   /** Where an image in the session's project is served from. */
   fileUrl(id: string, path: string): string;
   /** Where a file chosen in the file dialog is served from, for a preview. */
@@ -890,7 +896,7 @@ export interface HarnessApi {
   attachmentUrl(file: string): string;
   /** kept is the folder the person was told stays on disk, empty for none.
       The harness refuses with 409 when that is no longer so. */
-  deleteSession(id: string, kept?: string): Promise<void>;
+  deleteSession(id: string, kept?: string, carryToken?: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   /** Files are read by the harness and inlined into the message. What comes
       back is the attachments as it stored them, ids included, and the
