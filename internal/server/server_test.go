@@ -2957,3 +2957,18 @@ func TestRemovingAProjectIncludesARepairedSession(t *testing.T) {
 		t.Fatalf("Repaired session after project removal: %v", err)
 	}
 }
+
+func TestRunSnapshotNamesOnlyAnAvailableLauncher(t *testing.T) {
+	f := newFixture(t)
+	present := f.newSession(t)
+	for _, parent := range []string{present, store.NewID()} {
+		doc := &store.Session{ID: store.NewID(), Parent: parent, Project: f.project}
+		if err := f.srv.store.Save(doc); err != nil {
+			t.Fatal(err)
+		}
+		snap := decode(t, f.do(t, "GET", "/api/sessions/"+doc.ID, nil))
+		if snap["parent"] != parent || snap["launcher_gone"] != (parent != present) {
+			t.Errorf("Parent = %v, gone = %v, want %s and %v", snap["parent"], snap["launcher_gone"], parent, parent != present)
+		}
+	}
+}

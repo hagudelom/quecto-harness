@@ -949,7 +949,7 @@ export class MockApi implements HarnessApi {
     if (!t) throw new Error(`session ${id} not found`);
     const run = this.running?.session === id ? this.running : null;
     return {
-      session: { ...t.session },
+      session: { ...t.session, launcherGone: !!t.session.parent && !this.transcripts.has(t.session.parent) },
       items: t.items.map((i) => ({ ...i })),
       usage: { ...t.usage },
       todos: t.todos.map((todo) => ({ ...todo })),

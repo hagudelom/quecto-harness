@@ -257,6 +257,7 @@ interface WireSnapshot {
   question?: { id?: string; call_id?: string; index?: number } | null;
   state?: string;
   parent?: string;
+  launcher_gone?: boolean;
   children?: { id?: string; title?: string; agent?: string; state?: string; fill?: number }[] | null;
   steer?: WireSteer | null;
   mode?: string;
@@ -1101,6 +1102,7 @@ function toTranscript(snap: WireSnapshot): Transcript {
     title: snap.title || known?.title || titleOf(entries),
     updated: snap.updated ?? known?.updated ?? new Date().toISOString(),
     parent: snap.parent ?? known?.parent ?? "",
+    launcherGone: snap.launcher_gone === true,
     scratch: snap.scratch ?? known?.scratch ?? false,
     children: (snap.children ?? []).map((c) => ({
       id: c.id ?? "",

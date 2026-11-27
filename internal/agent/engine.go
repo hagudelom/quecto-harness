@@ -958,7 +958,7 @@ func (e *Engine) delete(id string, told *string, token string) error {
 	s.mu.Unlock()
 	// A run whose launcher is gone orders its folder removed in its place.
 	owner := s.ID
-	if s.Parent != "" && e.launcherGone(s.Parent) {
+	if s.Parent != "" && e.LauncherGone(s.Parent) {
 		owner = s.Parent
 	}
 	ordered := false

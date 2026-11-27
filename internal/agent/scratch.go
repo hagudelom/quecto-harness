@@ -171,7 +171,7 @@ func (e *Engine) keptBy(s *Session, told bool) string {
 	keeps := (&store.Session{Parent: s.Parent, LeftIn: s.LeftIn, Carried: s.Carried}).Keeps()
 	s.mu.Unlock()
 	if parent != "" {
-		if !e.launcherGone(parent) {
+		if !e.LauncherGone(parent) {
 			return ""
 		}
 		owner = parent
@@ -212,9 +212,9 @@ func (e *Engine) siblingHolds(parent, id, folder string) bool {
 	return false
 }
 
-// launcherGone reports whether the session id has no record and is not in
+// LauncherGone reports whether the session id has no record and is not in
 // memory, which leaves the runs it launched holding its folder.
-func (e *Engine) launcherGone(id string) bool {
+func (e *Engine) LauncherGone(id string) bool {
 	if !e.store.Gone(id) {
 		return false
 	}

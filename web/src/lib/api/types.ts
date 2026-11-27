@@ -52,6 +52,7 @@ export interface Session {
   /** The session that launched this one, for a subagent run. Empty is a
       conversation somebody started, which is the only kind the sidebar lists. */
   parent: string;
+  launcherGone?: boolean;
   /** The subagent runs this session launched, which are reachable nowhere
       else. */
   children: Child[];

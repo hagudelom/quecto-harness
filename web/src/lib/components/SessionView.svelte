@@ -4,14 +4,12 @@
   import PanelButton from "./PanelButton.svelte";
   import SidePanel from "./SidePanel.svelte";
   import Transcript from "./Transcript.svelte";
-  import { activeSession, app, NO_FOLDER, NO_FOLDER_LABEL, selectSession, sessionsOf } from "../state/app.svelte";
+  import { activeSession, app, NO_FOLDER, NO_FOLDER_LABEL, selectSession } from "../state/app.svelte";
   import { shortPath } from "../format";
   import { arriveComposer } from "../firstsend";
 
   const session = $derived(activeSession());
-  // Runs listed in the sidebar have outlived their launcher.
-  const listed = $derived(sessionsOf(app.projectPath).some((row) => row.id === app.sessionId));
-  const launcher = $derived(listed ? "" : (session?.parent ?? ""));
+  const launcher = $derived(app.opened && app.opened.id === app.sessionId && !app.opened.launcherGone ? app.opened.parent : "");
   const showPanel = $derived(app.panel);
   // Below this width the conversation and the panel cannot sit side by side,
   // so an open panel takes all of it.
