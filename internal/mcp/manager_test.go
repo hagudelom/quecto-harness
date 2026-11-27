@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,12 @@ func fakeServer(name string) Server {
 		Command: os.Args[0], Args: []string{"-test.run=^TestHelperProcess$"},
 		Env: map[string]string{"MCP_FAKE": "ok"},
 	}
+}
+
+// httpServer is a server record named remote that reaches the HTTP fake.
+func httpServer(srv *httptest.Server) Server {
+	s := httpSpec(srv)
+	return Server{Name: "remote", Enabled: true, Transport: TransportHTTP, URL: s.URL, Headers: s.Headers}
 }
 
 func newTestManager(t *testing.T, servers ...Server) *Manager {
@@ -246,17 +253,12 @@ func waitFor(t *testing.T, cond func() bool) {
 // and the call still runs, without the server being counted as failed.
 func TestManagerRenewsAnEndedSession(t *testing.T) {
 	h, srv := newHTTPFake(t)
-	m := newTestManager(t, Server{
-		Name: "remote", Enabled: true, Transport: TransportHTTP,
-		URL: srv.URL, Headers: map[string]string{"X-Key": "secret"},
-	})
+	m := newTestManager(t, httpServer(srv))
 	ctx := context.Background()
 	if _, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"a"}`), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	h.mu.Lock()
-	h.session = "forgotten"
-	h.mu.Unlock()
+	forgetSession(h)
 	r, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"b"}`), time.Minute)
 	if err != nil || r.Text != `{"text":"b"}` {
 		t.Fatalf("after the server forgot the session: %+v, %v", r, err)
@@ -270,17 +272,12 @@ func TestManagerRenewsAnEndedSession(t *testing.T) {
 // the server ready for the next call rather than failed.
 func TestManagerRenewsASessionEndedUnderAList(t *testing.T) {
 	h, srv := newHTTPFake(t)
-	m := newTestManager(t, Server{
-		Name: "remote", Enabled: true, Transport: TransportHTTP,
-		URL: srv.URL, Headers: map[string]string{"X-Key": "secret"},
-	})
+	m := newTestManager(t, httpServer(srv))
 	ctx := context.Background()
 	if offered, _ := m.Tools(ctx, ""); len(offered) != 4 {
 		t.Fatalf("first list = %d tools", len(offered))
 	}
-	h.mu.Lock()
-	h.session = "forgotten"
-	h.mu.Unlock()
+	forgetSession(h)
 	m.mu.Lock()
 	m.dirty["remote"] = true
 	m.mu.Unlock()

@@ -262,6 +262,18 @@ func newHTTPFake(t *testing.T) (*httpFake, *httptest.Server) {
 	return h, srv
 }
 
+// httpSpec reaches the fake with the credential it asks for.
+func httpSpec(srv *httptest.Server) *HTTPSpec {
+	return &HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}
+}
+
+// forgetSession makes the fake answer 404 to the session it handed out.
+func forgetSession(h *httpFake) {
+	h.mu.Lock()
+	h.session = "forgotten"
+	h.mu.Unlock()
+}
+
 // route sends a frame to the POST waiting on its id, or drops a server
 // request and notification, which this fake has no stream for.
 func (h *httpFake) route(m message) {
@@ -335,7 +347,7 @@ func (h *httpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func TestHTTP(t *testing.T) {
 	h, srv := newHTTPFake(t)
-	spec := Spec{HTTP: &HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}}
+	spec := Spec{HTTP: httpSpec(srv)}
 	c := start(t, spec, Options{})
 	ctx := context.Background()
 	tools, _, err := c.ListTools(ctx)
@@ -367,7 +379,7 @@ func TestHTTP(t *testing.T) {
 
 func TestHTTPStaleSession(t *testing.T) {
 	h, srv := newHTTPFake(t)
-	c := start(t, Spec{HTTP: &HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}}, Options{})
+	c := start(t, Spec{HTTP: httpSpec(srv)}, Options{})
 	h.mu.Lock()
 	h.stale = true
 	h.mu.Unlock()
@@ -394,10 +406,8 @@ func TestHTTPRefusesAddress(t *testing.T) {
 // later request goes out without a session.
 func TestHTTPEndedSessionOnANotification(t *testing.T) {
 	h, srv := newHTTPFake(t)
-	c := start(t, Spec{HTTP: &HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}}, Options{})
-	h.mu.Lock()
-	h.session = "forgotten"
-	h.mu.Unlock()
+	c := start(t, Spec{HTTP: httpSpec(srv)}, Options{})
+	forgetSession(h)
 	_ = c.send(context.Background(), message{Method: "notifications/cancelled", Params: json.RawMessage(`{}`)})
 	select {
 	case <-c.Done():
@@ -413,8 +423,7 @@ func TestHTTPEndedSessionOnANotification(t *testing.T) {
 // request would otherwise reach the server with no session id.
 func TestHTTPSendsNothingOnAnEndedSession(t *testing.T) {
 	h, srv := newHTTPFake(t)
-	spec := HTTPSpec{URL: srv.URL, Headers: map[string]string{"X-Key": "secret"}}
-	tr, err := newHTTP(spec)
+	tr, err := newHTTP(*httpSpec(srv))
 	if err != nil {
 		t.Fatal(err)
 	}
