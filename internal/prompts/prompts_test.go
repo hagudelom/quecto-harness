@@ -3,6 +3,8 @@ package prompts
 import (
 	"strings"
 	"testing"
+
+	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
 func TestEveryFileIsEmbeddedAndNonEmpty(t *testing.T) {
@@ -428,5 +430,17 @@ func TestThePromptNamesOnlyTheToolsItSends(t *testing.T) {
 	}
 	if strings.Contains(full, note) {
 		t.Errorf("the full list carries the warning for a short one: %q", full)
+	}
+}
+
+func TestSystemDescribesAMoveOutOfAScratchFolder(t *testing.T) {
+	got := System(SystemVars{Project: "/src/x", OS: "darwin", Moved: &Moved{
+		From:    "/scratch/a",
+		Carried: store.Carried{To: "/src/x", Copied: 3, Dependencies: 1},
+	}})
+	for _, want := range []string{"ran in a scratch folder, /scratch/a.", "the app copied 3 files from that folder", "1 dependency folders"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("system prompt lacks %q:\n%s", want, got)
+		}
 	}
 }

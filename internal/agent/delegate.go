@@ -109,12 +109,10 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 		b.recent = e.recentProjects(cfg)
 	}
 	if leftIn != "" && carried != nil {
-		to := carried.To
-		if to == "" {
-			to = project
+		b.moved = &prompts.Moved{From: leftIn, Carried: *carried}
+		if b.moved.To == "" {
+			b.moved.To = project
 		}
-		b.moved = &prompts.Moved{From: leftIn, To: to, Gone: carried.Gone, Reason: carried.Reason, Copied: carried.Copied, There: carried.There,
-			Failed: carried.Failed, Held: carried.Held, Dependencies: carried.Dependencies, Stopped: carried.Stopped}
 	}
 	if parent != "" {
 		// A subagent hands work to nobody and asks nobody, but it still

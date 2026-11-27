@@ -98,8 +98,8 @@ func TestAMoveOutOfScratchSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, _ := s.Where()
-	os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o600)
-	os.WriteFile(filepath.Join(dir, "file.txt"), []byte("from scratch"), 0o600)
+	writeText(t, filepath.Join(dir, "new.txt"), "new")
+	writeText(t, filepath.Join(dir, "file.txt"), "from scratch")
 
 	runner, err := tools.NewRunner(dir, h.cfg.Config())
 	if err != nil {
@@ -154,7 +154,7 @@ func TestACutOffCopyFinishesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, _ := s.Where()
-	os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o600)
+	writeText(t, filepath.Join(dir, "new.txt"), "new")
 	fromInfo, _ := os.Stat(dir)
 	toInfo, _ := os.Stat(h.project)
 	s.mu.Lock()
@@ -242,7 +242,7 @@ func TestASecondMoveKeepsWhereTheFilesWent(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, _ := s.Where()
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600)
+	writeText(t, filepath.Join(dir, "a.txt"), "a")
 	runner, _ := tools.NewRunner(dir, h.cfg.Config())
 	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ func TestAPendingCopyGoesWhereTheFirstMoveWent(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, _ := s.Where()
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600)
+	writeText(t, filepath.Join(dir, "a.txt"), "a")
 	runner, _ := tools.NewRunner(dir, h.cfg.Config())
 	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), ""); err != nil {
 		t.Fatal(err)
@@ -413,7 +413,7 @@ func TestACopyWithNoRecordedDestinationCopiesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, _ := s.Where()
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o600)
+	writeText(t, filepath.Join(dir, "a.txt"), "a")
 	s.mu.Lock()
 	s.Project, s.Scratch, s.LeftIn = h.project, false, dir
 	s.mu.Unlock()
@@ -444,7 +444,7 @@ func TestAReplacedScratchFolderIsNotCopied(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir + "-old") })
 	os.Mkdir(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, "planted.txt"), []byte("x"), 0o600)
+	writeText(t, filepath.Join(dir, "planted.txt"), "x")
 	h.engine.applyMove(s)
 	if _, err := os.Stat(filepath.Join(h.project, "planted.txt")); err == nil {
 		t.Error("a file from a folder put in the scratch folder's place was copied")
@@ -561,7 +561,7 @@ func TestADeleteLeavesAFolderPutInPlaceOfTheScratch(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir + "-old") })
 	os.Mkdir(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, "theirs.txt"), []byte("x"), 0o600)
+	writeText(t, filepath.Join(dir, "theirs.txt"), "x")
 	if err := h.engine.Delete(s.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -570,5 +570,13 @@ func TestADeleteLeavesAFolderPutInPlaceOfTheScratch(t *testing.T) {
 	kept, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), ".removal-*", "theirs.txt"))
 	if len(kept) != 1 {
 		t.Errorf("the folder put in its place was not kept whole: %v", kept)
+	}
+}
+
+// writeText writes s to path, and fails the test when it cannot.
+func writeText(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

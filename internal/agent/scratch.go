@@ -15,6 +15,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/perms"
+	"github.com/jesdga95/quecto-harness/internal/prompts"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
@@ -149,17 +150,17 @@ func (e *Engine) sweepOnce(now time.Time) []string {
 	e.store.Reread()
 	claims, ok := e.claims()
 	if !ok {
-		log.Printf("scratch sweep skipped: a session file could not be read")
+		log.Printf("Scratch sweep skipped: a session file could not be read")
 		return nil
 	}
 	since, err := e.sweepSince(now)
 	if err != nil {
-		log.Printf("scratch sweep skipped: %v", err)
+		log.Printf("Scratch sweep skipped: %v", err)
 		return nil
 	}
 	removed := store.Sweep(e.scratch, claims, since, now)
 	if len(removed) > 0 {
-		log.Printf("scratch sweep removed %d folders", len(removed))
+		log.Printf("Scratch sweep removed %d folders", len(removed))
 	}
 	return removed
 }
@@ -179,15 +180,21 @@ func (e *Engine) sweepSince(now time.Time) (time.Time, error) {
 	return now, nil
 }
 
-// directoryArgs is what change_directory and request_directory take.
-type directoryArgs struct {
-	Path string `json:"path"`
+// parseDirectoryArgs reads the path change_directory or request_directory
+// names, trimmed, and empty when it names none.
+func parseDirectoryArgs(call llm.ToolCall) (string, error) {
+	var args struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+		return "", fmt.Errorf("read the arguments: %w", err)
+	}
+	return strings.TrimSpace(args.Path), nil
 }
 
 // folderFor resolves the folder a directory tool names: absolute, existing,
 // and not one the harness keeps for itself.
 func (e *Engine) folderFor(arg string) (string, error) {
-	arg = strings.TrimSpace(arg)
 	if !filepath.IsAbs(arg) {
 		return "", fmt.Errorf("%s is not an absolute path: pass the folder's full path", arg)
 	}
@@ -209,20 +216,19 @@ func (e *Engine) folderFor(arg string) (string, error) {
 // down without a card, outside full mode, so the tool never resolves it
 // afresh with nobody having seen it.
 func (e *Engine) directoryRequest(s *Session, call llm.ToolCall, mode config.Mode) (req perms.Request, ask bool, refused error) {
-	var args directoryArgs
-	json.Unmarshal([]byte(call.Function.Arguments), &args)
 	req = perms.Request{Tool: call.Function.Name, Args: string(call.Function.Arguments)}
-	if call.Function.Name == "request_directory" && strings.TrimSpace(args.Path) == "" {
+	path, err := parseDirectoryArgs(call)
+	if err != nil {
+		return req, false, err
+	}
+	switch {
+	case call.Function.Name == "request_directory" && path == "":
 		// The picker is the user's own act, so it is shown in every mode.
 		return req, true, nil
-	}
-	if call.Function.Name == "change_directory" && s.Parent != "" {
+	case call.Function.Name == "change_directory" && s.Parent != "", mode == config.ModeFull:
 		return req, false, nil
 	}
-	real, err := e.folderFor(args.Path)
-	if mode == config.ModeFull {
-		return req, false, nil
-	}
+	real, err := e.folderFor(path)
 	if err != nil {
 		return req, false, err
 	}
@@ -237,16 +243,16 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 	if s.Parent != "" {
 		return tools.Result{}, errors.New("only the conversation that launched you can move to another folder: use request_directory to reach one")
 	}
-	var args directoryArgs
-	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-		return tools.Result{}, fmt.Errorf("read the arguments: %w", err)
+	path, err := parseDirectoryArgs(call)
+	if err != nil {
+		return tools.Result{}, err
 	}
-	real, err := e.folderFor(args.Path)
+	real, err := e.folderFor(path)
 	if err != nil {
 		return tools.Result{}, err
 	}
 	if approved != "" && real != approved {
-		return tools.Result{}, fmt.Errorf("%s now leads to another folder than the one approved: ask again", args.Path)
+		return tools.Result{}, fmt.Errorf("%s now leads to another folder than the one approved: ask again", path)
 	}
 	info, err := os.Stat(real)
 	if err != nil {
@@ -271,26 +277,20 @@ func (e *Engine) changeDirectory(s *Session, runner *tools.Runner, call llm.Tool
 		s.PendingGrant = true
 	}
 	s.mu.Unlock()
-	if err := e.commit(s); err != nil {
-		s.mu.Lock()
-		s.restoreMove(before)
-		s.mu.Unlock()
+	if err := e.commitFolders(s, runner, before); err != nil {
 		return tools.Result{}, fmt.Errorf("save the move: %w", err)
 	}
-	s.mu.Lock()
-	runner.Folders = slices.Clone(s.Folders)
-	s.mu.Unlock()
-	return tools.Result{Output: "Access to " + real + " is granted now. This conversation moves there when this turn ends; until then, bash still starts in the current folder, so use absolute paths under the new one. Finish your reply: the move, and any copy of files, happens after it."}, nil
+	return tools.Result{Output: prompts.DirectoryGranted(real)}, nil
 }
 
 // requestDirectory gives the conversation an extra folder: the one named, or
 // the one the user picked on the card.
 func (e *Engine) requestDirectory(s *Session, runner *tools.Runner, call llm.ToolCall, d perms.Decision) (tools.Result, error) {
-	var args directoryArgs
-	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-		return tools.Result{}, fmt.Errorf("read the arguments: %w", err)
+	path, err := parseDirectoryArgs(call)
+	if err != nil {
+		return tools.Result{}, err
 	}
-	arg := strings.TrimSpace(args.Path)
+	arg := path
 	if arg == "" {
 		if d.Path == "" {
 			return tools.Result{Output: "The user chose no folder."}, nil
@@ -301,8 +301,8 @@ func (e *Engine) requestDirectory(s *Session, runner *tools.Runner, call llm.Too
 	if err != nil {
 		return tools.Result{}, err
 	}
-	if args.Path != "" && d.Path != "" && real != d.Path {
-		return tools.Result{}, fmt.Errorf("%s now leads to another folder than the one approved: ask again", args.Path)
+	if path != "" && d.Path != "" && real != d.Path {
+		return tools.Result{}, fmt.Errorf("%s now leads to another folder than the one approved: ask again", path)
 	}
 	s.mu.Lock()
 	before := s.moveState()
@@ -314,19 +314,28 @@ func (e *Engine) requestDirectory(s *Session, runner *tools.Runner, call llm.Too
 		s.PendingGrant = false
 	}
 	s.mu.Unlock()
+	if err := e.commitFolders(s, runner, before); err != nil {
+		return tools.Result{}, fmt.Errorf("save the folder: %w", err)
+	}
+	if path == "" {
+		return tools.Result{Output: "The user chose " + real + ". This conversation can reach it now."}, nil
+	}
+	return tools.Result{Output: "This conversation can reach " + real + " now."}, nil
+}
+
+// commitFolders writes the session and hands the runner its folders, or puts
+// back the state before when the disk refuses the write.
+func (e *Engine) commitFolders(s *Session, runner *tools.Runner, before moveState) error {
 	if err := e.commit(s); err != nil {
 		s.mu.Lock()
 		s.restoreMove(before)
 		s.mu.Unlock()
-		return tools.Result{}, fmt.Errorf("save the folder: %w", err)
+		return err
 	}
 	s.mu.Lock()
 	runner.Folders = slices.Clone(s.Folders)
 	s.mu.Unlock()
-	if args.Path == "" {
-		return tools.Result{Output: "The user chose " + real + ". This conversation can reach it now."}, nil
-	}
-	return tools.Result{Output: "This conversation can reach " + real + " now."}, nil
+	return nil
 }
 
 // applyMove moves the conversation to the folder change_directory named, and
@@ -363,8 +372,12 @@ type moveState struct {
 
 // moveState takes the fields a move changes. The caller holds the lock.
 func (s *Session) moveState() moveState {
-	return moveState{s.Project, s.Pending, s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID,
-		s.Scratch, s.PendingGrant, slices.Clone(s.Folders), s.Carried, s.pendingInfo, len(s.Entries)}
+	return moveState{
+		project: s.Project, pending: s.Pending,
+		leftIn: s.LeftIn, leftInID: s.LeftInID, carryTo: s.CarryTo, carryToID: s.CarryToID,
+		scratch: s.Scratch, grant: s.PendingGrant, folders: slices.Clone(s.Folders),
+		carried: s.Carried, info: s.pendingInfo, entries: len(s.Entries),
+	}
 }
 
 // restoreMove puts them back. The caller holds the lock.
@@ -435,13 +448,9 @@ func (e *Engine) moveTo(s *Session, pending string, info os.FileInfo) bool {
 }
 
 // carry copies the files of the scratch folder a move left into the folder it
-// moved to, once, and reports whether the disk kept the result. Each folder is
-// opened once and the open folder is checked against the one the move named,
-// by what this process saw or by the identity kept on disk; the copy runs
-// between those open folders. A folder that cannot be opened leaves the copy
-// due, tried again before the next turn. A source that is gone, a folder
-// replaced, or one whose identity cannot be confirmed is recorded, and
-// nothing is copied.
+// moved to, once, and reports whether the disk kept the result. The copy runs
+// between the two folders as opened and checked against the ones the move
+// named; one that cannot be opened leaves the copy due for the next turn.
 func (e *Engine) carry(s *Session) bool {
 	s.mu.Lock()
 	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
@@ -516,29 +525,20 @@ func sameFolder(r *os.Root, seen os.FileInfo, id string) bool {
 	return id != "" && store.FileID(now) == id
 }
 
-// movedMeta is what the transcript shows of a move out of a scratch folder.
+// movedMeta is what the transcript shows of a move out of a scratch folder:
+// the copy's record, under the keys it is saved with.
 func movedMeta(c *store.Carried) map[string]any {
-	return map[string]any{
-		"to": c.To, "copied": c.Copied, "there": c.There, "failed": c.Failed,
-		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped, "gone": c.Gone, "reason": c.Reason,
-	}
+	raw, _ := json.Marshal(c)
+	var meta map[string]any
+	json.Unmarshal(raw, &meta)
+	return meta
 }
 
 // askDirectory puts a directory tool's card to the user and waits for it.
 func (e *Engine) askDirectory(ctx context.Context, s *Session, a config.Agent, req perms.Request, record *store.PermissionRecord) (perms.Decision, *store.PermissionRecord, bool) {
-	req.ID = perms.NewRequestID()
-	req.SessionID = s.ID
-	req.Project, _ = s.Where()
-	if root := e.rootOf(s); root != s.ID {
-		req.Route, req.Agent = root, a.Name
-	}
-	record.ID = req.ID
-	e.setState(s, StateDeciding)
-	d, err := e.perms.Ask(ctx, req)
-	if err != nil {
-		record.Decision = "stopped"
-		e.publishDecided(s, record)
-		return perms.Decision{}, record, true
+	d, stopped := e.askCard(ctx, s, a, req, record)
+	if stopped {
+		return d, record, true
 	}
 	if d.Kind == perms.DecideOnce && req.Path != "" {
 		d.Path = req.Path

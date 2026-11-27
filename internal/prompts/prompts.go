@@ -7,9 +7,11 @@ import (
 	"embed"
 	"strings"
 	"text/template"
+
+	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
-//go:embed system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md
+//go:embed system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
 var files embed.FS
 
 // hasTool is the has the prompt templates take: whether the tools a turn sends
@@ -44,6 +46,7 @@ var (
 	repeatTmpl     = template.Must(template.New("repeat").Parse(mustRead("repeat.md")))
 	noteTmpl       = template.Must(template.New("note").Parse(mustRead("todo_note.md")))
 	movedTmpl      = template.Must(template.New("moved").Parse(mustRead("bash_moved.md")))
+	grantedTmpl    = template.Must(template.New("granted").Parse(mustRead("directory_granted.md")))
 )
 
 func mustRead(name string) string {
@@ -117,12 +120,10 @@ type SystemVars struct {
 	Moved *Moved
 }
 
-// Moved is a move out of a scratch folder and what its copy did.
+// Moved is a move out of the scratch folder From and what its copy did.
 type Moved struct {
-	From, To                                  string
-	Copied, There, Failed, Held, Dependencies int
-	Stopped, Gone                             bool
-	Reason                                    string
+	From string
+	store.Carried
 }
 
 // System renders the shared head around the body. It is the same in every
@@ -361,6 +362,16 @@ func BashMoved(why, id string, pid int, output string) string {
 	return b.String()
 }
 func OutcomeUnknown() string { return mustRead("outcome_unknown.md") }
+
+// DirectoryGranted is the result of a change_directory call that granted the
+// folder path, which the conversation moves to when the turn ends.
+func DirectoryGranted(path string) string {
+	var b strings.Builder
+	if err := grantedTmpl.Execute(&b, path); err != nil {
+		panic("prompts: render directory_granted.md: " + err.Error())
+	}
+	return b.String()
+}
 
 // CommitMessage asks for a commit message for a diff. Recent is the newest
 // subjects in the repository, and Cut says the diff was shortened to fit.

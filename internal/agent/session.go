@@ -74,10 +74,8 @@ type Session struct {
 	Compactions int
 	Todos       []store.Todo
 
-	// Scratch, Folders, Pending, LeftIn and Carried are the document's: a
-	// conversation started without a project, the folders it was given, the
-	// one it moves to and the scratch folder a move left. Project changes only
-	// under the lock, when a move is applied.
+	// The folder fields below are the document's. Project changes only under
+	// the lock, when a move is applied.
 	Scratch      bool
 	Folders      []string
 	Pending      string

@@ -918,17 +918,10 @@ func (e *Engine) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	// Every run the conversation launched goes with it. The conversation is
-	// reserved first, then each run as it is found, so none starts a turn while
-	// the others are removed; the runs go before the conversation that names
-	// them.
-	// A run whose file could not be read at start may read now, and has to
-	// be found to go with its conversation.
-	e.store.Reread()
-	// One still unread may be a run of this conversation, which would be left
-	// without it.
-	if unread := e.store.Unread(); len(unread) > 0 {
-		return fmt.Errorf("A session file cannot be read (%s), and it may belong to this conversation: fix its permissions or remove it, then delete again", strings.Join(unread, ", "))
+	// Every run the conversation launched goes with it, before the
+	// conversation that names them. An unreadable session file may be one.
+	if err := e.store.RequireRead(); err != nil {
+		return err
 	}
 	family, err := e.reserveFamily(s)
 	if err != nil {
@@ -1996,7 +1989,8 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 		record.Path = req.Path
 		return e.askDirectory(ctx, s, a, req, record)
 	}
-	if e.perms.Evaluate(s.Project, tool, command, path, runner.Outside(path), policy) == perms.ActionAllow {
+	project, _ := s.Where()
+	if e.perms.Evaluate(project, tool, command, path, runner.Outside(path), policy) == perms.ActionAllow {
 		// A call skips the card two ways, and the record keeps them apart.
 		// "auto" is a policy that allowed this call, "full" is no policy.
 		record.Decision = "auto"
@@ -2005,12 +1999,8 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 		}
 		return perms.Decision{Kind: perms.DecideOnce}, record, false
 	}
-	// The id is minted here rather than inside Ask, so the record kept with the
-	// tool entry carries the same id the card was asked with, whether the card
-	// was answered or the turn was stopped under it.
 	req := perms.Request{
-		ID:        perms.NewRequestID(),
-		SessionID: s.ID, Project: s.Project, Tool: tool,
+		Tool:    tool,
 		Command: command, Path: path,
 		Prefix: perms.DefaultPrefix(command),
 		Args:   string(call.Function.Arguments),
@@ -2024,6 +2014,28 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 	if t, ok := runner.MCPTools[tool]; ok {
 		req.Server, req.MCPTool, req.Prefix = t.Server, t.Tool, ""
 	}
+	d, stopped := e.askCard(ctx, s, a, req, record)
+	if stopped {
+		return d, record, true
+	}
+	record.Decision = string(d.Kind)
+	record.Prefix = d.Prefix
+	record.Reason = d.Reason
+	e.publishDecided(s, record)
+	if d.Note != "" {
+		e.publish(s.ID, ev("error", map[string]any{"kind": "allowlist", "message": d.Note}))
+	}
+	return d, record, false
+}
+
+// askCard puts a card to the person and waits for the answer. stopped reports
+// that the session was stopped while waiting, and the record then reads so.
+// The id is minted here rather than inside Ask, so the record carries the id
+// the card was asked with either way.
+func (e *Engine) askCard(ctx context.Context, s *Session, a config.Agent, req perms.Request, record *store.PermissionRecord) (d perms.Decision, stopped bool) {
+	req.ID = perms.NewRequestID()
+	req.SessionID = s.ID
+	req.Project, _ = s.Where()
 	// A subagent's card belongs in the conversation the person has open, not
 	// in a transcript nobody is reading.
 	if root := e.rootOf(s); root != s.ID {
@@ -2037,16 +2049,9 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 	if err != nil {
 		record.Decision = "stopped"
 		e.publishDecided(s, record)
-		return perms.Decision{}, record, true
+		return perms.Decision{}, true
 	}
-	record.Decision = string(d.Kind)
-	record.Prefix = d.Prefix
-	record.Reason = d.Reason
-	e.publishDecided(s, record)
-	if d.Note != "" {
-		e.publish(s.ID, ev("error", map[string]any{"kind": "allowlist", "message": d.Note}))
-	}
-	return d, record, false
+	return d, false
 }
 
 // publishDecided closes a card that is open in the browser. The tab that
