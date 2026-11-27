@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
 )
 
 const (
@@ -138,7 +140,7 @@ func (f *finder) walk(ctx context.Context, base string) error {
 		// folder searched, which is what the call was allowed to read.
 		if d.Type()&fs.ModeSymlink != 0 {
 			abs, err := f.runner.resolve(p)
-			if err != nil || !(within(f.runner.Root, abs) || within(f.base, abs)) {
+			if err != nil || !(config.Within(f.runner.Root, abs) || config.Within(f.base, abs)) {
 				return nil
 			}
 		}

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
 )
 
 // hiddenPath is the refusal for the harness's own state directory, whichever
@@ -40,7 +42,7 @@ func (r *Runner) resolve(p string) (string, error) {
 		real = prefix
 	}
 	resolved := filepath.Join(real, tail)
-	if r.Hidden != "" && within(r.Hidden, resolved) {
+	if r.Hidden != "" && config.Within(r.Hidden, resolved) {
 		return "", hiddenPath(arg)
 	}
 	return resolved, nil
@@ -53,7 +55,7 @@ func (r *Runner) resolveInside(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !within(r.Root, abs) {
+	if !config.Within(r.Root, abs) {
 		return "", fmt.Errorf("path is outside the project: %s", p)
 	}
 	return abs, nil
@@ -72,15 +74,15 @@ func (r *Runner) Outside(p string) bool {
 	}
 	real := realPath(filepath.Clean(p))
 	switch {
-	case within(r.Root, real):
+	case config.Within(r.Root, real):
 		return false
-	case r.Spill != "" && within(r.Spill, real):
+	case r.Spill != "" && config.Within(r.Spill, real):
 		return false
-	case r.Hidden != "" && within(r.Hidden, real):
+	case r.Hidden != "" && config.Within(r.Hidden, real):
 		return false
 	}
 	for _, f := range r.Folders {
-		if within(f, real) {
+		if config.Within(f, real) {
 			return false
 		}
 	}
@@ -91,7 +93,7 @@ func (r *Runner) Outside(p string) bool {
 // folder cut-off output is saved to, by the absolute path the result named.
 func (r *Runner) resolveRead(p string) (string, error) {
 	if r.Spill != "" && filepath.IsAbs(p) && !strings.ContainsRune(p, 0) {
-		if real := realPath(filepath.Clean(p)); within(r.Spill, real) {
+		if real := realPath(filepath.Clean(p)); config.Within(r.Spill, real) {
 			return real, nil
 		}
 	}
@@ -101,10 +103,10 @@ func (r *Runner) resolveRead(p string) (string, error) {
 // reachable reports whether a path the walk came to may be read: outside the
 // state directory, or inside the saved output.
 func (r *Runner) reachable(p string) bool {
-	if r.Spill != "" && within(r.Spill, p) {
+	if r.Spill != "" && config.Within(r.Spill, p) {
 		return true
 	}
-	return r.Hidden == "" || !within(r.Hidden, p)
+	return r.Hidden == "" || !config.Within(r.Hidden, p)
 }
 
 // realPath follows the links in the part of p that exists.
@@ -115,13 +117,6 @@ func realPath(p string) string {
 		return p
 	}
 	return filepath.Join(real, tail)
-}
-
-// within reports whether p is base or lies under it. Both are clean and
-// absolute.
-func within(base, p string) bool {
-	rel, err := filepath.Rel(base, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // splitExisting walks up until a component exists, so a write target under a
@@ -149,7 +144,7 @@ func splitExisting(p string) (prefix, tail string) {
 // rel is the path as the model asked for it, relative to the project root. A
 // path outside the project stays absolute.
 func (r *Runner) rel(abs string) string {
-	if !within(r.Root, abs) {
+	if !config.Within(r.Root, abs) {
 		return abs
 	}
 	if p, err := filepath.Rel(r.Root, abs); err == nil {

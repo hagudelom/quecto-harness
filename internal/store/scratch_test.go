@@ -130,8 +130,8 @@ func TestCarryStaysInTheDestination(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(src, "sub", "b.txt"), []byte("b"), 0o600)
-	os.WriteFile(filepath.Join(src, ".git"), []byte("gitdir: /x"), 0o600)
+	writeFile(t, filepath.Join(src, "sub", "b.txt"), "b")
+	writeFile(t, filepath.Join(src, ".git"), "gitdir: /x")
 	if err := os.Symlink(elsewhere, filepath.Join(dst, "sub")); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
-	os.WriteFile(filepath.Join(dir, "sub", "a.txt"), []byte("x"), 0o600)
+	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
 	if err := RemoveAside(root, dir, "0:0"); err == nil {
 		t.Error("a folder with another identity was removed")
 	}
@@ -200,7 +200,7 @@ func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
 	}
 	os.RemoveAll(filepath.Dir(filepath.Dir(kept[0])))
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
-	os.WriteFile(filepath.Join(dir, "sub", "a.txt"), []byte("x"), 0o600)
+	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
 	info, _ := os.Lstat(dir)
 	if err := RemoveAside(root, dir, FileID(info)); err != nil {
 		t.Fatal(err)
@@ -245,9 +245,9 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	root := t.TempDir()
 	left := filepath.Join(root, removalPrefix+"aaaaaaaaaaaa")
 	os.MkdirAll(filepath.Join(left, "sub"), 0o700)
-	os.WriteFile(filepath.Join(left, "sub", "a.txt"), []byte("x"), 0o600)
+	writeFile(t, filepath.Join(left, "sub", "a.txt"), "x")
 	info, _ := os.Lstat(left)
-	os.WriteFile(left+".id", []byte(FileID(info)), 0o600)
+	writeFile(t, left+".id", FileID(info))
 	unconfirmed := filepath.Join(root, removalPrefix+"dddddddddddd")
 	foreign := filepath.Join(root, ".removal-notas")
 	claimed := filepath.Join(root, removalPrefix+"cccccccccccc")
@@ -255,7 +255,7 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 		os.Mkdir(d, 0o700)
 	}
 	cinfo, _ := os.Lstat(claimed)
-	os.WriteFile(claimed+".id", []byte(FileID(cinfo)), 0o600)
+	writeFile(t, claimed+".id", FileID(cinfo))
 	now := time.Now()
 	Sweep(root, []string{claimed}, now.Add(-30*24*time.Hour), now)
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
@@ -271,7 +271,7 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 	}
 
 	file := filepath.Join(root, "scratch-2026-11-26-bbbbbb")
-	os.WriteFile(file, []byte("x"), 0o600)
+	writeFile(t, file, "x")
 	finfo, _ := os.Lstat(file)
 	if err := RemoveAside(root, file, FileID(finfo)); err == nil {
 		t.Error("a file was taken for a folder to remove")
@@ -287,7 +287,7 @@ func TestPurgeDoesNotFollowALinkOut(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	dir := filepath.Join(outside, "moved")
 	os.Mkdir(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("x"), 0o600)
+	writeFile(t, filepath.Join(dir, "keep.txt"), "x")
 	info, _ := os.Lstat(dir)
 	aside := filepath.Join(root, removalPrefix+"eeeeeeeeeeee")
 	if err := os.Symlink(dir, aside); err != nil {
@@ -307,7 +307,7 @@ func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "scratch-2026-11-26-ffffff")
 	os.Mkdir(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x"), 0o600)
+	writeFile(t, filepath.Join(dir, "a.txt"), "x")
 	info, _ := os.Lstat(dir)
 	os.Chmod(dir, 0o400)
 	t.Cleanup(func() {
@@ -328,5 +328,13 @@ func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
 	Sweep(root, nil, now.Add(-30*24*time.Hour), now)
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Errorf("the root still holds %d entries after the sweep", len(left))
+	}
+}
+
+// writeFile writes s to path, and fails the test when it cannot.
+func writeFile(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

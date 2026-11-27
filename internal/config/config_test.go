@@ -727,12 +727,57 @@ func TestAddProject(t *testing.T) {
 	if _, err := s.AddProject(filepath.Join(proj, "missing")); err == nil {
 		t.Error("adding a missing directory must fail")
 	}
-	if _, err = s.RemoveProject(proj); err != nil {
+	if _, err = s.RemoveProjectEntry(real); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = s.RemoveProject(proj2)
+	cfg, err = s.RemoveProjectEntry(real2)
 	if err != nil || len(cfg.Projects) != 0 {
 		t.Errorf("remove left %v (%v)", cfg.Projects, err)
+	}
+}
+
+// A path matches the entry written as it, or else the one entry that leads to
+// the same folder, and nothing when two entries do.
+func TestMatchProject(t *testing.T) {
+	p := DiscoverPathsIn(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := t.TempDir()
+	cfg, err := s.AddProject(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := cfg.Projects[0]
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.MatchProject(link); !ok || got != real {
+		t.Errorf("match(link) = %q, %v, want %q through its target", got, ok, real)
+	}
+	if _, err := s.Update(func(c *Config) { c.Projects = append(c.Projects, link) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.MatchProject(link); !ok || got != link {
+		t.Errorf("match(link) = %q, %v, want the entry written as %q", got, ok, link)
+	}
+	if got, ok := s.MatchProject(real); !ok || got != real {
+		t.Errorf("match(real) = %q, %v, want %q", got, ok, real)
+	}
+	if other := filepath.Join(t.TempDir(), "other"); os.Symlink(proj, other) == nil {
+		if got, ok := s.MatchProject(other); ok {
+			t.Errorf("match(other) = %q, want no match while two entries lead there", got)
+		}
+	}
+	for _, path := range []string{"", " ", filepath.Join(proj, "missing")} {
+		if got, ok := s.MatchProject(path); ok {
+			t.Errorf("match(%q) = %q, want no match", path, got)
+		}
 	}
 }
 

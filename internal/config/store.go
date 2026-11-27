@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -277,30 +278,37 @@ func (s *Store) AddProject(path string) (Config, error) {
 // other entry its path may resolve to.
 func (s *Store) RemoveProjectEntry(entry string) (Config, error) {
 	return s.Update(func(c *Config) {
-		var keep []string
-		for _, p := range c.Projects {
-			if p != entry {
-				keep = append(keep, p)
-			}
-		}
-		c.Projects = keep
+		c.Projects = slices.DeleteFunc(c.Projects, func(p string) bool { return p == entry })
 	})
 }
 
-func (s *Store) RemoveProject(path string) (Config, error) {
-	real := filepath.Clean(path)
-	if r, err := ResolveProject(path); err == nil {
-		real = r
+// MatchProject names the one project entry path refers to: the entry written
+// as path, or else the only entry that resolves to the folder path resolves
+// to. Two entries leading to the same folder match neither.
+func (s *Store) MatchProject(path string) (string, bool) {
+	if strings.TrimSpace(path) == "" {
+		return "", false
 	}
-	return s.Update(func(c *Config) {
-		var keep []string
-		for _, p := range c.Projects {
-			if p != real && p != filepath.Clean(path) {
-				keep = append(keep, p)
-			}
+	projects := s.Config().Projects
+	if slices.Contains(projects, filepath.Clean(path)) {
+		return filepath.Clean(path), true
+	}
+	real, err := ResolveProject(path)
+	if err != nil {
+		return "", false
+	}
+	var found []string
+	for _, p := range projects {
+		if p == real {
+			found = append(found, p)
+		} else if r, err := ResolveProject(p); err == nil && r == real {
+			found = append(found, p)
 		}
-		c.Projects = keep
-	})
+	}
+	if len(found) != 1 {
+		return "", false
+	}
+	return found[0], true
 }
 
 // ReorderProjects sets the order of the project list. The paths must name
@@ -485,20 +493,18 @@ func (s *Store) nameIsFree(name, own string) error {
 // inScratch reports whether a resolved folder is the scratch root or lies in
 // it. A folder kept there is swept away once no conversation holds it.
 func inScratch(root, real string) bool {
-	if root == "" {
-		return false
-	}
-	for _, r := range []string{filepath.Clean(root), resolveLinks(root)} {
-		rel, err := filepath.Rel(r, real)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
+	return root != "" && (Within(filepath.Clean(root), real) || Within(ResolveLinks(root), real))
 }
 
-// resolveLinks follows the links in the part of a path that exists.
-func resolveLinks(path string) string {
+// Within reports whether p is root or lies under it, comparing the paths as
+// written. Both are clean and absolute.
+func Within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ResolveLinks follows the links in the part of a path that exists.
+func ResolveLinks(path string) string {
 	p, tail := filepath.Clean(path), ""
 	for {
 		if real, err := filepath.EvalSymlinks(p); err == nil {

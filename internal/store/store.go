@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -311,15 +313,8 @@ func Open(dir string) (*Sessions, error) {
 		if e.IsDir() || !namePattern.MatchString(e.Name()) {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
-		raw, err := os.ReadFile(path)
+		sess, size, err := readSession(filepath.Join(dir, e.Name()))
 		if err != nil {
-			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
-			s.unread[e.Name()] = true
-			continue
-		}
-		var sess Session
-		if err := json.Unmarshal(raw, &sess); err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
 			s.unread[e.Name()] = true
 			continue
@@ -327,9 +322,22 @@ func Open(dir string) (*Sessions, error) {
 		if sess.ID == "" {
 			continue
 		}
-		s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+		s.index[sess.ID] = summarise(sess, size)
 	}
 	return s, nil
+}
+
+// readSession reads and decodes one session file, and returns its size.
+func readSession(path string) (*Session, int64, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	var sess Session
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return nil, 0, err
+	}
+	return &sess, int64(len(raw)), nil
 }
 
 // List returns the sessions of one project, newest first, or every session
@@ -349,6 +357,12 @@ func (s *Sessions) List(project string) []Summary {
 	}
 	sort.Slice(out, func(i, j int) bool { return newerFirst(out[i], out[j]) })
 	return out
+}
+
+// ListScratch returns the conversations started without a project, each in a
+// folder of its own, newest first.
+func (s *Sessions) ListScratch() []Summary {
+	return slices.DeleteFunc(s.List(""), func(v Summary) bool { return !v.Scratch })
 }
 
 // Claims lists every folder a session record names as its project, the
@@ -371,33 +385,35 @@ func (s *Sessions) Claims() (claims []string, ok bool) {
 func (s *Sessions) Unread() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]string, 0, len(s.unread))
-	for n := range s.unread {
-		out = append(out, n)
+	return slices.Sorted(maps.Keys(s.unread))
+}
+
+// RequireRead tries the unread session files again, and returns an error
+// naming those that still cannot be read, since any of them may name the
+// sessions or folders a caller is about to remove.
+func (s *Sessions) RequireRead() error {
+	s.Reread()
+	if unread := s.Unread(); len(unread) > 0 {
+		return fmt.Errorf("A session file cannot be read (%s): fix its permissions or remove it, then try again", strings.Join(unread, ", "))
 	}
-	sort.Strings(out)
-	return out
+	return nil
 }
 
 // Reread tries again the session files Open could not read, and indexes the
 // ones that read now.
 func (s *Sessions) Reread() {
 	s.mu.Lock()
-	names := make([]string, 0, len(s.unread))
-	for n := range s.unread {
-		names = append(names, n)
-	}
+	names := slices.Sorted(maps.Keys(s.unread))
 	s.mu.Unlock()
 	for _, name := range names {
-		raw, err := os.ReadFile(filepath.Join(s.dir, name))
+		sess, size, err := readSession(filepath.Join(s.dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			s.mu.Lock()
 			delete(s.unread, name)
 			s.mu.Unlock()
 			continue
 		}
-		var sess Session
-		if err != nil || json.Unmarshal(raw, &sess) != nil || sess.ID == "" {
+		if err != nil || sess.ID == "" {
 			continue
 		}
 		// A save or a delete since the read settled the file, and what was
@@ -406,7 +422,7 @@ func (s *Sessions) Reread() {
 		if s.unread[name] {
 			delete(s.unread, name)
 			if _, known := s.index[sess.ID]; !known {
-				s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+				s.index[sess.ID] = summarise(sess, size)
 			}
 		}
 		s.mu.Unlock()

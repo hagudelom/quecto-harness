@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -333,42 +332,16 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	// The request has to name one project in the list, and that entry is the
-	// one whose sessions are listed and which is removed.
-	// An exact match wins; the path's resolution counts only when it names
-	// one entry and no entry is written as the request is.
-	project := ""
-	projects := s.cfg.Config().Projects
-	if strings.TrimSpace(body.Path) != "" {
-		if slices.Contains(projects, filepath.Clean(body.Path)) {
-			project = filepath.Clean(body.Path)
-		} else if real, err := config.ResolveProject(body.Path); err == nil {
-			// Each entry is resolved too, so two entries that lead to the same
-			// folder make the request ambiguous rather than pick one.
-			var found []string
-			for _, p := range projects {
-				if p == real {
-					found = append(found, p)
-				} else if r, err := config.ResolveProject(p); err == nil && r == real {
-					found = append(found, p)
-				}
-			}
-			if len(found) == 1 {
-				project = found[0]
-			}
-		}
-	}
-	if project == "" {
+	project, ok := s.cfg.MatchProject(body.Path)
+	if !ok {
 		writeError(w, http.StatusNotFound, "No project at that path in the list")
 		return
 	}
 	// A project that is gone has no conversations, so its sessions go with it.
 	// A running one is left alone and reported rather than killed underfoot.
-	// A session file that cannot be read may be one of them, so the project
-	// stays until it can be.
-	s.store.Reread()
-	if unread := s.store.Unread(); len(unread) > 0 {
-		writeError(w, http.StatusConflict, "A session file cannot be read ("+strings.Join(unread, ", ")+"): fix its permissions or remove it, then remove the project again")
+	// An unreadable session file may be one of them, so the project stays.
+	if err := s.store.RequireRead(); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	removed, busy := 0, 0
@@ -440,12 +413,7 @@ func (s *Server) deleteAllowlist(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 	var list []store.Summary
 	if r.URL.Query().Get("scratch") == "1" {
-		// The conversations started without a project, each in its own folder.
-		for _, v := range s.store.List("") {
-			if v.Scratch {
-				list = append(list, v)
-			}
-		}
+		list = s.store.ListScratch()
 	} else {
 		list = s.store.List(r.URL.Query().Get("project"))
 	}

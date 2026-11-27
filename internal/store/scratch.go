@@ -10,37 +10,37 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
 )
 
 // scratchName is the name of a folder made for a conversation without a
 // project: the UTC date it was made and six random hex digits.
 var scratchName = regexp.MustCompile(`^scratch-(\d{4}-\d{2}-\d{2})-[0-9a-f]{6}$`)
 
+// scratchDate is the layout of the date in a scratch folder's name.
+const scratchDate = "2006-01-02"
+
 // MintScratch makes a new, empty folder for a conversation started without a
 // project, private to the account, and returns its path with the links in
 // root followed.
 func MintScratch(root string, now time.Time) (string, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
-		return "", fmt.Errorf("Create %s: check the permissions on its parent", root)
+		return "", fmt.Errorf("Create %s: check the permissions on its parent: %w", root, err)
 	}
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", fmt.Errorf("Resolve %s: %w", root, err)
 	}
 	for range 5 {
-		b := make([]byte, 3)
-		if _, err := rand.Read(b); err != nil {
-			return "", err
-		}
-		dir := filepath.Join(real, "scratch-"+now.UTC().Format("2006-01-02")+"-"+hex.EncodeToString(b))
+		dir := filepath.Join(real, "scratch-"+now.UTC().Format(scratchDate)+"-"+randomHex(3))
 		err := os.Mkdir(dir, 0o700)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("Create %s: check the permissions on %s", dir, real)
+			return "", fmt.Errorf("Create %s: check the permissions on %s: %w", dir, real, err)
 		}
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() {
@@ -70,46 +70,22 @@ func InScratchRoot(root, path string) bool {
 	if root == "" || path == "" {
 		return false
 	}
-	return under(filepath.Clean(root), filepath.Clean(path)) || under(resolved(root), resolved(path))
+	return config.Within(filepath.Clean(root), filepath.Clean(path)) ||
+		config.Within(config.ResolveLinks(root), config.ResolveLinks(path))
 }
 
-func under(dir, p string) bool {
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// resolved follows the links in the part of path that exists.
-func resolved(path string) string {
-	p, tail := filepath.Clean(path), ""
-	for {
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(real, tail)
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return filepath.Clean(path)
-		}
-		tail = filepath.Join(filepath.Base(p), tail)
-		p = parent
-	}
-}
-
-// RemoveAside removes the folder dir in root, which has to be the one with
-// identity id. The identity is written down first, beside the private name
-// the folder is then renamed to, so a removal cut short at any point is
-// finished by the sweep, and nothing is moved if it cannot be written. The
-// folder moved aside is opened, checked as it is open, and emptied through
-// that handle; the empty folder is then taken with a call that removes only
-// an empty folder. A folder put under either name meanwhile is never removed.
-// One that fails the check is put back if its name is free, or kept aside.
+// RemoveAside removes the folder dir in root if it has identity id. The
+// identity is written beside a private name before the folder is renamed to
+// it, so the sweep can finish a removal cut short. A folder that fails the
+// check is kept under the private name.
 func RemoveAside(root, dir, id string) error {
-	if parent := filepath.Dir(dir); parent != filepath.Clean(resolved(root)) && parent != filepath.Clean(root) {
+	if parent := filepath.Dir(dir); parent != config.ResolveLinks(root) && parent != filepath.Clean(root) {
 		return fmt.Errorf("%s is not in %s", dir, root)
 	}
 	if id == "" {
 		return fmt.Errorf("the identity of %s is not known, so it is kept", dir)
 	}
-	aside := filepath.Join(filepath.Dir(dir), removalPrefix+randomHex())
+	aside := filepath.Join(filepath.Dir(dir), removalPrefix+randomHex(6))
 	if err := os.WriteFile(aside+".id", []byte(id), 0o600); err != nil {
 		return err
 	}
@@ -198,8 +174,10 @@ const removalPrefix = ".removal-"
 // removalName is the whole name RemoveAside gives a folder it removes.
 var removalName = regexp.MustCompile(`^\.removal-[0-9a-f]{12}$`)
 
-func randomHex() string {
-	b := make([]byte, 6)
+// randomHex is n random bytes in hex. rand.Read does not fail: it ends the
+// program when the system has no randomness to give.
+func randomHex(n int) string {
+	b := make([]byte, n)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
@@ -210,6 +188,10 @@ const (
 	sweepEmpty = time.Hour
 	sweepFull  = 7 * 24 * time.Hour
 )
+
+// sweepGrace is how long after the first sweep a folder's date has to be for
+// the sweep to take it.
+const sweepGrace = 24 * time.Hour
 
 // Sweep removes the scratch folders in root that no session claims and that
 // have sat unused long enough. A folder is only taken when its name dates it
@@ -224,7 +206,7 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 	held := map[string]bool{}
 	for _, c := range claims {
 		held[filepath.Clean(c)] = true
-		held[resolved(c)] = true
+		held[config.ResolveLinks(c)] = true
 	}
 	entries, err := os.ReadDir(real)
 	if err != nil {
@@ -249,8 +231,8 @@ func Sweep(root string, claims []string, since, now time.Time) []string {
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		made, err := time.Parse("2006-01-02", m[1])
-		if err != nil || !made.After(since.Add(24*time.Hour)) || made.After(now) {
+		made, err := time.Parse(scratchDate, m[1])
+		if err != nil || !made.After(since.Add(sweepGrace)) || made.After(now) {
 			continue
 		}
 		inside, err := os.ReadDir(dir)
@@ -309,12 +291,9 @@ var dependencyDirs = map[string]bool{"node_modules": true, ".venv": true, "vendo
 // file, which a move never copies.
 var repoNames = map[string]bool{".git": true, ".hg": true, ".svn": true}
 
-// CarryScratch copies the files in src into dst at the same relative paths.
-// A path dst already has is kept as it is. Every write is made through dst
-// opened as a root, so no link in it leads a file elsewhere; each file is
-// written under a temporary name and published whole, so a copy cut off
-// leaves no partial file under the final name. An error is returned when src
-// cannot be walked at all, and nothing is counted then.
+// CarryScratch copies the files in src into dst at the same relative paths,
+// keeping a path dst already has. Writes go through dst opened as a root, and
+// each file appears whole under its final name or not at all.
 func CarryScratch(src, dst string) (Carried, error) {
 	from, err := os.OpenRoot(src)
 	if err != nil {
@@ -377,7 +356,7 @@ func CarryRoots(from, to *os.Root) (Carried, error) {
 			c.Held++
 			return nil
 		}
-		n, err := carryFile1(from, to, rel, carryTotal-total)
+		n, err := copyOne(from, to, rel, carryTotal-total)
 		switch {
 		case errors.Is(err, fs.ErrExist):
 			c.There++
@@ -395,11 +374,11 @@ func CarryRoots(from, to *os.Root) (Carried, error) {
 // errTooLarge is a file past what is left of the copy limits.
 var errTooLarge = errors.New("the file is past the copy limit")
 
-// carryFile1 copies one file. The bytes are counted as they are copied, since
+// copyOne copies one file. The bytes are counted as they are copied, since
 // the source may grow after it was listed. The file is written under a short
 // temporary name beside its final one and linked into place through the
 // root, which fails rather than replace a file already there.
-func carryFile1(from, to *os.Root, rel string, room int64) (int64, error) {
+func copyOne(from, to *os.Root, rel string, room int64) (int64, error) {
 	if _, err := to.Lstat(rel); err == nil {
 		return 0, fs.ErrExist
 	}
@@ -412,11 +391,7 @@ func carryFile1(from, to *os.Root, rel string, room int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	b := make([]byte, 6)
-	if _, err := rand.Read(b); err != nil {
-		return 0, err
-	}
-	tmp := filepath.Join(filepath.Dir(rel), ".carry-"+hex.EncodeToString(b))
+	tmp := filepath.Join(filepath.Dir(rel), ".carry-"+randomHex(6))
 	out, err := to.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return 0, err
