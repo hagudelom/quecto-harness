@@ -72,13 +72,15 @@ func (h *httpTransport) setVersion(v string) {
 
 func (h *httpTransport) Send(ctx context.Context, frame []byte) error {
 	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return ErrClosed
-	}
+	// An ended session is named first: a transport closing because of it
+	// still lets the caller renew rather than drop what it meant to send.
 	if h.expired {
 		h.mu.Unlock()
 		return errSessionExpired
+	}
+	if h.closed {
+		h.mu.Unlock()
+		return ErrClosed
 	}
 	h.wg.Add(1)
 	session, version := h.session, h.version
