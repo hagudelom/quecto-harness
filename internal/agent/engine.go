@@ -71,7 +71,9 @@ type Engine struct {
 	mcp *mcp.Manager
 	// scratch is the folder conversations started without a project get
 	// their own folders in. Empty offers no such conversation.
-	scratch string
+	scratch    string
+	ledger     *store.ScratchLedger
+	ledgerOnce sync.Once
 
 	ctx context.Context
 	os  string

@@ -414,3 +414,31 @@ func TestARemovalOutsideTheRootIsNotFinished(t *testing.T) {
 		t.Errorf("a folder outside the root was emptied: %v", err)
 	}
 }
+
+// A removal waits for one of the same ledger already under way.
+func TestRemovalsOfOneLedgerTakeTurns(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(state, root, "1:1")
+	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
+	os.Mkdir(dir, 0o700)
+	info, _ := os.Lstat(dir)
+	if err := l.Own(dir, "s1", info); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Order(dir, "s1", RemoveDeleted, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- l.Remove(dir, time.Now().Add(time.Minute)) }()
+	select {
+	case <-done:
+		l.mu.Unlock()
+		t.Fatal("a removal ran while another held the ledger")
+	case <-time.After(200 * time.Millisecond):
+	}
+	l.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Errorf("the removal that waited failed: %v", err)
+	}
+}

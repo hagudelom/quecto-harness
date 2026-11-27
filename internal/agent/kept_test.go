@@ -82,3 +82,12 @@ func TestKeptNamesAReplacementFolder(t *testing.T) {
 		}
 	}
 }
+
+// A delete and a sweep reach the scratch folders through one ledger, so a
+// removal by one excludes the other.
+func TestOneLedgerServesEveryRemoval(t *testing.T) {
+	h := scratchHarness(t)
+	if h.engine.scratchLedger() != h.engine.scratchLedger() {
+		t.Error("each call made a new ledger")
+	}
+}

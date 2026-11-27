@@ -117,9 +117,13 @@ func (e *Engine) claims() ([]string, bool) {
 	return claims, ok
 }
 
-// scratchLedger is the record of who made each scratch folder and which may go.
+// scratchLedger is the record of who made each scratch folder and which may
+// go. There is one, so removals by a delete and by the sweep exclude each other.
 func (e *Engine) scratchLedger() *store.ScratchLedger {
-	return store.NewScratchLedger(filepath.Join(e.cfg.Paths().Home, "scratch-owners"), e.scratch, e.store.Identity())
+	e.ledgerOnce.Do(func() {
+		e.ledger = store.NewScratchLedger(filepath.Join(e.cfg.Paths().Home, "scratch-owners"), e.scratch, e.store.Identity())
+	})
+	return e.ledger
 }
 
 // orderRemoval records that the scratch folder dir, made for session id, may

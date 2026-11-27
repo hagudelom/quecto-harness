@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
@@ -53,6 +54,9 @@ type RemovalOrder struct {
 // is the identity of the session store the records belong to.
 type ScratchLedger struct {
 	dir, root, store string
+	// mu lets one removal run at a time, from the order read to the records
+	// forgotten.
+	mu sync.Mutex
 }
 
 // NewScratchLedger returns the ledger for the scratch folders in root.
@@ -190,6 +194,8 @@ func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 // the identity recorded when it was made, and nothing under it changed after
 // the order. Otherwise the folder is kept and the reason returned.
 func (l *ScratchLedger) Remove(folder string, now time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	owner, order, err := l.bound(folder)
 	if err != nil {
 		return err
