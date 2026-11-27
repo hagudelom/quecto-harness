@@ -19,5 +19,5 @@ func flistxattr(fd uintptr, buf []byte) (int, error) {
 	return int(n), nil
 }
 
-// Security attributes can differ between the source and the new inode.
-func systemAttr(string) bool { return false }
+// The destination receives its SELinux label from local policy.
+func systemAttr(name string) bool { return name == "security.selinux" }

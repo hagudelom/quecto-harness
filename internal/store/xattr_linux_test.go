@@ -2,8 +2,10 @@ package store
 
 import "testing"
 
-func TestFileCapabilitiesKeepTheSource(t *testing.T) {
-	if systemAttr("security.capability") {
-		t.Fatal("File capabilities were treated as copied")
+func TestOnlySELinuxLabelsAreAssignedByPolicy(t *testing.T) {
+	for _, name := range []string{"security.selinux", "security.capability", "security.ima", "security.other", "user.notes"} {
+		if got := systemAttr(name); got != (name == "security.selinux") {
+			t.Errorf("System attribute %q = %t", name, got)
+		}
 	}
 }
