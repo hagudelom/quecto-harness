@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -95,7 +96,7 @@ func (r *Runner) FenceOff(f Fence) {
 	}
 	for _, o := range f.Own {
 		if abs, err := filepath.Abs(o); err == nil && o != "" {
-			r.Fence.Own = append(r.Fence.Own, realPath(abs))
+			r.Fence.Own = append(r.Fence.Own, filepath.Join(realPath(filepath.Dir(abs)), filepath.Base(abs)))
 		}
 	}
 }
@@ -103,15 +104,42 @@ func (r *Runner) FenceOff(f Fence) {
 // fenced reports whether p lies in another conversation's scratch folder: in
 // the fence's root, below it, and in none of the folders it allows.
 func (r *Runner) fenced(p string) bool {
-	if r.Fence.Root == "" || p == r.Fence.Root || !config.Within(r.Fence.Root, p) {
+	root := r.Fence.Root
+	if root == "" || p == root {
 		return false
 	}
-	for _, o := range r.Fence.Own {
-		if config.Within(o, p) {
+	// Only an immediate child of root can own the path. Compare names at
+	// that depth so a volume's spelling rules apply to both directories.
+	sep := string(filepath.Separator)
+	depth := strings.Count(p, sep) - strings.Count(root, sep)
+	if depth < 1 {
+		return false
+	}
+	child := p
+	for i := 1; i < depth; i++ {
+		child = filepath.Dir(child)
+	}
+	if !sameFenceDir(filepath.Dir(child), root) {
+		return false
+	}
+	for _, own := range r.Fence.Own {
+		if sameFenceDir(child, own) {
 			return false
 		}
 	}
 	return true
+}
+
+func sameFenceDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	left, err := os.Lstat(a)
+	if err != nil || !left.IsDir() {
+		return false
+	}
+	right, err := os.Lstat(b)
+	return err == nil && right.IsDir() && os.SameFile(left, right)
 }
 
 // SpillTo sets the folder cut-off output is saved to. It may not exist yet;

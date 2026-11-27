@@ -38,3 +38,49 @@ func TestToolsStayOutOfOtherScratchFolders(t *testing.T) {
 		t.Errorf("a read of the own folder = %v", err)
 	}
 }
+
+func TestMentionsSkipLooseFilesInTheScratchRoot(t *testing.T) {
+	project := t.TempDir()
+	scratch := filepath.Join(project, "workspaces")
+	if err := os.Mkdir(scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "note-project"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, "note-service"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	found, err := FindFiles(project, "note", 10, Fence{Root: scratch})
+	if err != nil || len(found) != 1 || found[0] != "note-project" {
+		t.Fatalf("Suggestions = %v, %v", found, err)
+	}
+}
+
+func TestFenceRecognizesTheOwnedFolderByIdentity(t *testing.T) {
+	root := t.TempDir()
+	own := filepath.Join(root, "Workspace")
+	if err := os.Mkdir(own, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "WORKSPACE")
+	info, err := os.Stat(alias)
+	if os.IsNotExist(err) {
+		t.Skip("Volume distinguishes letter case")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(original, info) {
+		t.Skip("Names refer to different folders")
+	}
+	r := testRoot(t, root)
+	r.FenceOff(Fence{Root: root, Own: []string{alias}})
+	if r.fenced(filepath.Join(r.Root, "Workspace", "note")) {
+		t.Fatal("The owned folder was excluded")
+	}
+}

@@ -198,8 +198,14 @@ func FindFiles(root, q string, limit int, fence Fence) ([]string, error) {
 			}
 			return nil
 		}
+		if r.fenced(p) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
-			if p != r.Root && (slices.Contains(skipDirs, d.Name()) || r.fenced(p)) {
+			if p != r.Root && slices.Contains(skipDirs, d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
