@@ -773,6 +773,7 @@ export class MockApi implements HarnessApi {
       agents: this.agents.map((a) => ({ ...a })),
       projects: this.config.projects.map((p) => ({ path: p, name: baseName(p) })),
       models: probe.models.map((m) => ({ ...m })),
+      removesFolders: true,
     };
   }
 

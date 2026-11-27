@@ -45,6 +45,20 @@ asked about until you change the permission mode to `allowlist` or `full`.
 Configuration, the allowlist, sessions and logs live under `~/.quecto-harness`.
 Nothing is written into a project folder.
 
+A conversation started without a project works in a folder the harness makes
+for it, under `scratch-workspaces` in the platform's data folder:
+
+- macOS: `~/Library/Application Support/Quecto Harness/scratch-workspaces`
+- Linux: `$XDG_DATA_HOME/quecto-harness/scratch-workspaces`, by default
+  `~/.local/share/quecto-harness/scratch-workspaces`
+- Windows: `%LocalAppData%\Quecto Harness\scratch-workspaces`
+
+With `$QUECTO_HARNESS_HOME` or `--home` set to a folder, they live beside it in
+`<folder>.scratch-workspaces`. Deleting `~/.quecto-harness` does not delete
+them. To back them up, copy that folder while the harness is stopped. On
+Windows, deleting a conversation keeps its folder, since the harness cannot
+confirm it is the same folder it made.
+
 ## Features
 
 - **Agents.** Any number of named agents, one selected at a time. Each carries

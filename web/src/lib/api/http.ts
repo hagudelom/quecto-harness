@@ -166,6 +166,7 @@ interface WireState {
   detect_kind?: string;
   models_kind?: string;
   models_error?: string;
+  removes_folders?: boolean;
 }
 
 interface WireSummary {
@@ -1530,6 +1531,7 @@ class HttpApi implements HarnessApi {
       agents: (wire.agents ?? []).map(toAgent),
       projects: toProjects(projectPaths),
       models: (wire.models ?? []).map(toModel),
+      removesFolders: wire.removes_folders === true,
     };
   }
 

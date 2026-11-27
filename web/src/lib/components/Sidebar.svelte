@@ -264,7 +264,9 @@
                   title: "Delete this session?",
                   body:
                     path === NO_FOLDER
-                      ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+                      ? app.removesFolders
+                        ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+                        : `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${session.project}, is not removed.`
                       : session.kept
                         ? `Its transcript is removed from disk. This cannot be undone. Files the move to this project did not copy stay in ${session.kept}, which is not removed.`
                         : "Its transcript is removed from disk. This cannot be undone.",

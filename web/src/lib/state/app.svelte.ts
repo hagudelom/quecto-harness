@@ -198,6 +198,8 @@ export const app = $state({
   detectKind: "",
   modelsError: "",
   modelsKind: "",
+  // Whether deleting a conversation without a project removes its folder.
+  removesFolders: false,
 });
 
 
@@ -265,6 +267,7 @@ export async function refreshState(): Promise<boolean> {
   app.detectKind = state.detectKind ?? "";
   app.modelsError = state.modelsError ?? "";
   app.modelsKind = state.modelsKind ?? "";
+  app.removesFolders = state.removesFolders === true;
   app.config = state.config;
   syncWorkMode();
   app.search = state.search;

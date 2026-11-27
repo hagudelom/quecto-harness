@@ -284,6 +284,9 @@ export interface State {
   projects: Project[];
   /** What the active agent's address holds. */
   models: Model[];
+  /** Whether a scratch folder is removed when its conversation is deleted.
+      Off unix the harness cannot tell a folder by identity and keeps them. */
+  removesFolders?: boolean;
 }
 
 import type { Plan } from "../plan";

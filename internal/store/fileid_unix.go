@@ -22,3 +22,7 @@ func FileID(info os.FileInfo) string {
 // removeEmptyDir removes path only if it is an empty folder, never a file
 // or a folder with anything in it.
 func removeEmptyDir(path string) error { return syscall.Rmdir(path) }
+
+// KnowsFileID reports whether FileID names files here, which removing a
+// scratch folder depends on.
+const KnowsFileID = true

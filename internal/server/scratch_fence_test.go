@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
 // A project that holds the scratch folders, as a home folder does, stays
@@ -71,5 +73,15 @@ func TestScratchFoldersOfOtherConversationsAreNotListed(t *testing.T) {
 	inner := "scratch-workspaces/" + filepath.Base(bDir)
 	if w := f.do(t, "GET", "/api/sessions/"+s.ID+"/dir?path="+url.QueryEscape(inner), nil); w.Code != http.StatusForbidden {
 		t.Errorf("another conversation's folder in the panel = %d, want 403", w.Code)
+	}
+}
+
+// The state says whether a scratch folder can be removed here, which takes a
+// file identity the system gives.
+func TestStateSaysWhetherFoldersAreRemoved(t *testing.T) {
+	f := newFixture(t)
+	body := decode(t, f.do(t, "GET", "/api/state", nil))
+	if got, ok := body["removes_folders"].(bool); !ok || got != store.KnowsFileID {
+		t.Errorf("removes_folders = %v, want %v", body["removes_folders"], store.KnowsFileID)
 	}
 }
