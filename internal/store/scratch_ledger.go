@@ -597,11 +597,11 @@ func trashCopyFile(journal, path, id, origin string) (string, error) {
 	}
 	dir := filepath.Dir(journal)
 	var owner ScratchOwner
-	if err := readJSON(filepath.Join(dir, base+".owner.json"), &owner); err != nil {
-		return "", err
-	}
-	if filepath.Base(owner.Folder) != base || owner.Store == "" {
-		return "", errors.New("the copy journal has no matching owner")
+	if err := readJSON(filepath.Join(dir, base+".owner.json"), &owner); err != nil || filepath.Base(owner.Folder) != base || owner.Store == "" {
+		// Without an owner no notice can be tied to the folder; the file
+		// still leaves the project for the trash rather than stay.
+		log.Printf("Moving %s to the trash with no notice: the copy journal has no matching owner", path)
+		return trashEntry(path, id, origin, false, nil)
 	}
 	noticeName := base + "." + randomHex(12) + copyTrashSuffix
 	activeCopyMoves.Store(noticeName, struct{}{})

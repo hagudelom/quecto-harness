@@ -1134,3 +1134,24 @@ func TestAnUntouchedTemporaryIsRemovedWhenItsFinalNameIsTaken(t *testing.T) {
 		t.Fatalf("note = %q, %v", got, err)
 	}
 }
+
+// A file a copy left goes to the trash even when the owner record of the
+// folder it was copied from cannot be read.
+func TestAFileLeftByACopyIsTrashedWithoutItsOwnerRecord(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	tmp := filepath.Join(dst, ".carry-123456789abc")
+	writeFile(t, tmp, "work")
+	temps := filepath.Join(t.TempDir(), "scratch-2026-11-27-abcdef.carry")
+	if err := writeCarryEntries(temps, []tempEntry{{Name: filepath.Base(tmp), ID: fileID(t, tmp), LinkName: "note"}}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, tmp, "my edit")
+	from, to := openRoots(t, src, dst)
+	if kept, err := ClearCarry(from, to, temps); err != nil || len(kept) != 0 {
+		t.Fatalf("Kept %v, %v", kept, err)
+	}
+	if got := trashedFile(t, home, "note"); got != "my edit" {
+		t.Fatalf("The trash holds %q", got)
+	}
+}
