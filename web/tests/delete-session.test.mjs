@@ -11,10 +11,10 @@ async function loadDeletionDialog(t) {
     logLevel: "error",
   });
   t.after(() => vite.close());
-  const { deleteSessionAsked } = await vite.ssrLoadModule("/src/lib/state/app.svelte.ts");
+  const { deleteSessionAsked, app } = await vite.ssrLoadModule("/src/lib/state/app.svelte.ts");
   const { dialog, answer } = await vite.ssrLoadModule("/src/lib/state/confirm.svelte.ts");
-  const { toasts } = await vite.ssrLoadModule("/src/lib/state/toast.svelte.ts");
-  return { deleteSessionAsked, dialog, answer, toasts };
+  const { toasts, dismissConnectionWarnings } = await vite.ssrLoadModule("/src/lib/state/toast.svelte.ts");
+  return { deleteSessionAsked, dialog, answer, toasts, connected: dismissConnectionWarnings, app };
 }
 
 test("A changed deletion needs a second confirmation before reporting recovery", async (t) => {
@@ -89,4 +89,27 @@ test("A refused folder move shows the recovery path before retrying", async (t) 
   assert.equal(dialog.current.title, "Delete this session?");
   answer(false);
   await deletion;
+});
+
+test("A completed deletion keeps a copyable trash warning after reconnecting", async (t) => {
+  const { deleteSessionAsked, dialog, answer, toasts, connected, app } = await loadDeletionDialog(t);
+  const path = "/scratch/kept";
+  const reason = "Permission denied";
+  app.sessions = { ":no-folder": [{ id: "example", scratch: true }] };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/kept")) return Response.json({ kept: "" });
+    if (init.method === "DELETE") return Response.json({ path, reason });
+    return Response.json({ sessions: [] });
+  });
+  const deletion = deleteSessionAsked("example", true);
+  await setImmediate();
+  assert.equal(dialog.current.title, "Delete this session?");
+  answer(true);
+  await deletion;
+  assert.deepEqual(app.sessions[":no-folder"], []);
+  connected();
+  assert.equal(toasts.items.length, 1);
+  assert.equal(toasts.items[0].path, path);
+  assert.equal(toasts.items[0].sticky, true);
+  assert.match(toasts.items[0].text, /Permission denied/);
 });

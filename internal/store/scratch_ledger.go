@@ -121,6 +121,7 @@ func (l *ScratchLedger) Order(folder, session, reason, to string, at time.Time) 
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrOrderNotWritten, err)
 	}
+	l.clearTrashFailure(folder)
 	return nil
 }
 
@@ -136,6 +137,7 @@ func (l *ScratchLedger) withdraw(folder string) error {
 	if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	l.clearTrashFailure(folder)
 	return nil
 }
 
@@ -389,6 +391,10 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 	}
 	if order.Aside != "" {
 		if trash, done, err := l.finishAside(owner, order, now); done {
+			var aside *AsideMoveError
+			if errors.As(err, &aside) {
+				return "", l.recordTrashFailure(order, aside.path, aside.err)
+			}
 			return trash, err
 		}
 	}
@@ -411,14 +417,113 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 	}
 	beforeTrash(folder)
 	trash, err := TrashScratch(l.root, folder, owner.ID)
-	if errors.Is(err, errNotTheFolder) {
-		l.withdraw(folder)
-	}
 	if err != nil {
+		if errors.Is(err, errNotTheFolder) {
+			l.withdraw(folder)
+		} else if l.root != "" && inRoot(l.root, folder) && scratchName.MatchString(filepath.Base(folder)) && owner.matchesFolder(folder) {
+			return "", l.recordTrashFailure(order, folder, err)
+		}
 		return "", err
 	}
 	l.trashed(folder, trash, now)
 	return trash, nil
+}
+
+// TrashFailure describes the last refused move of a folder with an active order.
+type TrashFailure struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+type failedTrashMove struct {
+	failure TrashFailure
+	cause   error
+}
+
+func (e *failedTrashMove) Error() string { return e.cause.Error() }
+func (e *failedTrashMove) Unwrap() error { return e.cause }
+
+// RetainedFolder returns the outcome of an attempted move that left the folder in place.
+func RetainedFolder(err error) *TrashFailure {
+	var move *failedTrashMove
+	if errors.As(err, &move) {
+		return &move.failure
+	}
+	return nil
+}
+
+const trashFailureSuffix = ".trash-failure.json"
+
+type trashFailureRecord struct {
+	Order   RemovalOrder `json:"order"`
+	Failure TrashFailure `json:"failure"`
+}
+
+func (l *ScratchLedger) failurePath(folder string) string {
+	return filepath.Join(l.dir, filepath.Base(folder)+trashFailureSuffix)
+}
+
+func (l *ScratchLedger) clearTrashFailure(folder string) {
+	if err := os.Remove(l.failurePath(folder)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("Could not clear the trash status for %s: %v", folder, err)
+	}
+}
+
+func (l *ScratchLedger) recordTrashFailure(order RemovalOrder, path string, err error) error {
+	failure := TrashFailure{Path: path, Reason: err.Error()}
+	if writeErr := writeJSON(l.failurePath(order.Folder), trashFailureRecord{order, failure}); writeErr != nil {
+		log.Printf("Could not record the refused trash move for %s: %v", path, writeErr)
+	}
+	return &failedTrashMove{failure: failure, cause: err}
+}
+
+// TrashFailures lists refused moves still bound to the same folder and removal order.
+func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
+	failures := []TrashFailure{}
+	entries, err := os.ReadDir(l.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return failures, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		base, ok := strings.CutSuffix(entry.Name(), trashFailureSuffix)
+		if !ok || !scratchName.MatchString(base) {
+			continue
+		}
+		var record trashFailureRecord
+		if err := readJSON(filepath.Join(l.dir, entry.Name()), &record); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		folder := record.Order.Folder
+		if record.Order.Store != l.store || filepath.Base(folder) != base || !inRoot(l.root, folder) {
+			continue
+		}
+		owner, order, err := l.bound(folder)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if order != record.Order {
+			continue
+		}
+		path := record.Failure.Path
+		if path != folder && !(removalName.MatchString(order.Aside) && path == filepath.Join(filepath.Dir(folder), order.Aside)) {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && (!info.IsDir() || FileID(info) != owner.ID) {
+			continue
+		}
+		failures = append(failures, record.Failure)
+	}
+	return failures, nil
 }
 
 // beforeTrash runs between the last check of a folder and its move to the

@@ -1,7 +1,7 @@
 import { tick } from "svelte";
 import { COMPOSE_EVENT } from "../keys";
 import { ApiError, api } from "../api";
-import { dismissSticky, toast } from "./toast.svelte";
+import { dismissConnectionWarnings, toast } from "./toast.svelte";
 import type {
   Effort,
   Agent,
@@ -251,7 +251,7 @@ function fail(err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
   app.error = message;
   if (err instanceof ApiError && err.status === 401) {
-    toast(message, "warn", true);
+    toast(message, "connection", true);
     return;
   }
   toast(message);
@@ -425,7 +425,7 @@ function clearSession(): void {
   if (!app.connected) {
     app.connected = true;
     app.error = "";
-    dismissSticky();
+    dismissConnectionWarnings();
   }
 }
 
@@ -606,7 +606,8 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
     });
     if (!ok) return;
     try {
-      await api.deleteSession(id, preview);
+      const failure = await api.deleteSession(id, preview);
+      if (failure) toast(`Session deleted. The folder stayed in place (${failure.reason}).`, "warn", true, failure.path);
       app.error = "";
       if (carry?.recovery) toast(`The recovery list is saved in ${carry.recovery}.`, "ok", true);
     } catch (err) {
@@ -1528,11 +1529,11 @@ function onEvent(event: HarnessEvent): void {
     app.connected = event.connected;
     if (event.connected) {
       app.error = "";
-      dismissSticky();
+      dismissConnectionWarnings();
     } else {
       const message = event.message ?? "The harness is not reachable, reconnecting";
       app.error = message;
-      toast(message, "warn", true);
+      toast(message, "connection", true);
     }
     return;
   }

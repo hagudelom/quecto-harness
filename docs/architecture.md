@@ -226,7 +226,10 @@ forks and access control lists stay with it. macOS uses `~/.Trash` on the home v
 `<top>/.Trashes/<uid>` on another. Linux uses the freedesktop home trash, or
 `$topdir/.Trash/$uid` or `$topdir/.Trash-$uid`, and writes the `.trashinfo` record first to
 reserve the name. A volume with no trash the account can use keeps the folder. The ledger
-records where each folder went.
+records where each folder went. If a move fails, the ledger keeps the path and the latest
+reason beside the removal order. General settings lists these folders through `GET /api/storage`.
+When deletion removes the session but leaves its folder after a refused move,
+`DELETE /api/sessions/{id}` returns 200 with `path` and `reason`.
 
 ## 7. internal/perms
 

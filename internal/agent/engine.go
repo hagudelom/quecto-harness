@@ -921,19 +921,24 @@ var ErrKeptChanged = errors.New("The files this deletion leaves on disk have cha
 
 // Delete removes the session, every run it launched and, when its owner
 // record allows, the scratch folder it worked in.
-func (e *Engine) Delete(id string) error { return e.delete(id, nil) }
+func (e *Engine) Delete(id string) error {
+	_, err := e.DeleteWithResult(id, nil)
+	return err
+}
 
 // DeleteConfirmed deletes after the person has seen told, the PreviewDelete
 // of what stays on disk. Its Kept, Deferred and Token are checked, and any
 // change since is refused with ErrKeptChanged.
 func (e *Engine) DeleteConfirmed(id string, told DeletionPreview) error {
-	return e.delete(id, &told)
+	_, err := e.DeleteWithResult(id, &told)
+	return err
 }
 
-func (e *Engine) delete(id string, told *DeletionPreview) error {
+// DeleteWithResult reports a retained folder after the session deletion commits.
+func (e *Engine) DeleteWithResult(id string, told *DeletionPreview) (*store.TrashFailure, error) {
 	s, err := e.Get(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Every run the conversation launched goes with it, before the
 	// conversation that names them; a run whose file reads by now is found.
@@ -942,17 +947,17 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 	e.store.Reread()
 	family, err := e.reserveFamily(s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	kept, deferred := e.keptBy(s, told != nil)
 	if told != nil && (told.Kept != kept || told.Deferred != deferred) {
 		release(family)
-		return ErrKeptChanged
+		return nil, ErrKeptChanged
 	}
 	keepRecord, err := e.finishCarryForDelete(s, told)
 	if err != nil {
 		release(family)
-		return err
+		return nil, err
 	}
 	s.mu.Lock()
 	project, scratch, leftIn := s.Project, s.Scratch, s.LeftIn
@@ -973,18 +978,18 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 		if store.IsScratch(e.scratch, source) {
 			if err := e.scratchLedger().Keep(source, owner); err != nil {
 				release(family)
-				return fmt.Errorf("Keep %s: %w", kept, err)
+				return nil, fmt.Errorf("Keep %s: %w", kept, err)
 			}
 		}
 	} else if scratch && (s.Parent == "" || owner == s.Parent) {
 		if ordered, err = e.orderRemoval(project, owner); err != nil {
 			release(family)
-			return err
+			return nil, err
 		}
 		if ordered && kept != "" && !deferred {
 			if err := e.scratchLedger().Withdraw(project); err != nil {
 				release(family)
-				return fmt.Errorf("Keep %s: %w", kept, err)
+				return nil, fmt.Errorf("Keep %s: %w", kept, err)
 			}
 			ordered = false
 		}
@@ -995,13 +1000,13 @@ func (e *Engine) delete(id string, told *DeletionPreview) error {
 			if ordered {
 				e.scratchLedger().Withdraw(project)
 			}
-			return err
+			return nil, err
 		}
 	}
 	if ordered {
-		e.removeScratch(project)
+		return e.removeScratch(project), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // reserveFamily marks the session and every run below it as being deleted,

@@ -261,6 +261,15 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) getStorage(w http.ResponseWriter, r *http.Request) {
+	failures, err := s.engine.TrashFailures()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not read storage status: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"trash_failures": failures})
+}
+
 // getModels lists what the active agent's address holds. It is read on every
 // status event to redraw the dots, and it always wants the agent answering, so
 // it takes no agent of its own. The dialog asks about the others through the
@@ -806,9 +815,8 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Could not read the deletion request: "+err.Error())
 		return
 	}
-	if len(data) == 0 {
-		err = s.engine.Delete(sess.ID)
-	} else {
+	var preview *agent.DeletionPreview
+	if len(data) != 0 {
 		var body map[string]json.RawMessage
 		var kept *string
 		if json.Unmarshal(data, &body) != nil || json.Unmarshal(body["kept"], &kept) != nil || kept == nil {
@@ -832,13 +840,18 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			}
 			told.Deferred = *deferred
 		}
-		err = s.engine.DeleteConfirmed(sess.ID, told)
+		preview = &told
 	}
+	failure, err := s.engine.DeleteWithResult(sess.ID, preview)
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
 	s.hub.Drop(sess.ID)
+	if failure != nil {
+		writeJSON(w, http.StatusOK, failure)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

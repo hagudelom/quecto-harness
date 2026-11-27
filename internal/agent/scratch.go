@@ -132,6 +132,17 @@ func (e *Engine) scratchLedger() *store.ScratchLedger {
 	return e.ledger
 }
 
+// TrashFailures reads the storage status without contacting the model endpoint.
+func (e *Engine) TrashFailures() ([]store.TrashFailure, error) {
+	if e.scratch == "" {
+		return []store.TrashFailure{}, nil
+	}
+	if err := e.store.Replaced(); err != nil {
+		return nil, err
+	}
+	return e.scratchLedger().TrashFailures()
+}
+
 // orderRemoval records that the scratch folder dir, made for session id, may
 // be removed. It is written before the session record goes, so a crash in
 // between leaves the folder held by the record rather than unexplained. A
@@ -251,24 +262,31 @@ func (e *Engine) LauncherGone(id string) bool {
 
 // removeScratch trashes an ordered folder only if the session store is intact
 // and every session is readable and has released the folder.
-func (e *Engine) removeScratch(dir string) {
+func (e *Engine) removeScratch(dir string) *store.TrashFailure {
 	if err := e.store.Replaced(); err != nil {
 		log.Printf("%s is left behind: %v", dir, err)
-		return
+		return nil
 	}
 	claims, ok := e.claims()
 	if !ok {
 		log.Printf("%s is left behind: a session file could not be read", dir)
-		return
+		return nil
 	}
 	for _, c := range claims {
 		if filepath.Clean(c) == filepath.Clean(dir) {
-			return
+			return nil
 		}
 	}
-	if _, err := e.scratchLedger().Remove(dir, time.Now()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("%s: %v: the folder is left behind", dir, err)
+	if _, err := e.scratchLedger().Remove(dir, time.Now()); err != nil {
+		if failure := store.RetainedFolder(err); failure != nil {
+			log.Printf("%s is kept: %s", failure.Path, failure.Reason)
+			return failure
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("%s: %v: the folder is left behind", dir, err)
+		}
 	}
+	return nil
 }
 
 // Sweep timing: the first pass waits for the harness to settle, and later

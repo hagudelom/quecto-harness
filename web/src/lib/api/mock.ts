@@ -3,6 +3,7 @@ import type {
   Effort,
   AgentPatch,
   DeletionPreview,
+  TrashFailure,
   Answer,
   Attached,
   Config,
@@ -759,6 +760,8 @@ export class MockApi implements HarnessApi {
 
   // reads
 
+  async trashFailures(): Promise<TrashFailure[]> { return []; }
+
   async getState(): Promise<State> {
     await this.tick();
     const probe = this.probe(this.active());
@@ -1234,10 +1237,11 @@ export class MockApi implements HarnessApi {
     if (session) session.title = title;
   }
 
-  async deleteSession(id: string, _told?: DeletionPreview): Promise<void> {
+  async deleteSession(id: string, _told?: DeletionPreview): Promise<null> {
     await this.tick();
     this.sessions = this.sessions.filter((s) => s.id !== id);
     this.transcripts.delete(id);
+    return null;
   }
 
   // writes

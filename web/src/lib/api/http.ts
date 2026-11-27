@@ -2,6 +2,7 @@ import type {
   Agent,
   AgentPatch,
   DeletionPreview,
+  TrashFailure,
   Answer,
   Attached,
   AttachedKind,
@@ -1527,6 +1528,11 @@ async function created(body: Record<string, unknown>): Promise<Session> {
 }
 
 class HttpApi implements HarnessApi {
+  async trashFailures(): Promise<TrashFailure[]> {
+    const result = await call<{ trash_failures: TrashFailure[] }>("/storage");
+    return result.trash_failures;
+  }
+
   async getState(): Promise<State> {
     const wire = await call<WireState>("/state");
     projectPaths = wire.projects ?? [];
@@ -1768,10 +1774,11 @@ class HttpApi implements HarnessApi {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}/mode`, "PUT", { mode });
   }
 
-  async deleteSession(id: string, told?: DeletionPreview): Promise<void> {
+  async deleteSession(id: string, told?: DeletionPreview): Promise<TrashFailure | null> {
     const body = told && { kept: told.kept, deferred: told.deferred === true, carry_token: told.carry_token };
-    await call<unknown>(`/sessions/${encodeURIComponent(id)}`, "DELETE", body);
+    const result = await call<Partial<TrashFailure>>(`/sessions/${encodeURIComponent(id)}`, "DELETE", body);
     summaries.delete(id);
+    return result.path && result.reason ? { path: result.path, reason: result.reason } : null;
   }
 
   async setEffort(id: string, effort: Effort | ""): Promise<void> {

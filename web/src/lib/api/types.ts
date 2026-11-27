@@ -36,6 +36,11 @@ export interface Project {
   name: string;
 }
 
+export interface TrashFailure {
+  path: string;
+  reason: string;
+}
+
 export interface DeletionPreview {
   kept: string;
   /** kept goes once every session file can be read. */
@@ -835,6 +840,7 @@ export type SessionFeedHandler = (feed: Record<string, SessionFeed>, whole: bool
 
 export interface HarnessApi {
   getState(): Promise<State>;
+  trashFailures(): Promise<TrashFailure[]>;
   /** What the active agent's address holds. */
   listModels(refresh?: boolean): Promise<Model[]>;
   listAgents(): Promise<Agent[]>;
@@ -909,7 +915,7 @@ export interface HarnessApi {
   attachmentUrl(file: string): string;
   /** told is the preview the person saw of what stays on disk. The harness
       refuses with 409 when that is no longer so. */
-  deleteSession(id: string, told?: DeletionPreview): Promise<void>;
+  deleteSession(id: string, told?: DeletionPreview): Promise<TrashFailure | null>;
   renameSession(id: string, title: string): Promise<void>;
   /** Files are read by the harness and inlined into the message. What comes
       back is the attachments as it stored them, ids included, and the
