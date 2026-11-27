@@ -919,10 +919,10 @@ func (e *Engine) Delete(id string) error {
 		return err
 	}
 	// Every run the conversation launched goes with it, before the
-	// conversation that names them. An unreadable session file may be one.
-	if err := e.store.RequireRead(); err != nil {
-		return err
-	}
+	// conversation that names them; a run whose file reads by now is found.
+	// A scratch folder is kept while a session file cannot be read, since
+	// that one may name it.
+	e.store.Reread()
 	family, err := e.reserveFamily(s)
 	if err != nil {
 		return err

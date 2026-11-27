@@ -2783,9 +2783,9 @@ func TestAConversationWithoutAProject(t *testing.T) {
 	}
 }
 
-// A project whose sessions may include one that cannot be read is kept, and
-// the answer says why.
-func TestAProjectWithAnUnreadSessionIsKept(t *testing.T) {
+// A session file that cannot be read does not keep another project, or a
+// conversation in it, from being removed.
+func TestAnUnreadSessionDoesNotBlockADelete(t *testing.T) {
 	f := newFixture(t)
 	bad := filepath.Join(f.cfg.Paths().Sessions, store.NewID()+".json")
 	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
@@ -2796,12 +2796,21 @@ func TestAProjectWithAnUnreadSessionIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.srv.store = st
-	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "cannot be read") {
-		t.Errorf("remove = %d %s, want 409 naming the file", w.Code, w.Body.String())
+	one := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"project": f.project}))
+	id, _ := one["id"].(string)
+	if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != http.StatusNoContent {
+		t.Errorf("delete a conversation = %d %s", w.Code, w.Body.String())
 	}
-	if !f.cfg.HasProject(f.project) {
-		t.Error("the project was removed")
+	f.do(t, "POST", "/api/sessions", map[string]any{"project": f.project})
+	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	if w.Code != http.StatusOK {
+		t.Errorf("remove the project = %d %s", w.Code, w.Body.String())
+	}
+	if f.cfg.HasProject(f.project) {
+		t.Error("the project was kept")
+	}
+	if _, err := os.Stat(bad); err != nil {
+		t.Errorf("the unread file was touched: %v", err)
 	}
 }
 
