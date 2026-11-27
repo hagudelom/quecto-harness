@@ -66,7 +66,9 @@
     }))) return;
     try {
       const path = await api.archiveUnreadable(id);
-      unreadable = unreadable.filter((entry) => entry.id !== id);
+      unreadable = unreadable
+        .filter((entry) => entry.id !== id)
+        .map((entry) => ({ ...entry, runs: entry.runs.filter((run) => run !== id) }));
       feedback = `Transcript archived at ${path}.`;
     } catch (err) {
       feedback = err instanceof Error ? err.message : "Could not archive the transcript.";

@@ -387,10 +387,12 @@ shows the card in its answered state.
 - `ledger.json` records each run's launcher and project before the transcript is written.
   The record survives an unreadable transcript. Settings > Projects lists unreadable
   transcripts and their recorded runs. A run can be deleted with its saved output even
-  if its transcript is missing. An unreadable run can first be archived, then deleted
-  from its launcher's list. Archiving keeps the renamed transcript and its saved output
-  in the sessions folder. A transcript with outstanding runs can be archived once those
-  runs are resolved.
+  if its transcript is missing. Archiving an unreadable run removes it from its
+  launcher's list and keeps its renamed transcript and saved output in the sessions
+  folder after the launcher is deleted. A transcript with outstanding runs can be
+  archived once those runs are resolved. When the ledger has records for the session,
+  it names the archive before the rename. Startup uses that name to finish releasing
+  the records after an interruption.
 - A deletion records its cleanup before removing anything. If removing the output fails,
   the session stays listed and the cleanup is retried at startup or on a later deletion.
   A run's relation expires when both transcripts and its output are gone. Pending

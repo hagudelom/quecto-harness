@@ -3246,3 +3246,39 @@ func TestRecoveryCanRemoveTheRunsOfAnUnreadableLauncher(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestDeletingALauncherKeepsAnArchivedRunsOutput(t *testing.T) {
+	f := newFixture(t)
+	parent, child := store.NewID(), store.NewID()
+	for _, sess := range []*store.Session{
+		{ID: parent, Project: f.project},
+		{ID: child, Parent: parent, Project: f.project},
+	} {
+		if err := f.srv.store.Save(sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spill := f.srv.store.SpillDir(child)
+	if err := os.MkdirAll(spill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(spill, "keep")
+	if err := os.WriteFile(output, []byte("saved output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(f.cfg.Paths().Sessions, child+".json")
+	if err := os.WriteFile(transcript, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "POST", "/api/recovery/sessions/"+child+"/archive", nil); w.Code != http.StatusOK {
+		t.Fatalf("Archive = %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+parent, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("Delete = %d %s", w.Code, w.Body.String())
+	}
+	for path, want := range map[string]string{transcript + ".unreadable-1": "{broken", output: "saved output"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("Read %s = %q, %v", path, got, err)
+		}
+	}
+}

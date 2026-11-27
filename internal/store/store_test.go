@@ -924,3 +924,62 @@ func TestArchiveCancelsPendingOutputRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOpenDistinguishesAnArchiveFromAPendingDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		version      int
+		pending      bool
+		archive      string
+		keepOutput   bool
+		keepRelation bool
+	}{
+		{name: "Earlier archive with a recorded launcher", keepOutput: true},
+		{name: "Interrupted archive with pending cleanup", version: 1, pending: true, archive: ".unreadable-1", keepOutput: true},
+		{name: "Interrupted archive with only a launcher", version: 1, archive: ".unreadable-1", keepOutput: true},
+		{name: "Restored run deleted after an earlier archive", version: 1, pending: true},
+		{name: "Earlier archive with a different pending name", version: 1, pending: true, archive: ".unreadable-2"},
+		{name: "Missing restored run with a recorded launcher", version: 1, keepOutput: true, keepRelation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			id, parent := NewID(), NewID()
+			file := id + ".json"
+			if err := os.WriteFile(filepath.Join(dir, file+".unreadable-1"), []byte("{broken"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			spill := filepath.Join(dir, id+".files", "spill")
+			if err := os.MkdirAll(spill, 0700); err != nil {
+				t.Fatal(err)
+			}
+			relations := map[string]any{id: map[string]string{"parent": parent, "project": "/project"}}
+			record := map[string]any{"parents": relations}
+			if tc.version != 0 {
+				record["version"] = tc.version
+			}
+			if tc.archive != "" {
+				record["archiving"] = file + tc.archive
+			}
+			if tc.pending {
+				record["cleanup"] = relations
+			}
+			raw, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ledgerFile), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(st.Family(parent), id) != tc.keepRelation || st.Pending(id) {
+				t.Errorf("Family = %v, cleanup pending = %t", st.Family(parent), st.Pending(id))
+			}
+			if _, err := os.Stat(spill); (tc.keepOutput && err != nil) || (!tc.keepOutput && !os.IsNotExist(err)) {
+				t.Errorf("Saved output after restart: %v, want kept %t", err, tc.keepOutput)
+			}
+		})
+	}
+}

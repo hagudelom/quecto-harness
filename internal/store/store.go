@@ -52,8 +52,11 @@ const ledgerFile = "ledger.json"
 // Parents records each run's last known launcher. Cleanup records output
 // still to remove after a confirmed deletion.
 type ledger struct {
-	Parents map[string]relation `json:"parents,omitempty"`
-	Cleanup map[string]relation `json:"cleanup,omitempty"`
+	Version int `json:"version,omitempty"`
+	// Archiving names the rename that releases the run and its output.
+	Archiving string              `json:"archiving,omitempty"`
+	Parents   map[string]relation `json:"parents,omitempty"`
+	Cleanup   map[string]relation `json:"cleanup,omitempty"`
 }
 
 type relation struct {
@@ -281,7 +284,8 @@ type Sessions struct {
 }
 
 var (
-	namePattern = regexp.MustCompile(`^sess_[a-z2-7]{16}\.json$`)
+	archivePattern = regexp.MustCompile(`^(sess_[a-z2-7]{16})\.json\.unreadable-[1-9][0-9]*$`)
+	namePattern    = regexp.MustCompile(`^sess_[a-z2-7]{16}\.json$`)
 )
 
 // Open builds the index once. A file that does not parse is named and
@@ -320,6 +324,27 @@ func Open(dir string) (*Sessions, error) {
 		if sess.Parent != "" {
 			parents[sess.ID] = relation{Parent: sess.Parent, Project: sess.Project}
 		}
+	}
+	// A completed rename releases its records before cleanup resumes.
+	// An unversioned ledger identifies an archive by its name and lack of a cleanup order.
+	for name := range present {
+		if s.led.Version != 0 && name != s.led.Archiving {
+			continue
+		}
+		match := archivePattern.FindStringSubmatch(name)
+		if match == nil || present[match[1]+".json"] {
+			continue
+		}
+		id := match[1]
+		_, pending := s.led.Cleanup[id]
+		if name == s.led.Archiving || !pending {
+			delete(parents, id)
+			delete(s.led.Cleanup, id)
+		}
+	}
+	s.led.Archiving = ""
+	if s.led.Version == 0 {
+		s.led.Version = 1
 	}
 	for id, r := range parents {
 		if !present[id+".json"] && !present[r.Parent+".json"] && !present[id+".files"] {
@@ -451,7 +476,10 @@ func readLedgerCopy(path string) (ledger, error) {
 		return l, fmt.Errorf("Read %s: %v: restore a readable regular file at that path", path, err)
 	}
 	if err := decodeLedger(raw, &l); err != nil {
-		aside, rerr := moveAside(path)
+		aside, rerr := archiveName(path)
+		if rerr == nil {
+			rerr = os.Rename(path, aside)
+		}
 		if rerr != nil {
 			return l, fmt.Errorf("Read %s: it is not valid JSON and cannot be moved aside: move or remove it", path)
 		}
@@ -473,13 +501,15 @@ func readLedgerCopy(path string) (ledger, error) {
 // Array entries take their relation from Parents.
 func decodeLedger(raw []byte, l *ledger) error {
 	var file struct {
-		Parents map[string]relation `json:"parents"`
-		Cleanup json.RawMessage     `json:"cleanup"`
+		Version   int                 `json:"version"`
+		Archiving string              `json:"archiving"`
+		Parents   map[string]relation `json:"parents"`
+		Cleanup   json.RawMessage     `json:"cleanup"`
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return err
 	}
-	l.Parents = file.Parents
+	l.Version, l.Archiving, l.Parents = file.Version, file.Archiving, file.Parents
 	trimmed := strings.TrimSpace(string(file.Cleanup))
 	if trimmed == "" || trimmed == "null" {
 		return nil
@@ -498,9 +528,8 @@ func decodeLedger(raw []byte, l *ledger) error {
 	return json.Unmarshal(file.Cleanup, &l.Cleanup)
 }
 
-// moveAside renames a file to the first free name of the form
-// <name>.unreadable-<n>, so an earlier copy is never replaced.
-func moveAside(path string) (string, error) {
+// archiveName returns the first free numbered name beside the transcript or ledger.
+func archiveName(path string) (string, error) {
 	for n := 1; ; n++ {
 		aside := fmt.Sprintf("%s.unreadable-%d", path, n)
 		if _, err := os.Lstat(aside); !errors.Is(err, os.ErrNotExist) {
@@ -509,7 +538,7 @@ func moveAside(path string) (string, error) {
 			}
 			continue
 		}
-		return aside, os.Rename(path, aside)
+		return aside, nil
 	}
 }
 
@@ -820,17 +849,47 @@ func (s *Sessions) ArchiveUnreadable(id string) (string, error) {
 	if len(s.Family(id)) != 0 {
 		return "", fmt.Errorf("Session %s still has recorded runs: resolve them in Settings > Projects before archiving it", id)
 	}
-	if err := s.settle(id, false); err != nil {
-		return "", err
-	}
-	path, err := moveAside(s.path(id))
+	path := s.path(id)
+	aside, err := archiveName(path)
 	if err != nil {
+		return "", fmt.Errorf("Archive session %s: %w", id, err)
+	}
+	if err := s.archive(id, aside); err != nil {
 		return "", fmt.Errorf("Archive session %s: %w", id, err)
 	}
 	s.mu.Lock()
 	delete(s.index, id)
 	s.mu.Unlock()
-	return path, nil
+	return aside, nil
+}
+
+// archive records the destination before renaming a transcript with a launcher
+// or cleanup order. The rename commits the archive, even if the final ledger
+// write must be retried at startup.
+func (s *Sessions) archive(id, aside string) error {
+	s.ledMu.Lock()
+	defer s.ledMu.Unlock()
+	_, pending := s.led.Cleanup[id]
+	_, related := s.led.Parents[id]
+	if !pending && !related {
+		return os.Rename(s.path(id), aside)
+	}
+	s.led.Archiving = filepath.Base(aside)
+	if err := s.writeLedgerLocked(false); err != nil {
+		s.led.Archiving = ""
+		return err
+	}
+	err := os.Rename(s.path(id), aside)
+	s.led.Archiving = ""
+	if err != nil {
+		return errors.Join(err, s.writeLedgerLocked(false))
+	}
+	delete(s.led.Parents, id)
+	delete(s.led.Cleanup, id)
+	if err := s.writeLedgerLocked(false); err != nil {
+		log.Printf("sessions/%s: %v: the archived transcript keeps its output", id, err)
+	}
+	return nil
 }
 
 // unreadable names a session file that cannot be used and what clears it.
