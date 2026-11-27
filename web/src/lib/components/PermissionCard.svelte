@@ -31,7 +31,13 @@
   function send(decision: PermissionDecision): Promise<boolean> {
     if (sent) return Promise.resolve(false);
     sent = true;
-    return decide(item, decision).finally(() => (sent = false));
+    const id = item.id;
+    return decide(item, decision)
+      .then((taken) => {
+        if (taken) drafts.delete(id);
+        return taken;
+      })
+      .finally(() => (sent = false));
   }
 
   // What the card says the call is about. The mono block below shows the
@@ -56,9 +62,8 @@
   function useTyped(): void {
     const path = typed.trim();
     if (!path || sent) return;
-    const id = item.id;
-    drafts.set(id, path);
-    void send({ decision: "once", path }).then((taken) => taken && drafts.delete(id));
+    drafts.set(item.id, path);
+    void send({ decision: "once", path });
   }
 
   // An MCP call's arguments arrive as one JSON line; the card lays them out.
