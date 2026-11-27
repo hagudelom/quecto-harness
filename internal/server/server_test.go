@@ -2923,3 +2923,37 @@ func TestARunOfAScratchConversationIsScratch(t *testing.T) {
 		f.do(t, "POST", "/api/permissions/"+pid, map[string]string{"decision": "deny"})
 	}
 }
+
+func TestRemovingAProjectIncludesARepairedSession(t *testing.T) {
+	f := newFixture(t)
+	session, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.ID
+	dir := f.cfg.Paths().Sessions
+	path := filepath.Join(dir, id+".json")
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.store = st
+	f.srv.engine = agent.NewEngine(t.Context(), f.cfg, st, f.files, agent.Clients{Pool: llm.NewPool()}, search.NewProviders(), f.perms, f.hub)
+	if err := os.WriteFile(path, saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("Repaired session after project removal: %v", err)
+	}
+}

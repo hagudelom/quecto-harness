@@ -341,6 +341,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// A project that is gone has no conversations, so its sessions go with it.
 	// A running one is left alone and reported rather than killed underfoot.
+	s.store.Reread()
 	removed, busy := 0, 0
 	for _, sum := range s.store.List(project) {
 		err := s.engine.Delete(sum.ID)

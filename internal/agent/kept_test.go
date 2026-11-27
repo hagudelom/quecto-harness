@@ -48,3 +48,37 @@ func TestKeptNamesTheFolderADeleteLeaves(t *testing.T) {
 		t.Errorf("a full copy that changed: kept = %q, want %q", got, src)
 	}
 }
+
+func TestKeptNamesAReplacementFolder(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		h := scratchHarness(t)
+		s, err := h.engine.CreateScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir, _ := s.Where()
+		if moved {
+			runner, err := tools.NewRunner(dir, h.cfg.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), h.project); err != nil {
+				t.Fatal(err)
+			}
+			h.engine.applyMove(s)
+		}
+		if err := os.Rename(dir, dir+".original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Unix(1, 0)
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := h.engine.Kept(s.ID); err != nil || got != dir {
+			t.Errorf("Moved %t: kept = %q, %v; want %q", moved, got, err, dir)
+		}
+	}
+}

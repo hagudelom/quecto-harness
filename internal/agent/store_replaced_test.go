@@ -30,3 +30,21 @@ func TestNoRemovalAfterTheSessionsFolderIsReplaced(t *testing.T) {
 		t.Errorf("the sweep removed the folder after the store was replaced: %v", err)
 	}
 }
+
+func TestKeptWithAReplacedSessionStore(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	if err := os.Rename(h.paths.Sessions, h.paths.Sessions+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(h.paths.Sessions, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.engine.Kept(s.ID); err != nil || got != dir {
+		t.Fatalf("Kept = %q, %v; want %q", got, err, dir)
+	}
+}

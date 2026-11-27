@@ -98,7 +98,10 @@ var ErrOrderNotWritten = errors.New("the removal order could not be written")
 func (l *ScratchLedger) Order(folder, session, reason string, at time.Time) error {
 	owner, err := l.owner(folder)
 	if err != nil {
-		return err
+		if errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return fmt.Errorf("%w: read %s: %w", ErrOrderNotWritten, l.ownerPath(folder), err)
 	}
 	if owner.Session != session {
 		return fmt.Errorf("%s was made for session %s, not %s", folder, owner.Session, session)
@@ -153,7 +156,12 @@ func (l *ScratchLedger) bound(folder string) (ScratchOwner, RemovalOrder, error)
 // record names that session and this store, with an identity.
 func (l *ScratchLedger) Owns(folder, session string) bool {
 	owner, err := l.owner(folder)
-	return err == nil && owner.Session == session && owner.ID != "" && l.store != "" && owner.Store == l.store
+	return err == nil && owner.Session == session && l.store != "" && owner.Store == l.store && owner.matchesFolder(folder)
+}
+
+func (o ScratchOwner) matchesFolder(folder string) bool {
+	info, err := os.Lstat(folder)
+	return err == nil && info.IsDir() && o.ID != "" && FileID(info) == o.ID
 }
 
 // Goes reports whether folder is on its way out: gone already, or under a
@@ -162,8 +170,8 @@ func (l *ScratchLedger) Goes(folder string) bool {
 	if _, err := os.Lstat(folder); errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	_, order, err := l.bound(folder)
-	if err != nil {
+	owner, order, err := l.bound(folder)
+	if err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(folder) {
 		return false
 	}
 	latest, ok := newest(folder)

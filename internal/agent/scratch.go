@@ -160,13 +160,13 @@ func (e *Engine) Kept(id string) (string, error) {
 	case parent != "":
 		return "", nil
 	case scratch && store.IsScratch(e.scratch, project):
-		if e.scratchLedger().Owns(project, id) {
+		if e.store.Replaced() == nil && e.scratchLedger().Owns(project, id) {
 			return "", nil
 		}
 		return project, nil
 	case keeps != "":
 		return keeps, nil
-	case leftIn != "" && !e.scratchLedger().Goes(leftIn):
+	case leftIn != "" && (e.store.Replaced() != nil || !e.scratchLedger().Goes(leftIn)):
 		return leftIn, nil
 	}
 	return "", nil

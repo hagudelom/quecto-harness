@@ -37,3 +37,35 @@ func TestADeleteStopsWhenTheRemovalOrderIsNotWritten(t *testing.T) {
 		t.Errorf("the folder outlived the second delete: %v", err)
 	}
 }
+
+func TestDeleteWaitsForAnUnreadableOwner(t *testing.T) {
+	h := scratchHarness(t)
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	owner := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(dir)+".owner.json")
+	original, err := os.ReadFile(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(owner, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(s.ID); err == nil {
+		t.Fatal("Delete removed the transcript while its owner record was unreadable")
+	}
+	if _, err := h.store.Load(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(owner, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Scratch folder after the retry: %v", err)
+	}
+}
