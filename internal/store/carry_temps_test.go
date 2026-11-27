@@ -145,8 +145,38 @@ func TestCarryKeepsAnEditedPartialCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.There != 1 || string(got) != "my edit" {
+	if result.Interrupted != 1 || result.There != 0 || string(got) != "my edit" {
 		t.Fatalf("Destination = %q, copy = %+v", got, result)
+	}
+}
+
+// A partial copy whose source changed after the copy stopped is still the
+// copy's own file: it is listed, kept as it is, and counted as interrupted.
+func TestAPartialWhoseSourceChangedIsInterrupted(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	name := "notes.txt"
+	path := filepath.Join(dst, name)
+	writeFile(t, path, "orig")
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := json.Marshal(tempEntry{Name: name, ID: FileID(info), Partial: true})
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	if err := os.WriteFile(temps, append(entry, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(src, name), "rewritten after the copy stopped")
+	from, _ := os.OpenRoot(src)
+	defer from.Close()
+	to, _ := os.OpenRoot(dst)
+	defer to.Close()
+	if names, err := InspectCarry(from, to, temps); err != nil || len(names) != 1 || names[0] != name {
+		t.Fatalf("InspectCarry = %v, %v, want %s", names, err, name)
+	}
+	c := carryWith(t, src, dst, temps)
+	if got, _ := os.ReadFile(path); c.Interrupted != 1 || c.There != 0 || c.Complete() || string(got) != "orig" {
+		t.Fatalf("Destination = %q, copy = %+v", got, c)
 	}
 }
 

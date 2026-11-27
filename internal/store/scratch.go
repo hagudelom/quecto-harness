@@ -590,11 +590,10 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrCarryDestination, err)
 			}
-			switch match {
-			case partialUnknown:
+			// A partial that differs from its source is still the copy's
+			// own file, whichever side changed, so it is kept and named.
+			if match != partialMatches {
 				kept = append(kept, e.Name)
-				continue
-			case partialDifferent:
 				continue
 			}
 		}
