@@ -342,6 +342,8 @@ export type HarnessEvent =
       path: string;
       prefix: string;
       description: string;
+      /** The folder a move goes to already holds files. */
+      occupied?: boolean;
       agent: string;
     }
   /** The card was answered, or a stop answered it, and every tab closes it. */
@@ -483,6 +485,8 @@ export type TranscriptItem =
       prefix: string;
       /** What the call says the command does, in plain language. */
       description: string;
+      /** The folder a move goes to already holds files, which stay as they are. */
+      occupied: boolean;
       outcome: string | null;
       /** The subagent that asked. Empty is this conversation's own turn, and
           only that one blocks the composer. */

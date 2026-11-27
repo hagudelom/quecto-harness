@@ -193,6 +193,7 @@ interface WirePermission {
   prefix?: string;
   args?: string;
   description?: string;
+  occupied?: boolean;
   agent?: string;
   decision?: string;
   reason?: string;
@@ -288,6 +289,7 @@ interface WireEvent {
   path?: string;
   prefix?: string;
   description?: string;
+  occupied?: boolean;
   args?: string;
   output?: string;
   exit_code?: number | null;
@@ -575,6 +577,7 @@ function toPermission(p: WirePermission, outcome: string | null, fallback = ""):
     path: p.path ?? "",
     prefix: p.prefix ?? "",
     description: p.description ?? "",
+    occupied: p.occupied ?? false,
     outcome,
     agent: p.agent ?? "",
   };
@@ -1356,6 +1359,7 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
           path: ev.path ?? "",
           prefix: ev.prefix ?? "",
           description: ev.description ?? "",
+          occupied: ev.occupied ?? false,
           agent: ev.agent ?? "",
         },
       ];

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -250,7 +251,22 @@ func (e *Engine) directoryRequest(s *Session, call llm.ToolCall, mode config.Mod
 		return req, false, err
 	}
 	req.Path = real
+	if _, scratch := s.Where(); scratch && call.Function.Name == "change_directory" {
+		req.Occupied = !emptyFolder(real)
+	}
 	return req, true, nil
+}
+
+// emptyFolder reports whether dir holds nothing. A folder that cannot be read
+// is not called empty.
+func emptyFolder(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return len(names) == 0 && errors.Is(err, io.EOF)
 }
 
 // changeDirectory grants the folder at once and moves the conversation there

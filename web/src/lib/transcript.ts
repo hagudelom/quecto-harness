@@ -189,6 +189,7 @@ export function applyEvent(items: TranscriptItem[], event: HarnessEvent): void {
         path: event.path,
         prefix: event.prefix,
         description: event.description ?? "",
+        occupied: event.occupied ?? false,
         outcome: null,
         agent: event.agent,
       });

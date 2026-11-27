@@ -106,6 +106,10 @@
     <p class="mx-4 mt-1.5 text-[13px] text-muted">{item.description}</p>
   {/if}
 
+  {#if item.occupied}
+    <p class="mx-4 mt-1.5 text-[13px] text-muted">This folder is not empty, and the files already in it are kept as they are.</p>
+  {/if}
+
   {#if picking}
     <p class="mx-4 mt-1.5 text-[13px] text-muted">This conversation can then read and write in it.</p>
     <div class="flex flex-wrap items-center gap-2 px-4 py-3">
