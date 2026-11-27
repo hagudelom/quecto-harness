@@ -610,7 +610,7 @@
             <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
           {:else}
             <span class="text-[11.5px] text-muted">
-              Every tool offered is sent with each turn and fills the model's context. Leave on only the ones you use.
+              Every tool offered is sent with each turn and fills the model's context.
             </span>
             <div class="flex flex-col">
               {#each tools as t (t.name)}
