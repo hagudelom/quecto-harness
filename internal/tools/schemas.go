@@ -59,13 +59,14 @@ func (o Offer) Knows(name string) bool {
 }
 
 // modeTools is the fixed list each mode may run. Plan holds no tool that
-// writes a file, and write_plan and exit_plan_mode run in plan mode alone.
-// Every mode sends the same tools, so a mode switch leaves the head of the
-// prompt as it was; a call outside the mode's list is answered, not run.
+// writes a file, change_directory included since a move copies files, and
+// write_plan and exit_plan_mode run in plan mode alone. Every mode sends the
+// same tools, so a mode switch leaves the head of the prompt as it was; a
+// call outside the mode's list is answered, not run.
 var modeTools = map[config.WorkMode][]string{
 	config.WorkPlan: {"read", "read_image", "grep", "web_search", "ask_user_question",
 		"subagent", "send_message", "write_plan", "exit_plan_mode", "bash", "processes",
-		"change_directory", "request_directory"},
+		"request_directory"},
 	config.WorkExecute: {"read", "read_image", "grep", "web_search", "write", "edit",
 		"todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},

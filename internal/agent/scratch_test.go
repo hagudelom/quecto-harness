@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -578,5 +579,38 @@ func writeText(t *testing.T, path, s string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A no-folder conversation is told only of projects a conversation ran in,
+// most recent first and at most recentLimit, never every configured one.
+func TestRecentProjectsAreOnlyThoseUsed(t *testing.T) {
+	h := newHarness(t)
+	var used []string
+	for i := 0; i < recentLimit+2; i++ {
+		dir, _ := filepath.EvalSymlinks(t.TempDir())
+		if _, err := h.cfg.AddProject(dir); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			continue // configured, never used
+		}
+		if _, err := h.engine.Create(dir); err != nil {
+			t.Fatal(err)
+		}
+		used = append(used, dir)
+		time.Sleep(2 * time.Millisecond)
+	}
+	got := h.engine.recentProjects(h.cfg.Config())
+	if len(got) != recentLimit {
+		t.Fatalf("recent = %d folders, want %d: %v", len(got), recentLimit, got)
+	}
+	if got[0] != used[len(used)-1] {
+		t.Errorf("most recent first: got %s, want %s", got[0], used[len(used)-1])
+	}
+	for _, p := range got {
+		if !slices.Contains(used, p) {
+			t.Errorf("%s is listed but no conversation ran in it", p)
+		}
 	}
 }

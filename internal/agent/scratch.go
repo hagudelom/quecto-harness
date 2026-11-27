@@ -552,18 +552,19 @@ func (e *Engine) askDirectory(ctx context.Context, s *Session, a config.Agent, r
 	return d, record, false
 }
 
-// recentProjects lists the configured projects, the one a conversation was
-// last active in first.
+// recentLimit is how many project folders a no-folder conversation is told of.
+const recentLimit = 5
+
+// recentProjects lists the configured projects a conversation was active in,
+// the most recent first, up to recentLimit.
 func (e *Engine) recentProjects(cfg config.Config) []string {
 	var out []string
 	for _, sum := range e.store.List("") {
+		if len(out) == recentLimit {
+			break
+		}
 		if slices.Contains(cfg.Projects, sum.Project) && !slices.Contains(out, sum.Project) {
 			out = append(out, sum.Project)
-		}
-	}
-	for _, p := range cfg.Projects {
-		if !slices.Contains(out, p) {
-			out = append(out, p)
 		}
 	}
 	return out

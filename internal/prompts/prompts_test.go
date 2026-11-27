@@ -444,3 +444,16 @@ func TestSystemDescribesAMoveOutOfAScratchFolder(t *testing.T) {
 		}
 	}
 }
+
+// A scratch conversation without change_directory is told who can move it:
+// the conversation that launched it, or, with no launcher, a new one.
+func TestScratchWithoutAMoveNamesWhoCanMove(t *testing.T) {
+	sub := System(SystemVars{Project: "/s", OS: "darwin", Scratch: true, Launcher: "lead"})
+	if !strings.Contains(sub, "move the conversation that launched you") {
+		t.Errorf("a subagent is not pointed at its launcher:\n%s", sub)
+	}
+	top := System(SystemVars{Project: "/s", OS: "darwin", Scratch: true})
+	if strings.Contains(top, "launched you") || !strings.Contains(top, "start a conversation in that project") {
+		t.Errorf("a conversation with no launcher is told of one:\n%s", top)
+	}
+}
