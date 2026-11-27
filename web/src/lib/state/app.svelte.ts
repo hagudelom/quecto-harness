@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { COMPOSE_EVENT } from "../keys";
-import { ApiError, api } from "../api";
+import { ApiError, ProjectRemovalError, api } from "../api";
 import { dismissConnectionWarnings, toast } from "./toast.svelte";
 import type {
   Effort,
@@ -23,6 +23,7 @@ import type {
   Process,
   Protocol,
   Project,
+  TrashFailure,
   ProjectFile,
   ProjectDir,
   SearchConfig,
@@ -528,11 +529,22 @@ export async function addProject(path: string): Promise<void> {
 }
 
 export async function removeProject(path: string): Promise<void> {
-  const removed = await guard(() => api.removeProject(path));
-  if (!removed) return;
-  for (const failure of removed.retained) {
-    toast(`Session deleted. The folder stayed in place (${failure.reason}).`, "warn", true, failure.path);
+  let removed: { projects: Project[]; retained: TrashFailure[] };
+  try {
+    removed = await api.removeProject(path);
+    app.error = "";
+  } catch (err) {
+    if (err instanceof ProjectRemovalError) {
+      toast(`${err.message}. ${err.deleted === 1 ? "1 session was" : `${err.deleted} sessions were`} deleted before it stopped.`, "warn", true);
+      retainedToasts(err.retained);
+      await loadSessions();
+      app.error = err.message;
+      return;
+    }
+    fail(err);
+    return;
   }
+  retainedToasts(removed.retained);
   const projects = removed.projects;
   app.projects = projects;
   if (app.projectPath === path) {
@@ -542,6 +554,12 @@ export async function removeProject(path: string): Promise<void> {
     else app.projectPath = "";
   }
   await loadSessions();
+}
+
+function retainedToasts(retained: TrashFailure[]): void {
+  for (const failure of retained) {
+    toast(`Session deleted. The folder stayed in place (${failure.reason}).`, "warn", true, failure.path);
+  }
 }
 
 /** Moves a project to where a drop put it. The whole order goes to the

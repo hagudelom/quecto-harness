@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -246,30 +247,47 @@ func TestStorageNamesAFolderKeptForAChangeAfterItsOrder(t *testing.T) {
 }
 
 // Removing a project deletes its sessions, and a folder one of those deletes
-// keeps because its move to the trash failed is in the response.
+// keeps because its move to the trash failed is in the response, also when
+// the removal stops after the deletes.
 func TestRemovingAProjectReportsItsRetainedFolders(t *testing.T) {
-	unavailableTrash(t)
-	f := newFixture(t)
-	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch"))
-	s, err := f.engine.CreateScratch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, _ := s.Where()
-	writeFileT(t, filepath.Join(dir, "note"), "work")
-	if _, err := f.cfg.AddProject(dir); err != nil {
-		t.Fatal(err)
-	}
-	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": dir})
-	if w.Code != http.StatusOK {
-		t.Fatalf("Remove project = %d %s", w.Code, w.Body)
-	}
-	body := decode(t, w)
-	retained, _ := body["retained_folders"].([]any)
-	if body["sessions_deleted"] != float64(1) || len(retained) != 1 || retained[0].(map[string]any)["path"] != dir {
-		t.Fatalf("Response = %v", body)
-	}
-	if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "work" {
-		t.Fatalf("Retained contents = %q, %v", got, err)
+	for _, stops := range []bool{false, true} {
+		t.Run(strconv.FormatBool(stops), func(t *testing.T) {
+			if stops && os.Getuid() == 0 {
+				t.Skip("Requires an unprivileged account")
+			}
+			unavailableTrash(t)
+			f := newFixture(t)
+			f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch"))
+			s, err := f.engine.CreateScratch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, _ := s.Where()
+			writeFileT(t, filepath.Join(dir, "note"), "work")
+			if _, err := f.cfg.AddProject(dir); err != nil {
+				t.Fatal(err)
+			}
+			want := http.StatusOK
+			if stops {
+				home := filepath.Dir(f.cfg.Paths().Config)
+				if err := os.Chmod(home, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(home, 0o700) })
+				want = http.StatusBadRequest
+			}
+			w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": dir})
+			if w.Code != want {
+				t.Fatalf("Remove project = %d %s", w.Code, w.Body)
+			}
+			body := decode(t, w)
+			retained, _ := body["retained_folders"].([]any)
+			if body["sessions_deleted"] != float64(1) || len(retained) != 1 || retained[0].(map[string]any)["path"] != dir {
+				t.Fatalf("Response = %v", body)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "work" {
+				t.Fatalf("Retained contents = %q, %v", got, err)
+			}
+		})
 	}
 }

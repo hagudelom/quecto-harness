@@ -68,11 +68,27 @@ const BASE = "/api";
 export class ApiError extends Error {
   status: number;
 
-  constructor(message: string, status: number, readonly code?: string) {
+  /** body is the whole error reply, for routes that report more than a message. */
+  constructor(message: string, status: number, readonly code?: string, readonly body?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
   }
+}
+
+/** A project removal that stopped after it had deleted some of its sessions. */
+export class ProjectRemovalError extends ApiError {
+  constructor(from: ApiError, readonly deleted: number, readonly retained: TrashFailure[]) {
+    super(from.message, from.status, from.code, from.body);
+    this.name = "ProjectRemovalError";
+  }
+}
+
+function retainedFolders(raw: unknown): TrashFailure[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (f): f is TrashFailure => typeof f?.path === "string" && f.path !== "" && typeof f?.reason === "string",
+  );
 }
 
 // Server payloads. Every field is optional because a response is a guess
@@ -373,7 +389,7 @@ async function failure(res: Response): Promise<ApiError> {
   if (res.status >= 502 && res.status <= 504) return new ApiError("The harness is not reachable", res.status);
   try {
     const body = (await res.json()) as { error?: string; code?: string };
-    if (typeof body.error === "string" && body.error) return new ApiError(body.error, res.status, body.code);
+    if (typeof body.error === "string" && body.error) return new ApiError(body.error, res.status, body.code, body);
   } catch {
     // A body that is not JSON leaves only the status line to report.
   }
@@ -1583,8 +1599,17 @@ class HttpApi implements HarnessApi {
   }
 
   async removeProject(path: string): Promise<{ projects: Project[]; retained: TrashFailure[] }> {
-    const result = await call<{ projects?: string[]; retained_folders?: TrashFailure[] }>("/projects", "DELETE", { path });
-    return { projects: this.setProjects(result), retained: result.retained_folders ?? [] };
+    let result: { projects?: string[]; retained_folders?: unknown };
+    try {
+      result = await call("/projects", "DELETE", { path });
+    } catch (err) {
+      const deleted = err instanceof ApiError ? err.body?.sessions_deleted : undefined;
+      if (err instanceof ApiError && typeof deleted === "number" && deleted > 0) {
+        throw new ProjectRemovalError(err, deleted, retainedFolders(err.body?.retained_folders));
+      }
+      throw err;
+    }
+    return { projects: this.setProjects(result), retained: retainedFolders(result.retained_folders) };
   }
 
   async listSessions(project: string): Promise<Session[]> {

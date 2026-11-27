@@ -353,6 +353,10 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	s.store.Reread()
 	removed, busy := 0, 0
 	retained := []store.TrashFailure{}
+	// A removal that stops partway still reports the sessions it deleted.
+	stopped := func(status int, msg string) {
+		writeJSON(w, status, map[string]any{"error": msg, "sessions_deleted": removed, "retained_folders": retained})
+	}
 	for _, sum := range s.store.List(project) {
 		failure, err := s.engine.DeleteWithResult(sum.ID, nil)
 		switch {
@@ -364,13 +368,13 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, agent.ErrBusy):
 			busy++
 		default:
-			writeError(w, http.StatusInternalServerError, "Delete the session "+sum.ID+": "+err.Error()+". The project is kept")
+			stopped(http.StatusInternalServerError, "Delete the session "+sum.ID+": "+err.Error()+". The project is kept")
 			return
 		}
 	}
 	cfg, err := s.cfg.RemoveProjectEntry(project)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		stopped(http.StatusBadRequest, err.Error())
 		return
 	}
 	out := map[string]any{"projects": orEmpty(cfg.Projects), "sessions_deleted": removed, "retained_folders": retained}
