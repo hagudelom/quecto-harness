@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 func useTrash(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
 	saved := TrashHome
 	TrashHome = func() string { return home }
 	t.Cleanup(func() { TrashHome = saved })
@@ -173,7 +176,9 @@ func TestAnEditDuringTheLastCheckHidesNothing(t *testing.T) {
 // it for a later try.
 func TestAFolderWithNoTrashStays(t *testing.T) {
 	saved := TrashHome
-	TrashHome = func() string { return filepath.Join(t.TempDir(), "gone", "Trash") }
+	unavailable := filepath.Join(t.TempDir(), "not-a-directory")
+	writeFile(t, unavailable, "keep")
+	TrashHome = func() string { return unavailable }
 	t.Cleanup(func() { TrashHome = saved })
 	root, dst := t.TempDir(), t.TempDir()
 	l := NewScratchLedger(t.TempDir(), root, "1:1")
@@ -409,7 +414,11 @@ func TestAFolderSetAsideIsNeverLeftHidden(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = filepath.Join(l.Trash(dir), "note")
-				if filepath.Dir(filepath.Dir(want)) != home || !strings.HasPrefix(filepath.Base(filepath.Dir(want)), filepath.Base(dir)) {
+				files := home
+				if runtime.GOOS == "linux" {
+					files = filepath.Join(home, "files")
+				}
+				if filepath.Dir(filepath.Dir(want)) != files || !strings.HasPrefix(filepath.Base(filepath.Dir(want)), filepath.Base(dir)) {
 					t.Errorf("trashed to %s", want)
 				}
 			} else if err == nil {
@@ -417,6 +426,148 @@ func TestAFolderSetAsideIsNeverLeftHidden(t *testing.T) {
 			}
 			if got, err := os.ReadFile(want); err != nil || string(got) != "original" {
 				t.Errorf("%s = %q, %v", want, got, err)
+			}
+		})
+	}
+}
+
+func TestOutsideScratchRootStaysWithItsOrder(t *testing.T) {
+	useTrash(t)
+	l := NewScratchLedger(t.TempDir(), t.TempDir(), "1:1")
+	dir := ownedOrder(t, l, t.TempDir(), t.TempDir(), map[string]string{"note": "work"})
+	if trash, err := l.Remove(dir, time.Now().Add(8*24*time.Hour)); err == nil || trash != "" {
+		t.Fatalf("Moved outside folder to %s: %v", trash, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "note")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFreedesktopTrashRequiresPrivateFolders(t *testing.T) {
+	for _, sub := range []string{".", "files", "info"} {
+		t.Run(sub, func(t *testing.T) {
+			dir := t.TempDir()
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dev, _ := device(info)
+			home := filepath.Join(dir, "Trash")
+			if _, ok := xdgCan(home, dev+1, ""); ok {
+				t.Fatal("Accepted another device")
+			}
+			if _, err := os.Lstat(home); !os.IsNotExist(err) {
+				t.Fatalf("Created trash on another device: %v", err)
+			}
+			if _, ok := xdgCan(home, dev, ""); !ok {
+				t.Fatal("Cannot create private trash")
+			}
+			if err := os.Chmod(filepath.Join(home, sub), 0777); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := xdgCan(home, dev, ""); ok {
+				t.Fatal("Accepted writable shared folder")
+			}
+		})
+	}
+}
+
+func TestRenameNeverReplacesAConcurrentArrival(t *testing.T) {
+	root := t.TempDir()
+	for round := range 20 {
+		dest := filepath.Join(root, strconv.Itoa(round))
+		start := make(chan struct{})
+		results := make(chan error, 32)
+		for i := range cap(results) {
+			source := dest + "-" + strconv.Itoa(i)
+			writeFile(t, source, "work")
+			go func() { <-start; results <- renameNoReplace(source, dest) }()
+		}
+		close(start)
+		winners := 0
+		for range cap(results) {
+			if err := <-results; err == nil {
+				winners++
+			} else if !os.IsExist(err) {
+				t.Fatal(err)
+			}
+		}
+		if winners != 1 {
+			t.Fatalf("%d renames succeeded for the same name", winners)
+		}
+	}
+}
+
+func TestTrashRechecksTheSourceIdentityAfterComparison(t *testing.T) {
+	useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+	saved := beforeTrash
+	t.Cleanup(func() { beforeTrash = saved })
+	beforeTrash = func(path string) {
+		if err := os.Rename(path, path+"-saved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(path, "note"), "replacement")
+	}
+	if _, err := l.Remove(dir, time.Now().Add(8*24*time.Hour)); err != errNotTheFolder {
+		t.Fatalf("Removal error = %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "replacement" {
+		t.Fatalf("Replacement = %q, %v", got, err)
+	}
+}
+
+func TestConfirmedRetentionSettlesAnOldAside(t *testing.T) {
+	for _, occupied := range []bool{false, true} {
+		t.Run(strconv.FormatBool(occupied), func(t *testing.T) {
+			useTrash(t)
+			root, dst := t.TempDir(), t.TempDir()
+			l := NewScratchLedger(t.TempDir(), root, "store")
+			dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+			var order RemovalOrder
+			if err := readJSON(l.orderPath(dir), &order); err != nil {
+				t.Fatal(err)
+			}
+			order.Aside = ".removal-aaaaaaaaaaaa"
+			if err := writeJSON(l.orderPath(dir), order); err != nil {
+				t.Fatal(err)
+			}
+			aside := filepath.Join(filepath.Dir(dir), order.Aside)
+			if err := os.Rename(dir, aside); err != nil {
+				t.Fatal(err)
+			}
+			if occupied {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(dir, "note"), "replacement")
+			}
+			if kept := l.KeptCopy(dir, false); kept != dir {
+				t.Errorf("Confirmation keeps %q, want %q", kept, dir)
+			}
+			if err := l.Keep(dir, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(aside); !os.IsNotExist(err) {
+				t.Fatalf("Private name still present: %v", err)
+			}
+			visible := dir
+			if occupied {
+				visible = l.Trash(dir)
+				if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "replacement" {
+					t.Fatalf("Replacement = %q, %v", got, err)
+				}
+			}
+			if got, err := os.ReadFile(filepath.Join(visible, "note")); err != nil || string(got) != "original" {
+				t.Fatalf("Recovered file = %q, %v", got, err)
+			}
+			if _, err := os.Stat(l.orderPath(dir)); !os.IsNotExist(err) {
+				t.Fatalf("Order after confirmation = %v", err)
 			}
 		})
 	}

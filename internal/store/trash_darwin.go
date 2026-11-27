@@ -4,8 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
-	"unsafe"
 )
 
 // homeTrash is the trash in the home folder, which macOS uses for the boot volume.
@@ -29,34 +27,16 @@ func trashOf(path string, info os.FileInfo) (trashCan, error) {
 		return trashCan{files: home}, nil
 	}
 	if top := TrashTop(path); top != "" {
-		dir := filepath.Join(top, ".Trashes", strconv.Itoa(os.Getuid()))
-		if ownFolder(dir, dev) {
+		shared := filepath.Join(top, ".Trashes")
+		dir := filepath.Join(shared, strconv.Itoa(os.Getuid()))
+		if info, err := os.Lstat(shared); err == nil && info.IsDir() && ownFolder(dir, dev) {
 			return trashCan{files: dir}, nil
 		}
 	}
 	return trashCan{}, errNoTrash
 }
 
-// renameNoReplace renames from to to, and fails with EEXIST rather than
-// replace anything at to.
 func renameNoReplace(from, to string) error {
-	const (
-		sysRenameatxNP = 488
-		atFDCWD        = -2
-		renameExcl     = 0x4
-	)
-	a, err := syscall.BytePtrFromString(from)
-	if err != nil {
-		return err
-	}
-	b, err := syscall.BytePtrFromString(to)
-	if err != nil {
-		return err
-	}
-	fd := atFDCWD
-	_, _, errno := syscall.Syscall6(sysRenameatxNP, uintptr(fd), uintptr(unsafe.Pointer(a)), uintptr(fd), uintptr(unsafe.Pointer(b)), renameExcl, 0)
-	if errno != 0 {
-		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
-	}
-	return nil
+	const sysRenameatxNP, atFDCWD, renameExcl = 488, -2, 0x4
+	return exclusiveRename(sysRenameatxNP, atFDCWD, renameExcl, from, to)
 }

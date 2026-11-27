@@ -52,8 +52,7 @@ func (e *Engine) Fence(s *Session) tools.Fence {
 
 // CreateScratch starts a conversation in a new folder of its own, for work
 // that needs no existing project. The record is on disk before the id is
-// handed out; a folder whose record could not be written is removed again
-// while it is still empty.
+// handed out. A failed write reports where to recover the folder.
 func (e *Engine) CreateScratch() (*Session, error) {
 	if e.scratch == "" {
 		return nil, errors.New("No folder is set for conversations without a project")
@@ -68,8 +67,14 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		os.Remove(dir)
-		return nil, err
+		return nil, fmt.Errorf("Identify the new folder at %s: %w", dir, err)
+	}
+	creationError := func(cause error) error {
+		trash, err := store.TrashScratch(e.scratch, dir, store.FileID(info))
+		if err != nil {
+			return fmt.Errorf("Create the conversation: %w. Could not move %s to the trash: %v", cause, dir, err)
+		}
+		return fmt.Errorf("Create the conversation: %w. Its folder was moved to %s", cause, trash)
 	}
 	s := newSession(store.NewID(), dir, a.ID, a.Model, e.cfg.Config().Toolset)
 	s.Scratch, s.ScratchID, s.scratchInfo = true, store.FileID(info), info
@@ -77,16 +82,14 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	// names lacks one.
 	ledger := e.scratchLedger()
 	if err := ledger.Own(dir, s.ID, info); err != nil {
-		os.Remove(dir)
-		return nil, fmt.Errorf("Record the folder made for the conversation: %w", err)
+		return nil, creationError(err)
 	}
 	s.mu.Lock()
 	doc := s.doc()
 	s.mu.Unlock()
 	if err := e.store.Save(doc); err != nil {
-		os.Remove(dir)
 		ledger.Forget(dir)
-		return nil, err
+		return nil, creationError(err)
 	}
 	e.mu.Lock()
 	e.live[s.ID] = s

@@ -29,6 +29,14 @@ type trashCan struct {
 	files, info, top string
 }
 
+// TrashScratch moves the named scratch folder to the trash if it still has id.
+func TrashScratch(root, folder, id string) (string, error) {
+	if root == "" || !inRoot(root, folder) || !scratchName.MatchString(filepath.Base(folder)) {
+		return "", fmt.Errorf("%s is not a scratch folder in %s", folder, root)
+	}
+	return moveToTrash(folder, id, folder)
+}
+
 // moveToTrash moves the folder at path, if it still has identity id, into the
 // trash of its own volume with one rename, and returns where it went. It is
 // named and recorded as origin, where a restore puts it back. A rename keeps
@@ -91,8 +99,10 @@ func (c trashCan) reserve(name, path string) (release func(), err error) {
 	if c.info == "" {
 		return func() {}, nil
 	}
-	if _, err := os.Lstat(filepath.Join(c.files, name)); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(c.files, name)); err == nil {
 		return nil, fs.ErrExist
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	record := filepath.Join(c.info, name+".trashinfo")
 	f, err := os.OpenFile(record, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -156,7 +166,11 @@ func xdgHomeTrash() string {
 // xdgCan is the freedesktop trash at dir, made if its parent exists, when it
 // and its two folders belong to this account and sit on device dev.
 func xdgCan(dir string, dev uint64, top string) (trashCan, bool) {
-	if _, err := os.Lstat(filepath.Dir(dir)); err != nil {
+	parent, err := os.Stat(filepath.Dir(dir))
+	if err != nil || !parent.IsDir() {
+		return trashCan{}, false
+	}
+	if d, ok := device(parent); !ok || d != dev {
 		return trashCan{}, false
 	}
 	c := trashCan{files: filepath.Join(dir, "files"), info: filepath.Join(dir, "info"), top: top}
@@ -186,10 +200,10 @@ func xdgTopCan(top string, dev uint64) (trashCan, bool) {
 }
 
 // ownFolder reports whether dir is a folder, not a link, that this account
-// owns, on device dev.
+// owns privately, on device dev.
 func ownFolder(dir string, dev uint64) bool {
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return false
 	}
 	d, ok := device(info)
@@ -215,9 +229,13 @@ func volumeTop(path string) string {
 		}
 		pinfo, err := os.Lstat(parent)
 		if err != nil {
-			return dir
+			return ""
 		}
-		if d, ok := device(pinfo); !ok || d != dev {
+		d, ok := device(pinfo)
+		if !ok {
+			return ""
+		}
+		if d != dev {
 			return dir
 		}
 		dir = parent

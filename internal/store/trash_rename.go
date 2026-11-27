@@ -1,22 +1,27 @@
-//go:build !darwin
+//go:build darwin || linux
 
 package store
 
 import (
-	"errors"
-	"io/fs"
 	"os"
+	"syscall"
+	"unsafe"
 )
 
-// renameNoReplace renames from to to when nothing is at to. The check and the
-// rename are two steps here; in a freedesktop trash the record made first
-// reserves the name.
-func renameNoReplace(from, to string) error {
-	if _, err := os.Lstat(to); !errors.Is(err, fs.ErrNotExist) {
-		if err == nil {
-			err = &os.LinkError{Op: "rename", Old: from, New: to, Err: fs.ErrExist}
-		}
+// exclusiveRename asks the kernel to test the destination and move the source
+// in one operation. An unsupported flag or filesystem leaves both names alone.
+func exclusiveRename(trap uintptr, cwd int, flags uintptr, from, to string) error {
+	a, err := syscall.BytePtrFromString(from)
+	if err != nil {
 		return err
 	}
-	return os.Rename(from, to)
+	b, err := syscall.BytePtrFromString(to)
+	if err != nil {
+		return err
+	}
+	_, _, errno := syscall.Syscall6(trap, uintptr(cwd), uintptr(unsafe.Pointer(a)), uintptr(cwd), uintptr(unsafe.Pointer(b)), flags, 0)
+	if errno != 0 {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
+	}
+	return nil
 }

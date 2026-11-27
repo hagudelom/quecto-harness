@@ -211,9 +211,8 @@ func (o ScratchOwner) matchesFolder(folder string) bool {
 	return err == nil && info.IsDir() && o.ID != "" && FileID(info) == o.ID
 }
 
-// KeptCopy names the remaining source of a move. A held source stays even
-// when its files match the destination. An interrupted removal may have
-// already moved it under the private name in its order.
+// KeptCopy names the source that will remain after deletion. A bound folder
+// under a private name returns to its original location if that name is free.
 func (l *ScratchLedger) KeptCopy(folder string, hold bool) string {
 	for {
 		path, order := l.copyToCheck(folder, hold)
@@ -305,20 +304,19 @@ func (order RemovalOrder) copyVersions(path string) []copyVersion {
 // the path can be reported without comparing any files.
 func (l *ScratchLedger) copyToCheck(folder string, hold bool) (string, RemovalOrder) {
 	owner, order, err := l.bound(folder)
-	path := folder
 	if _, statErr := os.Lstat(folder); errors.Is(statErr, os.ErrNotExist) {
 		if err != nil || !removalName.MatchString(order.Aside) || !inRoot(l.root, folder) {
 			return "", RemovalOrder{}
 		}
-		path = filepath.Join(filepath.Dir(folder), order.Aside)
-		if !owner.matchesFolder(path) {
-			return "", RemovalOrder{}
+		if owner.matchesFolder(filepath.Join(filepath.Dir(folder), order.Aside)) {
+			return folder, RemovalOrder{}
 		}
+		return "", RemovalOrder{}
 	}
-	if hold || err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(path) {
-		return path, RemovalOrder{}
+	if hold || err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(folder) {
+		return folder, RemovalOrder{}
 	}
-	return path, order
+	return folder, order
 }
 
 // checkSource verifies that the source is unchanged and its copy still exists.
@@ -346,6 +344,18 @@ func (l *ScratchLedger) Keep(folder, session string) error {
 	}
 	if order.Folder != folder || order.Session != session {
 		return errors.New("the removal order belongs to another folder or session")
+	}
+	if order.Aside != "" {
+		owner, bound, err := l.bound(folder)
+		if err != nil {
+			return err
+		}
+		if _, done, err := l.finishAside(owner, bound, time.Now()); done {
+			if errors.Is(err, errFolderRestored) {
+				return nil
+			}
+			return err
+		}
 	}
 	return l.withdraw(folder)
 }
@@ -402,7 +412,7 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 		return "", errors.New("the removal order changed during the check")
 	}
 	beforeTrash(folder)
-	trash, err := moveToTrash(folder, owner.ID, folder)
+	trash, err := TrashScratch(l.root, folder, owner.ID)
 	if errors.Is(err, errNotTheFolder) {
 		l.withdraw(folder)
 	}
@@ -446,6 +456,8 @@ func (l *ScratchLedger) Trash(folder string) string {
 	return t.Trash
 }
 
+var errFolderRestored = errors.New("its removal was cut short, so it is back under its own name and kept")
+
 // finishAside settles a folder a removal cut short left under the order's
 // private name. It goes back under its own name when that is free and stays
 // there with its order withdrawn, since the rename changed it after the order.
@@ -476,8 +488,10 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder, now 
 	}
 	err = renameNoReplace(aside, owner.Folder)
 	if err == nil {
-		l.withdraw(owner.Folder)
-		return "", true, fmt.Errorf("its removal was cut short, so it is back under its own name and kept")
+		if err := l.withdraw(owner.Folder); err != nil {
+			return "", true, err
+		}
+		return "", true, errFolderRestored
 	}
 	if !errors.Is(err, fs.ErrExist) {
 		return "", true, fmt.Errorf("%s is kept: %w", aside, err)
