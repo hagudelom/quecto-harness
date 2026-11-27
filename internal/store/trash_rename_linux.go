@@ -45,3 +45,20 @@ func removeIdle(dir *os.File, name string, want os.FileInfo) error {
 	}
 	return syscall.Unlinkat(int(dir.Fd()), name)
 }
+
+func renameInto(parent *os.File, from string, dest *os.File, to string) error {
+	return syscall.Renameat(int(parent.Fd()), from, int(dest.Fd()), to)
+}
+
+func removeEmptyAt(dir *os.File, name string) error {
+	const atRemoveDir = 0x200
+	path, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	_, _, errno := syscall.Syscall(syscall.SYS_UNLINKAT, dir.Fd(), uintptr(unsafe.Pointer(path)), atRemoveDir)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}

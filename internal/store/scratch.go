@@ -556,14 +556,14 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		}
 		// A second link goes; a sole one may hold an edit, so it is trashed.
 		if linked {
-			held := func(parent *os.Root, private string, moved os.FileInfo) bool {
-				return sameCopyLink(parent, private, filepath.Base(final), moved)
+			held := func(_ *os.Root, _ string, moved os.FileInfo) bool {
+				return linkedTo(to, final, moved)
 			}
 			save := func(entry tempEntry) error {
 				records = append(records, entry)
 				return writeCarryEntries(path, records)
 			}
-			if left, err := dropLink(to, e.Name, final, info, held, save); left != "" {
+			if left, err := dropName(to, e.Name, info, held, false, save); left != "" {
 				log.Printf("Kept %s, left by an interrupted copy: %v", left, err)
 				kept = append(kept, left)
 			}
@@ -906,11 +906,15 @@ func logOpened(log *tempLog, f *os.File, entry tempEntry) error {
 // sameCopyLink verifies that the final directory entry still names the
 // temporary file. A symlink or a single remaining link cannot preserve it.
 func sameCopyLink(to *os.Root, name, final string, info os.FileInfo) bool {
-	if !hasOtherLinks(info) || !fs.ValidPath(final) || strings.EqualFold(name, final) || filepath.Dir(name) != filepath.Dir(final) {
+	if !fs.ValidPath(final) || strings.EqualFold(name, final) || filepath.Dir(name) != filepath.Dir(final) {
 		return false
 	}
+	return linkedTo(to, final, info)
+}
+
+func linkedTo(to *os.Root, final string, info os.FileInfo) bool {
 	target, err := to.Lstat(final)
-	return err == nil && os.SameFile(info, target)
+	return err == nil && hasOtherLinks(info) && os.SameFile(info, target)
 }
 
 // discard takes name, which still refers to the open file, out of the
@@ -935,8 +939,8 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 	var held func(*os.Root, string, os.FileInfo) bool
 	switch {
 	case linked:
-		held = func(parent *os.Root, private string, moved os.FileInfo) bool {
-			return sameCopyLink(parent, private, filepath.Base(final), moved)
+		held = func(_ *os.Root, _ string, moved os.FileInfo) bool {
+			return linkedTo(to, final, moved)
 		}
 	case !attrs && copied != nil:
 		held = func(parent *os.Root, private string, moved os.FileInfo) bool {
@@ -944,11 +948,7 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 		}
 	}
 	if held != nil {
-		drop := func() (string, error) { return dropName(to, name, current, held, true, l.add) }
-		if linked {
-			drop = func() (string, error) { return dropLink(to, name, final, current, held, l.add) }
-		}
-		left, err := drop()
+		left, err := dropName(to, name, current, held, !linked, l.add)
 		if left == "" {
 			return
 		}
@@ -977,7 +977,7 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 var errNotHeld = errors.New("its bytes are not known to be held elsewhere")
 
 // dropName records a private name before moving a file there to check it.
-// A failed check restores the file if its original name is still free.
+// An entry that fails the check is restored or kept under its recorded name.
 func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, idle bool, save func(tempEntry) error) (string, error) {
 	parent, err := to.OpenRoot(filepath.Dir(name))
 	if err != nil {
@@ -997,20 +997,14 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 	}
 	beforeDrop(name, private)
 	if err := dropRename(int(dir.Fd()), base, tmp); err != nil {
+		if !idle && renameUnsupported(err) {
+			return dropInDirectory(parent, dir, name, private, info, held)
+		}
 		return name, err
 	}
-	err = errNotHeld
-	if moved, e := parent.Lstat(tmp); e == nil && os.SameFile(moved, info) && held(parent, tmp, moved) {
-		if now, e := parent.Lstat(tmp); e == nil && unchanged(moved, now) {
-			if idle {
-				err = removeIdle(dir, tmp, now)
-			} else {
-				err = parent.Remove(tmp)
-			}
-			if err == nil {
-				return "", nil
-			}
-		}
+	err = removeHeld(parent, dir, tmp, info, held, idle)
+	if err == nil {
+		return "", nil
 	}
 	if dropRename(int(dir.Fd()), tmp, base) == nil {
 		return name, err
@@ -1022,22 +1016,74 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 // either. Tests replace it to stand for a volume without that rename.
 var dropRename = renameNoReplaceAt
 
-// dropLink is dropName for a second link of final. On a volume whose rename
-// cannot refuse to replace, the name is removed in place after checking again
-// that it is still a second link of final's file, which loses no byte.
-func dropLink(to *os.Root, name, final string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, save func(tempEntry) error) (string, error) {
-	left, err := dropName(to, name, info, held, false, save)
-	if left != name || !renameUnsupported(err) {
-		return left, err
-	}
-	now, statErr := to.Lstat(name)
-	if statErr != nil || !os.SameFile(now, info) || !sameCopyLink(to, name, final, now) {
+// A volume without exclusive rename can move the link into a newly created
+// directory. Only the entry moved there is compared with the final link.
+func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool) (left string, err error) {
+	base := filepath.Base(name)
+	current, err := parent.Lstat(base)
+	if err != nil {
 		return name, err
 	}
-	if err := to.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if !os.SameFile(current, info) || !held(parent, base, current) {
+		return name, errNotHeld
+	}
+	tmp := filepath.Base(private)
+	if err := parent.Mkdir(tmp, 0700); err != nil {
 		return name, err
+	}
+	defer func() {
+		if e := removeEmptyAt(dir, tmp); e != nil && left == "" {
+			left, err = private, e
+		}
+	}()
+	stage, err := parent.OpenRoot(tmp)
+	if err != nil {
+		return name, err
+	}
+	defer stage.Close()
+	dest, err := stage.Open(".")
+	if err != nil {
+		return name, err
+	}
+	defer dest.Close()
+	child := "File-" + randomHex(6)
+	beforeDrop(name, filepath.Join(private, child))
+	if _, err := stage.Lstat(child); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			err = fs.ErrExist
+		}
+		return name, err
+	}
+	if err := renameInto(dir, base, dest, child); err != nil {
+		return name, err
+	}
+	if err := removeHeld(stage, dest, child, info, held, false); err != nil {
+		return private, err
 	}
 	return "", nil
+}
+
+// removeHeld unlinks a staged file after verifying its identity and the
+// other copy. A sole link can only be removed when no writer holds it.
+func removeHeld(parent *os.Root, dir *os.File, name string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, idle bool) error {
+	moved, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, moved) || !held(parent, name, moved) {
+		return errNotHeld
+	}
+	now, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !unchanged(moved, now) {
+		return errNotHeld
+	}
+	if idle {
+		return removeIdle(dir, name, now)
+	}
+	return parent.Remove(name)
 }
 
 // renameUnsupported reports whether a rename failed because the volume or

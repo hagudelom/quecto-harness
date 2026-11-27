@@ -952,3 +952,76 @@ func TestARecordedProjectMoveNeverMadeIsSettled(t *testing.T) {
 		t.Fatalf("The file = %q, %v", got, err)
 	}
 }
+
+func TestCopyCleanupKeepsAReplacementWithoutExclusiveRename(t *testing.T) {
+	useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "work")
+	rename, drop := dropRename, beforeDrop
+	t.Cleanup(func() { dropRename, beforeDrop = rename, drop })
+	fallback := false
+	dropRename = func(int, string, string) error { fallback = true; return syscall.EINVAL }
+	beforeDrop = func(name, private string) {
+		if !fallback {
+			return
+		}
+		file := filepath.Join(dst, name)
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, file, "independent contents")
+	}
+	result := carryWith(t, src, dst, filepath.Join(t.TempDir(), "carry"))
+	if result.Interrupted == 0 {
+		t.Fatalf("Replacement unreported: %+v", result)
+	}
+	found := false
+	for _, name := range result.InterruptedNames {
+		err := filepath.WalkDir(filepath.Join(dst, name), func(path string, e os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.Type().IsRegular() {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				if string(data) == "independent contents" {
+					found = true
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !found {
+		t.Fatal("Lost the file that replaced the temporary link")
+	}
+}
+
+func TestSweepKeepsTheNoticeOfAnActiveCopyTrashMove(t *testing.T) {
+	useTrash(t)
+	root, dst, state := t.TempDir(), t.TempDir(), t.TempDir()
+	l := NewScratchLedger(state, root, "store")
+	dir := ownedOrder(t, l, root, dst, nil)
+	file := filepath.Join(dst, ".carry-111111111111")
+	writeFile(t, file, "edited")
+	onRename(t, func(string) { l.Sweep([]string{dir}, time.Now()) })
+	onLstatMoved(t, func(path string) (os.FileInfo, error) {
+		if _, err := os.Lstat(path); err != nil {
+			return nil, err
+		}
+		return nil, os.ErrPermission
+	})
+	_, err := trashCopyFile(l.Temps(dir), file, fileID(t, file), filepath.Join(dst, "note"))
+	var move *UncheckedMove
+	if !errors.As(err, &move) {
+		t.Fatalf("Move = %v", err)
+	}
+	listed, err := l.TrashFailures()
+	if err != nil || len(listed) != 1 || !listed[0].Waiting || listed[0].Trash != move.Trash || listed[0].Path != file {
+		t.Fatalf("Storage lost the pending move: %+v, %v", listed, err)
+	}
+}

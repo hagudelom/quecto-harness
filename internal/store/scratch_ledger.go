@@ -584,6 +584,10 @@ func (r trashFailureRecord) foreignPath(dir string) string {
 
 const copyTrashSuffix = ".copy-trash.json"
 
+// The process holding the state directory registers each notice before it is
+// written. A sweep may settle it after the writer finishes or the process exits.
+var activeCopyMoves sync.Map
+
 // trashCopyFile records both paths before an interrupted copy's file leaves
 // the project. Its notice outlives the copy journal until the move is verified.
 func trashCopyFile(journal, path, id, origin string) (string, error) {
@@ -599,7 +603,10 @@ func trashCopyFile(journal, path, id, origin string) (string, error) {
 	if filepath.Base(owner.Folder) != base || owner.Store == "" {
 		return "", errors.New("the copy journal has no matching owner")
 	}
-	notice := filepath.Join(dir, base+"."+randomHex(12)+copyTrashSuffix)
+	noticeName := base + "." + randomHex(12) + copyTrashSuffix
+	activeCopyMoves.Store(noticeName, struct{}{})
+	defer activeCopyMoves.Delete(noticeName)
+	notice := filepath.Join(dir, noticeName)
 	record := trashFailureRecord{
 		Order: RemovalOrder{Folder: owner.Folder, Store: owner.Store}, ExpectedID: id,
 		Failure: TrashFailure{Path: path, Waiting: true, Reason: "the move to this trash path has not been verified"},
@@ -724,6 +731,9 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 // entryNotice reports a misplaced entry or an unverified project file.
 // A settled notice can be cleared by the sweep.
 func (l *ScratchLedger) entryNotice(name string) (failure *TrashFailure, settled bool) {
+	if _, active := activeCopyMoves.Load(name); active {
+		return nil, false
+	}
 	base := entryNoticeBase(name)
 	if base == "" {
 		return nil, false
@@ -743,22 +753,6 @@ func (l *ScratchLedger) entryNotice(name string) (failure *TrashFailure, settled
 		return nil, false
 	}
 	info, err := lstatMoved(r.Failure.Trash)
-	if errors.Is(err, fs.ErrNotExist) {
-		// The rename can occur between looking up its two names. A source
-		// still in place with its identity was never moved, as after a crash
-		// between recording the move and making it.
-		source, sourceErr := os.Lstat(r.Failure.Path)
-		if sourceErr == nil {
-			if _, err := lstatMoved(r.Failure.Trash); errors.Is(err, fs.ErrNotExist) && isEntry(source, r.ExpectedID, false) {
-				return nil, true
-			}
-			return nil, false
-		}
-		if !errors.Is(sourceErr, fs.ErrNotExist) {
-			return nil, false
-		}
-		info, err = lstatMoved(r.Failure.Trash)
-	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, true

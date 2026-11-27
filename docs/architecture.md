@@ -245,9 +245,9 @@ or notice, or an order a settled notice could not withdraw. Removing an owner re
 order keeps the folder, which is then listed as kept while it is on disk. The sweep forgets
 the records of a listed folder once it is gone, and the notice of another entry once it has
 left the trash. Copy cleanup records each file it sends to the trash beside the scratch copy
-journal. An unverified or misplaced entry stays listed after the copy finishes. A recorded
-move whose file is still in place, with nothing at its trash path, was never made, and the
-sweep drops its notice.
+journal. The sweep leaves active moves alone. After a move finishes or the harness
+restarts, the sweep clears its notice once the file is verified or its trash path is empty.
+A misplaced entry stays listed while it remains at that path.
 
 **Responses.** When deletion removes the session but leaves its folder,
 `DELETE /api/sessions/{id}` returns 200 with that notice. `DELETE /api/projects` deletes the

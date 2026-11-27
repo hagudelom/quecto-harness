@@ -59,6 +59,14 @@ func renameNoReplace(from, to string) error {
 
 func renameNoReplaceAt(fd int, from, to string) error {
 	const renameExcl = 0x4
+	return renameAt(fd, from, fd, to, renameExcl)
+}
+
+func renameInto(parent *os.File, from string, dest *os.File, to string) error {
+	return renameAt(int(parent.Fd()), from, int(dest.Fd()), to, 0)
+}
+
+func renameAt(oldFD int, from string, newFD int, to string, flags uintptr) error {
 	a, err := syscall.BytePtrFromString(from)
 	if err != nil {
 		return err
@@ -67,8 +75,7 @@ func renameNoReplaceAt(fd int, from, to string) error {
 	if err != nil {
 		return err
 	}
-	cwd := uintptr(uint32(fd))
-	_, _, errno := syscall_syscall6(libc_renameatx_np_trampoline_addr, cwd, uintptr(unsafe.Pointer(a)), cwd, uintptr(unsafe.Pointer(b)), renameExcl, 0)
+	_, _, errno := syscall_syscall6(libc_renameatx_np_trampoline_addr, uintptr(uint32(oldFD)), uintptr(unsafe.Pointer(a)), uintptr(uint32(newFD)), uintptr(unsafe.Pointer(b)), flags, 0)
 	if errno != 0 {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
 	}
@@ -84,11 +91,20 @@ var libc_unlinkat_trampoline_addr uintptr
 // AT_NODELETEBUSY leaves a file with open descriptors recoverable.
 func removeIdle(dir *os.File, name string, _ os.FileInfo) error {
 	const atNoDeleteBusy = 0x4000
+	return unlinkAt(dir, name, atNoDeleteBusy)
+}
+
+func removeEmptyAt(dir *os.File, name string) error {
+	const atRemoveDir = 0x80
+	return unlinkAt(dir, name, atRemoveDir)
+}
+
+func unlinkAt(dir *os.File, name string, flags uintptr) error {
 	path, err := syscall.BytePtrFromString(name)
 	if err != nil {
 		return err
 	}
-	_, _, errno := syscall_syscall6(libc_unlinkat_trampoline_addr, dir.Fd(), uintptr(unsafe.Pointer(path)), atNoDeleteBusy, 0, 0, 0)
+	_, _, errno := syscall_syscall6(libc_unlinkat_trampoline_addr, dir.Fd(), uintptr(unsafe.Pointer(path)), flags, 0, 0, 0)
 	if errno != 0 {
 		return errno
 	}

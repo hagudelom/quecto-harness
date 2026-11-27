@@ -17,3 +17,6 @@ func renameNoReplace(from, to string) error { return errors.ErrUnsupported }
 
 func renameNoReplaceAt(int, string, string) error    { return errors.ErrUnsupported }
 func removeIdle(*os.File, string, os.FileInfo) error { return errors.ErrUnsupported }
+
+func renameInto(*os.File, string, *os.File, string) error { return errors.ErrUnsupported }
+func removeEmptyAt(*os.File, string) error                { return errors.ErrUnsupported }
