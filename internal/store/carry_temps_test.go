@@ -762,39 +762,74 @@ func TestCleanupPreservesAnOccupiedPrivateName(t *testing.T) {
 	}
 }
 
-func TestAnInterruptedCleanupNamesItsPrivateFile(t *testing.T) {
-	_, to := openRoots(t, t.TempDir(), t.TempDir())
-	writeFile(t, filepath.Join(to.Name(), "note"), "work")
-	info, err := to.Stat("note")
-	if err != nil {
+// A file a cleanup cut short left under its private name goes back under its
+// own name when that is free, and is named when it is not.
+func TestAnInterruptedCleanupRestoresItsPrivateFile(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		t.Run(strconv.FormatBool(taken), func(t *testing.T) {
+			_, to := openRoots(t, t.TempDir(), t.TempDir())
+			writeFile(t, filepath.Join(to.Name(), "note"), "work")
+			info, err := to.Stat("note")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "carry")
+			log, err := openTemps(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.f.Close()
+			var private string
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				dropName(to, "note", info, func(_ *os.Root, name string, _ os.FileInfo) bool {
+					private = name
+					runtime.Goexit()
+					return false
+				}, false, log.add)
+			}()
+			<-stopped
+			if private == "" {
+				t.Fatal("Cleanup did not reach the private name")
+			}
+			if taken {
+				writeFile(t, filepath.Join(to.Name(), "note"), "a new file")
+			}
+			names, err := ClearCarry(nil, to, path)
+			want, at := []string(nil), "note"
+			if taken {
+				want, at = []string{private}, private
+			}
+			if err != nil || !slices.Equal(names, want) {
+				t.Fatalf("Recovery = %v, %v", names, err)
+			}
+			if got, err := to.ReadFile(at); err != nil || string(got) != "work" {
+				t.Fatalf("Recovered %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// A temporary second link a cleanup cut short left under its private name is
+// checked again on the next run, so the copy completes.
+func TestACutShortCleanupOfASecondLinkCompletes(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "work")
+	tmp := ".carry-123456789abc"
+	private := ".carry-cba987654321"
+	writeFile(t, filepath.Join(dst, "note"), "work")
+	if err := os.Link(filepath.Join(dst, "note"), filepath.Join(dst, private)); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "carry")
-	log, err := openTemps(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer log.f.Close()
-	var private string
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		dropName(to, "note", info, func(_ *os.Root, name string, _ os.FileInfo) bool {
-			private = name
-			runtime.Goexit()
-			return false
-		}, false, log.add)
-	}()
-	<-stopped
-	if private == "" {
-		t.Fatal("Cleanup did not reach the private name")
-	}
-	names, err := ClearCarry(nil, to, path)
-	if err != nil || len(names) != 1 || names[0] != private {
-		t.Fatalf("Recovery = %v, %v", names, err)
-	}
-	if got, err := to.ReadFile(private); err != nil || string(got) != "work" {
-		t.Fatalf("Recovered %q, %v", got, err)
+	id := fileID(t, filepath.Join(dst, "note"))
+	temps := journal(t,
+		tempEntry{Name: tmp, ID: id, LinkName: "note"},
+		tempEntry{Name: private, Kept: true, From: tmp, ID: id},
+	)
+	c := carryWith(t, src, dst, temps)
+	if !c.Complete() || c.Interrupted != 0 || len(leftTemps(t, dst)) != 0 {
+		t.Fatalf("Copy = %+v, temporary files = %v", c, leftTemps(t, dst))
 	}
 }
 

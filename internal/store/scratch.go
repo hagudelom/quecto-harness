@@ -404,6 +404,9 @@ type tempEntry struct {
 	Partial  bool   `json:"partial,omitempty"`
 	Done     bool   `json:"done,omitempty"`
 	Kept     bool   `json:"kept,omitempty"`
+	// From is the name a file with identity ID had before cleanup moved it to
+	// the private name Name to check it.
+	From string `json:"from,omitempty"`
 	// Copied is a final name the copy filled, kept on the list until the
 	// result is saved, so a run again counts it as copied.
 	Copied bool `json:"copied,omitempty"`
@@ -499,6 +502,15 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		}
 	}
 	var kept []string
+	moved := map[string]tempEntry{}
+	for _, e := range entries {
+		if e.From != "" && e.ID != "" {
+			moved[e.Name] = e
+			if clean && to != nil {
+				restoreMoved(to, e)
+			}
+		}
+	}
 	for _, e := range entries {
 		if (!e.Kept && e.ID == "") || (e.Partial && done[e.Name]) {
 			continue
@@ -579,7 +591,11 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	}
 	if len(kept) > 0 || len(copied) > 0 {
 		for _, name := range kept {
-			copied = append(copied, tempEntry{Name: name, Kept: true})
+			entry, ok := moved[name]
+			if !ok {
+				entry = tempEntry{Name: name, Kept: true}
+			}
+			copied = append(copied, entry)
 		}
 		return kept, writeCarryEntries(path, copied)
 	}
@@ -587,6 +603,59 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return nil, err
 	}
 	return kept, nil
+}
+
+// restoreMoved puts a file cleanup moved to a private name before it stopped
+// back under its earlier name, when that is free, so the cleanup checks it
+// again. A file moved into a private directory comes out of it.
+func restoreMoved(to *os.Root, e tempEntry) {
+	info, err := to.Lstat(e.Name)
+	if err != nil || filepath.Dir(e.Name) != filepath.Dir(e.From) {
+		return
+	}
+	parent, err := to.OpenRoot(filepath.Dir(e.Name))
+	if err != nil {
+		return
+	}
+	defer parent.Close()
+	dir, err := parent.Open(".")
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	base, private := filepath.Base(e.From), filepath.Base(e.Name)
+	if _, err := parent.Lstat(base); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if info.Mode().IsRegular() && FileID(info) == e.ID {
+		if err := dropRename(int(dir.Fd()), private, base); renameUnsupported(err) {
+			renameInto(dir, private, dir, base)
+		}
+		return
+	}
+	if !info.IsDir() {
+		return
+	}
+	stage, err := parent.OpenRoot(private)
+	if err != nil {
+		return
+	}
+	defer stage.Close()
+	inner, err := stage.Open(".")
+	if err != nil {
+		return
+	}
+	defer inner.Close()
+	names, err := inner.Readdirnames(-1)
+	if err != nil || len(names) != 1 {
+		return
+	}
+	if child, err := stage.Lstat(names[0]); err != nil || !child.Mode().IsRegular() || FileID(child) != e.ID {
+		return
+	}
+	if renameInto(inner, names[0], dir, base) == nil {
+		removeEmptyAt(dir, private)
+	}
 }
 
 // trashLeft moves name, a file with identity id that a copy left in to, to
@@ -995,7 +1064,7 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 	base := filepath.Base(name)
 	tmp := ".carry-" + randomHex(6)
 	private := filepath.Join(filepath.Dir(name), tmp)
-	if err := save(tempEntry{Name: private, Kept: true}); err != nil {
+	if err := save(tempEntry{Name: private, Kept: true, From: name, ID: FileID(info)}); err != nil {
 		return name, err
 	}
 	beforeDrop(name, private)
