@@ -1537,7 +1537,7 @@
   /* The Context section: the window, every window, how it grew and what the
      session spent, with compaction held below the scroll. */
   .ctxv {
-    padding: 14px 16px 14px;
+    padding: 14px 16px 6px;
   }
   .ctxv section + section {
     margin-top: 12px;

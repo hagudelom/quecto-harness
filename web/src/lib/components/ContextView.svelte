@@ -112,7 +112,10 @@
     return { ...s, ...t };
   });
   const stats = $derived(turnStats());
-  const tps = $derived(sums.gen > 0 ? Math.round(sums.output / (sums.gen / 1000)) : 0);
+  // The rate is known whenever tokens were timed; below one a second it keeps
+  // a decimal rather than round to nothing.
+  const rate = $derived(sums.gen > 0 && sums.output > 0 ? sums.output / (sums.gen / 1000) : 0);
+  const tps = $derived(rate >= 1 ? String(Math.round(rate)) : rate > 0 ? rate.toFixed(2) : "");
   const hit = $derived(
     sums.cachedSeen && sums.input > 0 ? Math.round((sums.cached / sums.input) * 100) : undefined,
   );
@@ -454,7 +457,7 @@
               <b class="num">{hit !== undefined ? `${hit}%` : "None"}</b>
               <span class="ctxv-card-foot">{hit !== undefined ? `${k(sums.cached)} of ${k(sums.input)} input` : "Not reported by the server"}</span>
             </div>
-            <div class="ctxv-card" class:is-empty={tps === 0}>
+            <div class="ctxv-card" class:is-empty={tps === ""}>
               <span class="ctxv-card-label">Speed</span>
               <div class="ctxv-card-pic">
                 {#if rates.length > 1}
@@ -463,8 +466,8 @@
                   </svg>
                 {/if}
               </div>
-              <b class="num">{tps > 0 ? `${tps} tok/s` : "None"}</b>
-              <span class="ctxv-card-foot">{tps === 0 ? "Not reported by the server" : rates.length > 1 ? "Per request" : "While generating"}</span>
+              <b class="num">{tps !== "" ? `${tps} tok/s` : "None"}</b>
+              <span class="ctxv-card-foot">{tps === "" ? "Not reported by the server" : rates.length > 1 ? "Per request" : "While generating"}</span>
             </div>
             <div class="ctxv-card" class:is-empty={sums.firstN === 0}>
               <span class="ctxv-card-label">First token</span>
