@@ -464,6 +464,25 @@ func TestScratchWithoutAMoveNamesWhoCanMove(t *testing.T) {
 	}
 }
 
+// The scratch block says nothing a run in its launcher's folder, or an older
+// folder that is kept, would make untrue.
+func TestScratchBlockHoldsForARunAndAKeptFolder(t *testing.T) {
+	for _, v := range []SystemVars{
+		{Project: "/s", OS: "darwin", Scratch: true},
+		{Project: "/s", OS: "darwin", Scratch: true, Launcher: "lead"},
+	} {
+		got := System(v)
+		if !strings.Contains(got, "Your working directory is /s, the workspace for this conversation and its runs.") {
+			t.Errorf("the block does not name the workspace:\n%s", got)
+		}
+		for _, untrue := range []string{"starts empty", "deleted with the conversation"} {
+			if strings.Contains(got, untrue) {
+				t.Errorf("the block says %q:\n%s", untrue, got)
+			}
+		}
+	}
+}
+
 // Plan mode in a no-folder conversation reads a project through
 // request_directory, since the move waits for the plan's approval.
 func TestPlanModeInScratchReadsThroughAccess(t *testing.T) {
