@@ -86,6 +86,10 @@ func (l *ScratchLedger) Own(folder, session string, info os.FileInfo) error {
 	})
 }
 
+// ErrOrderNotWritten is an order the disk refused, for a folder whose owner
+// record allows it.
+var ErrOrderNotWritten = errors.New("the removal order could not be written")
+
 // Order gives the sweep leave to remove folder, for session, which must be
 // the one its owner record names. A folder with no owner record gets none.
 func (l *ScratchLedger) Order(folder, session, reason string, at time.Time) error {
@@ -96,9 +100,13 @@ func (l *ScratchLedger) Order(folder, session, reason string, at time.Time) erro
 	if owner.Session != session {
 		return fmt.Errorf("%s was made for session %s, not %s", folder, owner.Session, session)
 	}
-	return writeJSON(l.orderPath(folder), RemovalOrder{
+	err = writeJSON(l.orderPath(folder), RemovalOrder{
 		Folder: folder, Session: session, ID: owner.ID, Store: owner.Store, Reason: reason, At: at.UTC(),
 	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrOrderNotWritten, err)
+	}
+	return nil
 }
 
 // Withdraw takes back a removal order, so the folder is kept.

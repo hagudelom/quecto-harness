@@ -124,16 +124,23 @@ func (e *Engine) scratchLedger() *store.ScratchLedger {
 
 // orderRemoval records that the scratch folder dir, made for session id, may
 // be removed. It is written before the session record goes, so a crash in
-// between leaves the folder held by the record rather than unexplained.
-func (e *Engine) orderRemoval(dir, id string) bool {
+// between leaves the folder held by the record rather than unexplained. A
+// folder whose record allows no order is kept; an order the disk refuses is
+// an error, so the delete stops.
+func (e *Engine) orderRemoval(dir, id string) (bool, error) {
 	if !store.IsScratch(e.scratch, dir) {
-		return false
+		return false, nil
 	}
-	if err := e.scratchLedger().Order(dir, id, store.RemoveDeleted, time.Now()); err != nil {
+	err := e.scratchLedger().Order(dir, id, store.RemoveDeleted, time.Now())
+	if errors.Is(err, store.ErrOrderNotWritten) {
+		return false, fmt.Errorf("Record that %s may be removed: check the permissions on %s: %w",
+			dir, filepath.Join(e.cfg.Paths().Home, "scratch-owners"), err)
+	}
+	if err != nil {
 		log.Printf("%s is kept: %v", dir, err)
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // removeScratch removes the scratch folder a deleted conversation worked in,

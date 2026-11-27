@@ -928,7 +928,13 @@ func (e *Engine) Delete(id string) error {
 		return err
 	}
 	project, scratch := s.Where()
-	ordered := scratch && s.Parent == "" && e.orderRemoval(project, s.ID)
+	ordered := false
+	if scratch && s.Parent == "" {
+		if ordered, err = e.orderRemoval(project, s.ID); err != nil {
+			release(family)
+			return err
+		}
+	}
 	for i := len(family) - 1; i >= 0; i-- {
 		if err := e.deleteOne(family[i]); err != nil {
 			release(family[:i+1])
