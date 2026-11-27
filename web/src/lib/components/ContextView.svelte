@@ -151,7 +151,8 @@
 
   // The two charts share a row when both are drawn, each half its width.
   let width = $state(0);
-  const pair = $derived(turns.length > 0 && hasGrowth() && turns.some((c) => c.llmMs !== undefined));
+  // Below about 460 px the two would be too narrow to read, so they stack.
+  const pair = $derived(width >= 460 && turns.length > 0 && hasGrowth() && turns.some((c) => c.llmMs !== undefined));
   const W = $derived(Math.max(pair ? (width - 14) / 2 : width, 160));
   const H = 118;
   const TOP = 8;
@@ -205,6 +206,10 @@
     };
   });
 
+  // Each subagent's own window is listed on request, so the section takes
+  // one line until it is asked for.
+  let showRuns = $state(false);
+
   let hover = $state<number | null>(null);
   function track(e: PointerEvent) {
     if (!growth) return;
@@ -238,6 +243,11 @@
     const step = Math.max(1, Math.ceil(24 / slot));
     return {
       base,
+      // What each bar has room to say: its time above it, then its number
+      // below, and the turn's context and requests under that.
+      timed: slot >= 36,
+      named: slot >= 52,
+      detail: slot >= 76,
       cols: timed.map((t, i) => {
         const x = slot * i + (slot - w) / 2;
         let top = base;
@@ -349,7 +359,12 @@
 
       {#if windows}
         <section>
-          <h4>All windows<span class="num">{k(windows.total)}</span></h4>
+          <h4>
+            All windows
+            <button class="ctxv-more" type="button" aria-expanded={showRuns} onclick={() => (showRuns = !showRuns)}>
+              <span class="num">{k(windows.total)}</span>{showRuns ? "Hide" : "Each agent"}
+            </button>
+          </h4>
           <div class="ctxv-split" role="img" aria-label="This session {k(use.fill)}, subagents {k(windows.subs)}">
             <span class="seg-msg" style="flex:{use.fill}" title="This session, {k(use.fill)}"></span>
             {#each windows.runs as run (run.id)}
@@ -367,7 +382,7 @@
               <span class="num">{k(windows.subs)}</span>
               <span class="num">{((windows.subs / windows.total) * 100).toFixed(1)}%</span>
             </div>
-            {#each windows.runs as run (run.id)}
+            {#each showRuns ? windows.runs : [] as run (run.id)}
               <div class="ctxv-row is-sub">
                 <span class="ctxv-row-name">
                   <span class="ctxdot {run.cls}"></span><span>{run.label}</span>
@@ -450,15 +465,15 @@
                   {/each}
                   <rect x={col.x} y="0" width={col.w} height={bars.base} fill="transparent" />
                 </g>
-                {#if bars.cols.length <= 8}
+                {#if bars.timed}
                   <text x={col.x + col.w / 2} y={col.top - 5} text-anchor="middle" class="is-end">{duration(col.c.ms)}</text>
                 {/if}
                 {#if col.label}
                   <text x={col.x + col.w / 2} y={bars.base + 14} text-anchor="middle">
-                    {bars.cols.length <= 4 ? `Turn ${col.n}` : col.n}
+                    {bars.named ? `Turn ${col.n}` : col.n}
                   </text>
                 {/if}
-                {#if bars.cols.length <= 4}
+                {#if bars.detail}
                   <text x={col.x + col.w / 2} y={bars.base + 26} text-anchor="middle">
                     {col.c.window !== undefined ? `${k(col.c.window)} · ` : ""}{col.c.requests} req
                   </text>
