@@ -558,9 +558,17 @@ func (e *Engine) carry(s *Session) bool {
 			"message": "The files of this conversation's earlier folder were not copied yet: " + err.Error() + ". The copy is tried again before the next turn."}))
 		return false
 	}
+	settle := func() bool {
+		kept, err := e.settleCarry(s)
+		c.Interrupted = kept
+		return err == nil || retry(err)
+	}
 	switch src, serr := os.OpenRoot(from); {
 	case errors.Is(serr, os.ErrNotExist):
 		c.Gone = true
+		if !settle() {
+			return false
+		}
 	case serr != nil:
 		return retry(serr)
 	default:
@@ -575,6 +583,12 @@ func (e *Engine) carry(s *Session) bool {
 			c.Reason = "the folder this conversation left could not be confirmed as the same one"
 		case !sameFolder(dst, toSeen, toID):
 			c.Reason = "the folder this conversation moved to could not be confirmed as the same one"
+		}
+		switch {
+		case c.Reason != "":
+			if !settle() {
+				return false
+			}
 		default:
 			got, err := store.CarryRoots(src, dst, e.scratchLedger().Temps(from))
 			if err != nil {
@@ -606,6 +620,46 @@ func (e *Engine) carry(s *Session) bool {
 		}
 	}
 	return true
+}
+
+// settleCarry clears what a copy cut short left in the folder a move went to,
+// for a copy that will not run again, and returns how many names it kept. A
+// folder that is gone or is not the one the move named is left alone.
+func (e *Engine) settleCarry(s *Session) (int, error) {
+	s.mu.Lock()
+	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
+	fromSeen, toSeen := s.leftInfo, s.carryInfo
+	s.mu.Unlock()
+	if from == "" || to == "" {
+		return 0, nil
+	}
+	temps := e.scratchLedger().Temps(from)
+	if _, err := os.Lstat(temps); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	dst, err := os.OpenRoot(to)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, os.Remove(temps)
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer dst.Close()
+	if _, err := dst.Stat("."); err != nil {
+		return 0, err
+	}
+	if !sameFolder(dst, toSeen, toID) {
+		return 0, os.Remove(temps)
+	}
+	var src *os.Root
+	if r, err := os.OpenRoot(from); err == nil {
+		defer r.Close()
+		if sameFolder(r, fromSeen, fromID) {
+			src = r
+		}
+	}
+	kept, err := store.ClearCarry(src, dst, temps)
+	return len(kept), err
 }
 
 // sameFolder reports whether an open folder is the one a move named: the one

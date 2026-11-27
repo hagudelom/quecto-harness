@@ -592,16 +592,21 @@ function movedText(meta: Record<string, unknown>): string {
   if (typeof meta.error === "string") return `Not moved to ${to}: ${meta.error}`;
   const parts = [`Moved to ${to}`];
   const n = (key: string) => (typeof meta[key] === "number" ? (meta[key] as number) : 0);
+  const interrupted = () => {
+    if (n("interrupted")) parts.push(`kept ${n("interrupted")} left by an interrupted copy`);
+  };
   if (meta.gone === true) {
     parts.push("nothing copied: the folder it came from was gone");
+    interrupted();
   } else if (typeof meta.reason === "string" && meta.reason !== "") {
     parts.push(`nothing copied: ${meta.reason}`);
+    interrupted();
     if (from) parts.push(`the files stay in ${from}`);
   } else if ("copied" in meta) {
     parts.push(`copied ${n("copied")} ${n("copied") === 1 ? "file" : "files"}`);
     if (n("there")) parts.push(`kept ${n("there")} the folder already had`);
     if (n("failed")) parts.push(`${n("failed")} could not be copied`);
-    if (n("interrupted")) parts.push(`kept ${n("interrupted")} left by an interrupted copy`);
+    interrupted();
     if (n("attrs")) parts.push(`${n("attrs")} copied without their extended attributes`);
     if (n("held")) parts.push(`left ${n("held")} links or repository folders`);
     if (n("dependencies")) parts.push(`left ${n("dependencies")} dependency folders`);

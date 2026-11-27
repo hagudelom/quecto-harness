@@ -429,6 +429,13 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	return c, err
 }
 
+// ClearCarry removes what a copy cut short left in to and returns the names it
+// kept, as CarryRoots does first. from is nil when the folder copied from is
+// gone, and then a half-written file is kept.
+func ClearCarry(from, to *os.Root, temps string) ([]string, error) {
+	return clearTemps(from, to, temps)
+}
+
 // tempEntry is one line of a copy's list of names. A temporary file has its
 // identity; a final name written in place, when links are not supported, is
 // Partial until a later line marks it Done.
@@ -526,6 +533,10 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 			continue
 		}
 		if e.Partial && !matchesCopyPrefix(from, to, e.Name, info) {
+			// With nothing to check it against it may still be half written.
+			if from == nil {
+				kept = append(kept, e.Name)
+			}
 			continue
 		}
 		if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {

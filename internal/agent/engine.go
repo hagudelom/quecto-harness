@@ -929,6 +929,14 @@ func (e *Engine) Delete(id string) error {
 	if err != nil {
 		return err
 	}
+	// A copy cut short does not run again once the conversation is gone.
+	if _, err := e.settleCarry(s); err != nil {
+		release(family)
+		s.mu.Lock()
+		to := s.CarryTo
+		s.mu.Unlock()
+		return fmt.Errorf("Remove what an interrupted copy left in %s, then delete again: %w", to, err)
+	}
 	project, scratch := s.Where()
 	ordered := false
 	if scratch && s.Parent == "" {
