@@ -222,11 +222,14 @@ func TestManagerClose(t *testing.T) {
 
 func TestManagerProbe(t *testing.T) {
 	m := newTestManager(t, fakeServer("fake"))
+	if stateOf(m, "fake").Listed {
+		t.Fatal("a server never listed reads as listed")
+	}
 	info, tools, notes, err := m.Probe(context.Background(), fakeServer("fake"), "")
 	if err != nil || info.Name != "fake" || len(tools) != 4 || len(notes) != 3 {
 		t.Fatalf("probe = %+v %d %q %v", info, len(tools), notes, err)
 	}
-	if st := stateOf(m, "fake"); st.State != StateIdle || len(st.Tools) != 4 {
+	if st := stateOf(m, "fake"); st.State != StateIdle || len(st.Tools) != 4 || !st.Listed {
 		t.Fatalf("probe should fill the list and leave nothing running: %+v", st)
 	}
 }

@@ -247,11 +247,13 @@ export interface McpServer {
   error: string;
   /** What the server listed last, by name. */
   tools: string[];
+  /** Whether that list is known, even when it is empty. */
+  listed: boolean;
   running: number;
 }
 
 /** The fields of a server the dialog writes. */
-export type McpServerRecord = Omit<McpServer, "problem" | "state" | "error" | "tools" | "running">;
+export type McpServerRecord = Omit<McpServer, "problem" | "state" | "error" | "tools" | "listed" | "running">;
 
 /** The answer to the Test button. A failure is reported here rather than
     thrown, so the form can draw it. */

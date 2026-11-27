@@ -304,7 +304,7 @@
   /** Whether a list of the server's tools is known, even an empty one. */
   const listed = $derived.by(() => {
     const p: McpProbe | null = probe;
-    return (!!p?.ok && !!p.tools) || !!stored?.tools.length || stored?.state === "running";
+    return (!!p?.ok && !!p.tools) || !!stored?.listed;
   });
 
   /** The offered tools, and those of them that run without asking. Before any

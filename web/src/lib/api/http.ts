@@ -2019,6 +2019,7 @@ function toMcp(w: Partial<McpServer>): McpServer {
     state: w.state ?? "idle",
     error: w.error ?? "",
     tools: w.tools ?? [],
+    listed: w.listed ?? false,
     running: w.running ?? 0,
   };
 }

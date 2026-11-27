@@ -499,11 +499,13 @@ func (in *instance) stop() {
 
 // ServerStatus is one server as the settings page shows it.
 type ServerStatus struct {
-	Name    string   `json:"name"`
-	State   State    `json:"state"`
-	Error   string   `json:"error,omitempty"`
-	Tools   []string `json:"tools"`
-	Running int      `json:"running"`
+	Name  string   `json:"name"`
+	State State    `json:"state"`
+	Error string   `json:"error,omitempty"`
+	Tools []string `json:"tools"`
+	// Listed is true once the server's tools are known, even when there are none.
+	Listed  bool `json:"listed"`
+	Running int  `json:"running"`
 }
 
 // Status reports every configured server. A server running in several
@@ -527,8 +529,9 @@ func (m *Manager) Status() []ServerStatus {
 		st := ServerStatus{Name: n, State: StateIdle, Tools: []string{}}
 		tools, ok := known[n]
 		if !ok {
-			tools, _ = m.readCache(n)
+			tools, ok = m.readCache(n)
 		}
+		st.Listed = ok
 		for _, t := range tools {
 			st.Tools = append(st.Tools, t.Name)
 		}

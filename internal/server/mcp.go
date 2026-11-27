@@ -35,6 +35,7 @@ type mcpServerJSON struct {
 	State   string   `json:"state"`
 	Error   string   `json:"error"`
 	Tools   []string `json:"tools"`
+	Listed  bool     `json:"listed"`
 	Running int      `json:"running"`
 }
 
@@ -48,7 +49,7 @@ func toMCPServerJSON(srv config.MCPServer, st mcp.ServerStatus) mcpServerJSON {
 		State: string(mcp.StateIdle), Tools: []string{},
 	}
 	if st.Name != "" {
-		out.State, out.Tools, out.Running = string(st.State), st.Tools, st.Running
+		out.State, out.Tools, out.Listed, out.Running = string(st.State), st.Tools, st.Listed, st.Running
 		if st.Error != "" {
 			out.Error = "The last start failed: " + st.Error
 		}
