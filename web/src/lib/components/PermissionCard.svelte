@@ -107,7 +107,7 @@
   {/if}
 
   {#if item.occupied}
-    <p class="mx-4 mt-1.5 text-[13px] text-muted">This folder is not empty, and the files already in it are kept as they are.</p>
+    <p class="mx-4 mt-1.5 text-[13px] text-muted">This folder is not empty. The conversation's files will be copied into it, and the files already there are kept as they are.</p>
   {/if}
 
   {#if picking}
