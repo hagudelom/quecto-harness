@@ -608,6 +608,8 @@
           </div>
           {#if tools.length === 0 && listed}
             <p class="text-[12px] text-muted">This server lists no tools.</p>
+          {:else if tools.length === 0 && draft.enabled_tools?.length === 0}
+            <p class="text-[12px] text-muted">Press Test to list what this server offers.</p>
           {:else if tools.length === 0}
             <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
           {:else}
