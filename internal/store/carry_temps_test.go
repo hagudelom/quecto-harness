@@ -560,3 +560,31 @@ func TestAnEditedTemporaryWithoutItsFinalNameGoesToTheTrash(t *testing.T) {
 		t.Fatalf("The trash holds %q", got)
 	}
 }
+
+func TestFailedLinkPreservesWritesThroughAnOpenFile(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "source")
+	var opened *os.File
+	saved := linkFile
+	t.Cleanup(func() { linkFile = saved })
+	linkFile = func(r *os.Root, tmp, rel string) error {
+		var err error
+		opened, err = r.OpenFile(tmp, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { opened.Close() })
+		return os.ErrPermission
+	}
+	carryWith(t, src, dst, filepath.Join(t.TempDir(), "carry"))
+	if opened == nil {
+		t.Fatal("The copy did not reach the link")
+	}
+	if _, err := opened.WriteAt([]byte("edited"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := trashedFile(t, home, "note"); got != "edited" {
+		t.Fatalf("Recoverable contents = %q", got)
+	}
+}

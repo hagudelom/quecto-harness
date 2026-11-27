@@ -743,12 +743,11 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	}
 	defer out.Close()
 	var linked string
-	// written is the file as this copy last wrote it.
-	written, _ := out.Stat()
+	var duplicated os.FileInfo
 	defer func() {
 		// Replay needs both names when the completed link could not be recorded.
 		if linked == "" || err == nil {
-			log.discard(to, tmp, out, rel, written)
+			log.discard(to, tmp, out, rel, duplicated)
 		}
 	}()
 	if err := logOpened(log, out, tempEntry{Name: tmp, LinkName: rel}); err != nil {
@@ -756,9 +755,6 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	}
 	limit := min(int64(carryFile), room)
 	n, err := io.Copy(out, io.LimitReader(in, limit+1))
-	if info, statErr := out.Stat(); statErr == nil {
-		written = info
-	}
 	if err == nil && n > limit {
 		err = errTooLarge
 	}
@@ -772,7 +768,11 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	err = linkFile(to, tmp, rel)
 	if err != nil && linkUnsupported(err) {
 		if _, err = out.Seek(0, io.SeekStart); err == nil {
+			before, _ := out.Stat()
 			err = fillNew(to, rel, out, info.Mode().Perm(), log, attrs)
+			if err == nil {
+				duplicated = before
+			}
 		}
 	} else if err == nil {
 		linked = rel
@@ -894,11 +894,9 @@ func sameCopyLink(to *os.Root, name, final string, info os.FileInfo) bool {
 	return err == nil && os.SameFile(info, target)
 }
 
-// discard takes name, which still refers to the open file, out of the
-// destination. A second link to final is removed, and so is a name unchanged
-// since written. Any other goes to the trash. A name holding metadata no other
-// link has, or that cannot be moved, is kept.
-func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, written os.FileInfo) {
+// discard removes a redundant link or an unchanged temporary file duplicated
+// under its final name. A sole file goes to the trash or stays under its name.
+func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, duplicated os.FileInfo) {
 	current, err := to.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
@@ -908,7 +906,7 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 		linked := sameCopyLink(to, name, final, current)
 		attrs := !linked && hasAttrs(file)
 		switch {
-		case linked || !attrs && unchanged(written, current):
+		case linked || !attrs && unchanged(duplicated, current):
 			if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
 				return
 			}
@@ -925,9 +923,8 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err != nil {
 		return err
 	}
-	created, _ := out.Stat()
 	if err := logOpened(log, out, tempEntry{Name: rel, Partial: true}); err != nil {
-		log.discard(to, rel, out, rel, created)
+		log.discard(to, rel, out, rel, nil)
 		out.Close()
 		return err
 	}
