@@ -67,8 +67,8 @@ func TestCarryWithoutHardLinks(t *testing.T) {
 	if left := leftTemps(t, dst); len(left) > 0 {
 		t.Errorf("temporary files are left: %v", left)
 	}
-	if _, err := os.Stat(temps); !os.IsNotExist(err) {
-		t.Errorf("the list of temporary names outlived the copy: %v", err)
+	if names, err := InspectCarry(nil, nil, temps); err != nil || len(names) > 0 {
+		t.Errorf("the list still names %v, %v after the copy", names, err)
 	}
 }
 
@@ -259,5 +259,31 @@ func TestPartialChangesDuringVerificationAreLocal(t *testing.T) {
 				t.Fatalf("Changed partial = %v, %v", got, err)
 			}
 		})
+	}
+}
+
+// A copy run again before its result was saved, as after a crash between
+// the two, counts the files it already copied as copied, not as files the
+// folder already had. A file changed since it was copied is not one of them.
+func TestACopyRunAgainBeforeItsResultIsSavedIsComplete(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(src, "sub"), 0o700)
+	writeFile(t, filepath.Join(src, "a.txt"), "a")
+	writeFile(t, filepath.Join(src, "sub", "b.txt"), "b")
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	if first := carryWith(t, src, dst, temps); first.Copied != 2 || !first.Complete() {
+		t.Fatalf("first copy = %+v", first)
+	}
+	again := carryWith(t, src, dst, temps)
+	if again.Copied != 2 || !again.Complete() {
+		t.Errorf("the copy run again = %+v, want both files copied", again)
+	}
+	replaced := filepath.Join(dst, "a.txt")
+	writeFile(t, replaced+".new", "mine")
+	if err := os.Rename(replaced+".new", replaced); err != nil {
+		t.Fatal(err)
+	}
+	if third := carryWith(t, src, dst, temps); third.Copied != 1 || third.There != 1 {
+		t.Errorf("after a copied file was replaced = %+v, want it counted as there", third)
 	}
 }

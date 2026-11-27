@@ -382,6 +382,10 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	for _, name := range left {
 		unproven[name] = true
 	}
+	copied, err := copiedEntries(temps)
+	if err != nil {
+		return c, err
+	}
 	log, err := openTemps(temps)
 	if err != nil {
 		return c, err
@@ -437,6 +441,18 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		case unproven[rel]:
 			return nil
 		}
+		// A file an earlier run of this copy put in place, still with the
+		// identity it had then, was copied by it.
+		if e, ok := copied[rel]; ok {
+			if info, err := to.Lstat(rel); err == nil && info.Mode().IsRegular() && FileID(info) == e.ID {
+				c.Copied++
+				if e.Attrs {
+					c.Attrs++
+				}
+				total += info.Size()
+				return nil
+			}
+		}
 		n, err := copyOne(from, to, rel, carryTotal-total, log)
 		switch {
 		case errors.Is(err, fs.ErrExist):
@@ -445,11 +461,13 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 			c.Copied++
 			c.Attrs++
 			total += n
+			logCopied(log, to, rel, true)
 		case err != nil:
 			c.Failed++
 		default:
 			c.Copied++
 			total += n
+			logCopied(log, to, rel, false)
 		}
 		return nil
 	})
@@ -482,6 +500,10 @@ type tempEntry struct {
 	Partial bool   `json:"partial,omitempty"`
 	Done    bool   `json:"done,omitempty"`
 	Kept    bool   `json:"kept,omitempty"`
+	// Copied is a final name the copy filled, kept on the list until the
+	// result is saved, so a run again counts it as copied.
+	Copied bool `json:"copied,omitempty"`
+	Attrs  bool `json:"attrs,omitempty"`
 }
 
 // tempLog appends to the list of names a copy makes, each line on disk
@@ -546,7 +568,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
 	}
-	var entries []tempEntry
+	var entries, copied []tempEntry
 	done := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	sc.Buffer(nil, 1<<20)
@@ -554,6 +576,10 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		var e tempEntry
 		// A line cut off by a crash is skipped.
 		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Name == "" {
+			continue
+		}
+		if e.Copied {
+			copied = append(copied, e)
 			continue
 		}
 		if e.Done {
@@ -609,11 +635,16 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	if !clean {
 		return kept, nil
 	}
-	if len(kept) > 0 {
+	if len(kept) > 0 || len(copied) > 0 {
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		for _, name := range kept {
 			if err := enc.Encode(tempEntry{Name: name, Kept: true}); err != nil {
+				return nil, err
+			}
+		}
+		for _, e := range copied {
+			if err := enc.Encode(e); err != nil {
 				return nil, err
 			}
 		}
@@ -754,6 +785,36 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 // errAttrs is a file copied without the extended attributes or resource fork
 // it carries.
 var errAttrs = errors.New("the file's extended attributes were not copied")
+
+// logCopied puts a file copied whole on the list, by its identity. A line
+// that cannot be written only costs a later run the recount.
+func logCopied(log *tempLog, to *os.Root, rel string, attrs bool) {
+	if log == nil {
+		return
+	}
+	if info, err := to.Lstat(rel); err == nil {
+		log.add(tempEntry{Name: rel, ID: FileID(info), Copied: true, Attrs: attrs})
+	}
+}
+
+// copiedEntries reads the files an earlier run of a copy filled, by name.
+func copiedEntries(path string) (map[string]tempEntry, error) {
+	out := map[string]tempEntry{}
+	raw, err := os.ReadFile(path)
+	if path == "" || errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
+	}
+	for line := range bytes.Lines(raw) {
+		var e tempEntry
+		if json.Unmarshal(line, &e) == nil && e.Copied && e.Name != "" && e.ID != "" {
+			out[e.Name] = e
+		}
+	}
+	return out, nil
+}
 
 // logOpened puts a file just created on the list, by its identity.
 func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
