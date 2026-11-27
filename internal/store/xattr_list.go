@@ -10,9 +10,12 @@ import (
 )
 
 // hasAttrs reports whether f carries an extended attribute, a resource fork
-// among them, other than those the system puts on any file it writes. A list
-// that cannot be read counts as one.
+// among them, other than those the system puts on any file it writes, or an
+// access control list. A list that cannot be read counts as one.
 func hasAttrs(f *os.File) bool {
+	if extendedACL(f) {
+		return true
+	}
 	for range 3 {
 		n, err := flistxattr(f.Fd(), nil)
 		if errors.Is(err, syscall.ENOTSUP) {

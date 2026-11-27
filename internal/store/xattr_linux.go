@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 )
@@ -21,3 +22,7 @@ func flistxattr(fd uintptr, buf []byte) (int, error) {
 
 // The destination receives its SELinux label from local policy.
 func systemAttr(name string) bool { return name == "security.selinux" }
+
+// extendedACL is false: Linux keeps an access control list among the extended
+// attributes, which hasAttrs already counts.
+func extendedACL(*os.File) bool { return false }
