@@ -191,13 +191,16 @@ arguments, environment or folder name `{project}`, and keeps it until the harnes
 its launch fields change. A crash or two consecutive session expirations start a retry
 delay of 1, 2, 4, 8, then 30 seconds. A successful live list or tool call clears the
 failure count. Connecting, using a cached list, or receiving a JSON-RPC error leaves it
-in place. Shared servers cache their last tool list in `mcp/<server>.json`. Servers that
+in place. Shared servers cache their last tool list in `mcp/~<hex server name>.json`. Servers that
 expand `{project}` keep up to 32 turn catalogs per server, each named with the project
-path's SHA-256 digest. Settings retains the last project listing or probe separately and
+path's SHA-256 digest. A disk read refreshes a turn catalog’s eviction time. Settings retains the latest successful listing or probe separately and
 records the project that supplied it. A successful empty list counts as a listing.
 Each turn catalog belongs to the transport, command, arguments, environment, working folder,
 URL and headers that produced it. Changing those settings discards the list. A disk cache
 without a matching launch fingerprint is ignored until a live list succeeds.
+Disk catalogs require a private key, an owner-controlled directory and a volume that
+enforces ownership. Other volumes use the current process’s tool lists. Unrecognized
+catalog files for removed servers are logged with their paths for manual inspection.
 `notifications/tools/list_changed` requests a fresh list on the next turn. Server stderr
 goes to `log/mcp-<server>.log`.
 

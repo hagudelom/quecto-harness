@@ -61,6 +61,7 @@ type Manager struct {
 	version  string
 
 	readFile         func(string) ([]byte, error)
+	linkKey          func(string, string) error
 	maintenance      sync.Once
 	keyMu            sync.Mutex
 	catalogKey       []byte
@@ -104,7 +105,7 @@ type instance struct {
 // logDir. Initial configuration cleans obsolete entries in an existing cache.
 func NewManager(cacheDir, logDir, version string) *Manager {
 	return &Manager{
-		cacheDir: cacheDir, logDir: logDir, version: version, readFile: os.ReadFile,
+		cacheDir: cacheDir, logDir: logDir, version: version, readFile: os.ReadFile, linkKey: os.Link,
 		servers: map[string]Server{}, inst: map[instKey]*instance{},
 		tools: map[instKey][]Tool{}, dirty: map[instKey]bool{}, generation: map[instKey]uint64{}, probed: map[string]catalogView{},
 	}
@@ -356,12 +357,9 @@ func (m *Manager) publishList(in *instance, tools []Tool, generation uint64) err
 	if tmp != "" {
 		defer os.Remove(tmp)
 	}
-	var status string
-	if in.srv.PerProject() {
-		status = m.prepareCache(in.srv, in.key, tools)
-		if status != "" {
-			defer os.Remove(status)
-		}
+	status := m.prepareCache(in.srv, in.key, tools)
+	if status != "" {
+		defer os.Remove(status)
 	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
@@ -376,9 +374,7 @@ func (m *Manager) publishList(in *instance, tools []Tool, generation uint64) err
 	}
 	m.tools[in.key] = tools
 	delete(m.dirty, in.key)
-	if in.srv.PerProject() {
-		m.probed[in.key.server] = catalogView{Project: in.key.project, Tools: tools}
-	}
+	m.probed[in.key.server] = catalogView{Project: in.key.project, Tools: tools}
 	published := tmp != "" && os.Rename(tmp, m.catalogPath(in.key)) == nil
 	if status != "" {
 		_ = os.Rename(status, m.statusPath(in.key.server))
@@ -440,8 +436,28 @@ func (m *Manager) cacheKey() []byte {
 
 // loadCacheKey publishes a complete private key before another process can read it.
 func (m *Manager) loadCacheKey() ([]byte, error) {
+	if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
+		return nil, err
+	}
+	if err := checkCatalogVolume(m.cacheDir); err != nil {
+		return nil, err
+	}
+	dir, err := os.Stat(m.cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	if !catalogOwned(dir) || dir.Mode().Perm()&0022 != 0 {
+		return nil, errors.New("catalog directory must be owned by this account and writable only by it")
+	}
 	path := filepath.Join(m.cacheDir, ".catalog-key")
 	read := func() ([]byte, error) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || !catalogOwned(info) || info.Mode().Perm()&0077 != 0 {
+			return nil, errors.New("catalog key is not private to this account")
+		}
 		key, err := m.readFile(path)
 		if err == nil && len(key) != 32 {
 			return nil, errors.New("invalid catalog key")
@@ -451,9 +467,6 @@ func (m *Manager) loadCacheKey() ([]byte, error) {
 	if key, err := read(); !errors.Is(err, os.ErrNotExist) {
 		return key, err
 	}
-	if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
-		return nil, err
-	}
 	key := make([]byte, 32)
 	rand.Read(key)
 	tmp, err := stageFile(m.cacheDir, key)
@@ -461,7 +474,7 @@ func (m *Manager) loadCacheKey() ([]byte, error) {
 		return nil, err
 	}
 	defer os.Remove(tmp)
-	if err := os.Link(tmp, path); err == nil {
+	if err := m.linkKey(tmp, path); err == nil {
 		return key, nil
 	} else if errors.Is(err, os.ErrExist) {
 		return read()
@@ -500,12 +513,14 @@ func (m *Manager) launchDigest(s Server, k instKey) string {
 	return fmt.Sprintf("%x", mac.Sum(nil))
 }
 
-func (m *Manager) cachePath(server string) string { return filepath.Join(m.cacheDir, server+".json") }
+func (m *Manager) cachePath(server string) string {
+	return filepath.Join(m.cacheDir, catalogStem(server)+".json")
+}
 func (m *Manager) catalogPath(k instKey) string {
 	if k.project == "" {
 		return m.cachePath(k.server)
 	}
-	return m.cachePath(fmt.Sprintf("%s.%x", k.server, sha256.Sum256([]byte(k.project))))
+	return filepath.Join(m.cacheDir, fmt.Sprintf("%s.%x.json", catalogStem(k.server), sha256.Sum256([]byte(k.project))))
 }
 
 func (m *Manager) readCache(s Server, k instKey) ([]Tool, bool) {
@@ -516,6 +531,10 @@ func (m *Manager) readCache(s Server, k instKey) ([]Tool, bool) {
 	if !ok || c.Launch != m.launchDigest(s, k) {
 		return nil, false
 	}
+	if k.project != "" {
+		now := time.Now()
+		_ = os.Chtimes(m.catalogPath(k), now, now)
+	}
 	return c.Tools, true
 }
 
@@ -523,6 +542,12 @@ func stageFile(dir string, data []byte) (string, error) {
 	f, err := os.CreateTemp(dir, fmt.Sprintf(".catalog-%d-*", os.Getpid()))
 	if err != nil {
 		return "", err
+	}
+	info, err := f.Stat()
+	if err != nil || !catalogOwned(info) || info.Mode().Perm()&0077 != 0 {
+		f.Close()
+		os.Remove(f.Name())
+		return "", errors.New("the volume cannot create private catalog files")
 	}
 	_, writeErr := f.Write(data)
 	closeErr := f.Close()
@@ -870,7 +895,7 @@ func (m *Manager) Status(projects ...string) []ServerStatus {
 	missing := map[string]Server{}
 	for _, name := range order {
 		view, ok := m.probed[name]
-		if tools, shared := m.tools[instKey{server: name}]; shared && (!m.servers[name].PerProject() || !ok) {
+		if tools, shared := m.tools[instKey{server: name}]; shared && !ok {
 			view, ok = catalogView{Tools: tools}, true
 		}
 		if ok {

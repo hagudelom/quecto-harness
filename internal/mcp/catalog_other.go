@@ -11,3 +11,6 @@ import (
 func catalogProcessGone(pid int) bool { return false }
 
 func lockCatalogKey(file *os.File) error { return errors.ErrUnsupported }
+
+func checkCatalogVolume(string) error { return errors.ErrUnsupported }
+func catalogOwned(os.FileInfo) bool   { return false }

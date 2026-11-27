@@ -35,3 +35,8 @@ func catalogProcessGone(pid int) bool {
 func lockCatalogKey(file *os.File) error {
 	return syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
 }
+
+func catalogOwned(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == uint32(os.Geteuid())
+}
