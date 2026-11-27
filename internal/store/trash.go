@@ -125,9 +125,8 @@ func (c trashCan) put(path, id, origin string, dir bool) (string, error) {
 var beforeRename = func(path string) {}
 
 // movedWhole checks that the entry renamed from path to dest has identity id.
-// Another entry renamed in its place goes back under path, and the rename
-// counts as refused. A destination that cannot be read, or another entry that
-// cannot go back, is an UncheckedMove.
+// Another entry goes back under path and the rename counts as refused; an
+// unreadable destination, or an entry that cannot go back, is an UncheckedMove.
 func movedWhole(path, dest, id string, dir bool, release func()) error {
 	info, err := lstatMoved(dest)
 	if err != nil {

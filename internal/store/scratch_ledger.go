@@ -557,9 +557,8 @@ func (l *ScratchLedger) prepareTrash(order RemovalOrder) func(string, string) er
 }
 
 // recordUnchecked records a move into the trash whose result is not known.
-// The order stays: a folder whose place in the trash could not be read is
-// checked again by the next removal, and another entry moved by mistake is
-// named apart, for as long as it is in the trash.
+// The order stays for the next removal to check, and another entry moved by
+// mistake gets its own notice while it is in the trash.
 func (l *ScratchLedger) recordUnchecked(order RemovalOrder, move *UncheckedMove) error {
 	failure := TrashFailure{Path: move.Path, Trash: move.Trash, Reason: move.Error()}
 	record, path := trashFailureRecord{Order: order, Failure: failure}, l.failurePath(order.Folder)
@@ -856,10 +855,9 @@ func (l *ScratchLedger) damagedRecord(record trashFailureRecord) string {
 	return ""
 }
 
-// standing is the notice a readable failure record gives while the folder it
-// names is where the record says. A folder whose owner record or order was
-// removed by hand is no longer moved, so it is named as kept; an order that a
-// settled notice could not withdraw is named as the record to remove.
+// standing is the notice a readable failure record gives while its folder is
+// where it says. A folder whose owner record or order was removed is kept, and
+// an order a settled notice could not withdraw is the record to remove.
 func (l *ScratchLedger) standing(record trashFailureRecord) *TrashFailure {
 	folder, path := record.Order.Folder, record.Failure.Path
 	if record.Failure.Waiting && record.Failure.Trash != "" {

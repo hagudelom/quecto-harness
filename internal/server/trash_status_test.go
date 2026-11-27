@@ -151,9 +151,8 @@ func TestStorageTracksRefusedDeferredTrashUntilResolution(t *testing.T) {
 	}
 }
 
-// A retained folder whose owner record or removal order cannot be read is
-// listed with that record. One whose failure record cannot be read is not
-// listed, since the next sweep writes it again.
+// A retained folder whose owner record, removal order or notice cannot be read
+// is listed with that record.
 func TestStorageNamesTheDamagedRecordOfARetainedFolder(t *testing.T) {
 	unavailableTrash(t)
 	for _, suffix := range []string{".trash-failure.json", ".owner.json", ".remove.json"} {

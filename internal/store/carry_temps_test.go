@@ -85,10 +85,9 @@ func TestCarryWithoutHardLinks(t *testing.T) {
 	}
 }
 
-// A copy cut short leaves its temporary files and a half-written file in the
-// destination. The next run removes exactly those it recorded, and leaves a
-// person's own file of the same shape, or one whose identity is not the
-// recorded one.
+// The run after a copy cut short clears exactly the temporary and half-written
+// files it recorded, and leaves a person's own file of the same shape or one
+// whose identity is not the recorded one.
 func TestCarryRemovesTheTempsOfACopyCutShort(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(src, "half.txt"), "whole")
@@ -193,10 +192,9 @@ func TestAPartialWhoseSourceChangedIsInterrupted(t *testing.T) {
 	}
 }
 
-// On a volume where a file's identity changes once data is written to it, as
-// on FAT and exFAT, the names a copy cut short left no longer match the list.
-// They are kept and counted as left by an interrupted copy, never as files
-// the folder already had.
+// Where a file's identity changes once data is written, as on FAT and exFAT,
+// names a copy cut short left no longer match the list; they are kept and
+// counted as interrupted, never as files the folder already had.
 func TestAnInterruptedCopyWhoseMakerIsUnknownIsKept(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(src, "half.txt"), "whole")

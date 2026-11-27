@@ -34,10 +34,9 @@ func TestMintScratchMakesAPrivateFolder(t *testing.T) {
 	}
 }
 
-// A sweep moves a folder to the trash only on a removal order bound to the record made
-// with the folder, once its wait is over and while nothing in it changed. A
-// folder with no record, no order, an unreadable or mismatched one, or that a
-// session claims, is kept.
+// A sweep trashes a folder only on an order bound to its owner record, after
+// its wait and while nothing in it changed. A folder with no record or order,
+// an unreadable or mismatched one, or that a session claims, is kept.
 func TestSweepTakesOnlyOrderedFolders(t *testing.T) {
 	root, state, dest := t.TempDir(), t.TempDir(), t.TempDir()
 	l := NewScratchLedger(state, root, "1:1")

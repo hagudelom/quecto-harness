@@ -270,11 +270,9 @@ func CarryScratch(src, dst string) (Carried, error) {
 	return CarryRoots(from, to, "")
 }
 
-// CarryRoots is CarryScratch between two folders already open, so a caller
-// that checked which folders they are copies between those very ones. temps
-// is a file outside both that lists the names the copy makes in to before
-// they are final; empty keeps no list. A list left by a copy cut short is
-// cleared first.
+// CarryRoots is CarryScratch between two folders already open. temps is a
+// file outside both listing the names the copy makes in to before they are
+// final, empty for none; a list left by a copy cut short is cleared first.
 func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	var c Carried
 	left, err := clearTemps(from, to, temps)
@@ -989,11 +987,9 @@ func linkedTo(to *os.Root, final string, info os.FileInfo) bool {
 	return err == nil && hasOtherLinks(info) && os.SameFile(info, target)
 }
 
-// discard takes name, which still refers to the open file, out of the
-// destination. A second link to final, or a file whose bytes copied reports
-// held elsewhere, is unlinked once dropName has it under a private name. Any
-// other goes to the trash. A name holding metadata no other link has, or that
-// cannot be moved, is kept.
+// discard takes name, still the open file, out of the destination: unlinked
+// through dropName when it is a second link of final or copied finds its bytes
+// held elsewhere, else trashed, else kept when it holds metadata or cannot move.
 func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, copied func(*os.Root, string) bool) {
 	opened, statErr := file.Stat()
 	attrs := hasAttrs(file)
