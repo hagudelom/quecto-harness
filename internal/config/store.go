@@ -260,7 +260,7 @@ func (s *Store) AddProject(path string) (Config, error) {
 	if err != nil {
 		return s.Config(), err
 	}
-	if inScratch(s.paths.Scratch, real) {
+	if ContainsDirectory(s.paths.Scratch, real) {
 		return s.Config(), fmt.Errorf("%s is in the folder the harness keeps for conversations without a project, so it cannot be a project. Choose a folder outside it", real)
 	}
 	s.mu.Lock()
@@ -490,10 +490,33 @@ func (s *Store) nameIsFree(name, own string) error {
 	return nil
 }
 
-// inScratch reports whether a resolved folder is the scratch root or lies in
-// it. A folder kept there is swept away once no conversation holds it.
-func inScratch(root, real string) bool {
-	return root != "" && (Within(filepath.Clean(root), real) || Within(ResolveLinks(root), real))
+// ContainsDirectory checks membership by path and by the identities of
+// existing ancestors, including on volumes with more than one spelling for a name.
+func ContainsDirectory(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	if Within(root, path) {
+		return true
+	}
+	root, path = ResolveLinks(root), ResolveLinks(path)
+	if Within(root, path) {
+		return true
+	}
+	want, err := os.Stat(root)
+	if err != nil || !want.IsDir() {
+		return false
+	}
+	for {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, want) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
 
 // Within reports whether p is root or lies under it, comparing the paths as

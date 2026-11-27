@@ -71,16 +71,6 @@ func IsScratch(root, dir string) bool {
 	return filepath.Dir(filepath.Clean(dir)) == real && scratchName.MatchString(filepath.Base(dir))
 }
 
-// InScratchRoot reports whether path is root or lies inside it, by name or
-// with the links in either followed.
-func InScratchRoot(root, path string) bool {
-	if root == "" || path == "" {
-		return false
-	}
-	return config.Within(filepath.Clean(root), filepath.Clean(path)) ||
-		config.Within(config.ResolveLinks(root), config.ResolveLinks(path))
-}
-
 // RemoveAside removes the folder dir in root if it has identity id. It is
 // first renamed to the private name aside, which the caller has recorded, so
 // a removal cut short can be finished. A folder that fails the check is kept

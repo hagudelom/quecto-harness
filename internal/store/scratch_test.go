@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
 )
 
 // A scratch folder is new, empty, private and named by its date.
@@ -26,7 +28,7 @@ func TestMintScratchMakesAPrivateFolder(t *testing.T) {
 	if !IsScratch(root, dir) || IsScratch(root, filepath.Join(dir, "sub")) || IsScratch(root, root) {
 		t.Error("IsScratch does not tell the folder itself apart")
 	}
-	if !InScratchRoot(root, filepath.Join(dir, "a")) || InScratchRoot(root, t.TempDir()) {
+	if !config.ContainsDirectory(root, filepath.Join(dir, "a")) || config.ContainsDirectory(root, t.TempDir()) {
 		t.Error("InScratchRoot does not tell the root's contents apart")
 	}
 }

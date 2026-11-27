@@ -294,10 +294,10 @@ func (e *Engine) AdmitFolder(arg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if store.InScratchRoot(e.scratch, real) {
+	if config.ContainsDirectory(e.scratch, real) {
 		return "", fmt.Errorf("%s is in the folder the harness keeps for conversations without a project, so it cannot be used", real)
 	}
-	if home := e.cfg.Paths().Home; store.InScratchRoot(home, real) {
+	if home := e.cfg.Paths().Home; config.ContainsDirectory(home, real) {
 		return "", fmt.Errorf("%s is in the harness state folder, so it cannot be used", real)
 	}
 	return real, nil
@@ -310,15 +310,15 @@ func (e *Engine) AdmitProject(arg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if e.HoldsScratch(real) {
+	if config.ContainsDirectory(real, e.scratch) {
 		return "", fmt.Errorf("%s holds the folders of conversations without a project, so a conversation cannot move to it: choose a folder inside it", real)
 	}
 	return real, nil
 }
 
-// HoldsScratch reports whether dir is the scratch root or a folder above it.
-func (e *Engine) HoldsScratch(dir string) bool {
-	return store.InScratchRoot(dir, e.scratch)
+// OverlapsScratch reports whether a tree contains the scratch root or lies inside it.
+func (e *Engine) OverlapsScratch(dir string) bool {
+	return config.ContainsDirectory(dir, e.scratch) || config.ContainsDirectory(e.scratch, dir)
 }
 
 // directoryRequest builds the card for a directory tool, or reports that the

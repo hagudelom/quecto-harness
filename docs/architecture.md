@@ -209,7 +209,8 @@ accepted.
 **Conversation fence.** A conversation without a project works in its own folder under the
 scratch root. `read`, `read_image`, `grep`, `write` and `edit` refuse a path in another
 conversation's scratch folder, and the file panel, the file viewer and `@` mentions leave
-those folders out. The Git panel refuses a repository whose tree holds the scratch root.
+those folders out. The Git panel refuses repositories inside the scratch root and repositories whose tree
+contains it.
 `change_directory` refuses the scratch root and any folder above it; `request_directory`
 refuses only the scratch root and what is in it. `bash`, the background processes it
 starts, and MCP tools are not confined by the fence: a command the permission policy lets
