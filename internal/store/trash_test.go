@@ -664,3 +664,87 @@ func TestRestoringAnAsideChecksWhatTheRenameMoved(t *testing.T) {
 		t.Fatalf("Replacement = %q, %v", got, err)
 	}
 }
+
+func TestKeptFolderRetriesAnUnwrittenNotice(t *testing.T) {
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, t.TempDir(), nil)
+	now := time.Now()
+	if err := l.Order(dir, "s1", RemoveDeleted, "", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	notice := l.failurePath(dir)
+	if err := os.Mkdir(notice, 0700); err != nil {
+		t.Fatal(err)
+	}
+	obstruction := filepath.Join(notice, "occupied")
+	writeFile(t, obstruction, "keep")
+	l.Sweep(nil, now)
+	if _, err := os.Stat(l.orderPath(dir)); err != nil {
+		t.Fatalf("Lost the order before saving the notice: %v", err)
+	}
+	if err := os.Remove(obstruction); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(notice); err != nil {
+		t.Fatal(err)
+	}
+	l.Sweep(nil, now)
+	got, err := l.TrashFailures()
+	if err != nil || len(got) != 1 || !got[0].Kept || got[0].Path != dir {
+		t.Fatalf("Retained folders = %v, %v", got, err)
+	}
+}
+
+func TestStorageIdentifiesUnreadableRecordFields(t *testing.T) {
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, t.TempDir(), nil)
+	_, order, err := l.bound(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.recordTrashFailure(order, dir, errNoTrash)
+	for _, path := range []string{l.ownerPath(dir), l.orderPath(dir)} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{`{"session":42}`, "null", "{}"} {
+			writeFile(t, path, body)
+			got, err := l.TrashFailures()
+			if err != nil || len(got) != 1 || got[0].Record != path || got[0].Path != dir {
+				t.Errorf("%s holding %s: got %v, %v", path, body, got, err)
+			}
+		}
+		writeFile(t, path, string(raw))
+	}
+}
+
+func TestSettledFolderNamesItsDamagedNotice(t *testing.T) {
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, t.TempDir(), nil)
+	now := time.Now()
+	if err := l.Order(dir, "s1", RemoveDeleted, "", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	l.Sweep(nil, now)
+	path := l.failurePath(dir)
+	for _, data := range []string{"{", "null", "{}"} {
+		writeFile(t, path, data)
+		got, err := l.TrashFailures()
+		if err != nil || len(got) != 1 || !got[0].Kept || got[0].Path != dir || got[0].Record != path {
+			t.Fatalf("Retained folders = %v, %v", got, err)
+		}
+	}
+	if err := os.Rename(dir, filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := l.TrashFailures(); err != nil || len(got) != 0 {
+		t.Fatalf("Listed a replacement folder: %v, %v", got, err)
+	}
+}

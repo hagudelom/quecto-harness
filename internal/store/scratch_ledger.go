@@ -495,12 +495,11 @@ func (l *ScratchLedger) recordTrashFailure(order RemovalOrder, path string, err 
 // settleKept withdraws an order that can no longer hold for folder and
 // records why the folder is kept, for as long as its owner record stands.
 func (l *ScratchLedger) settleKept(order RemovalOrder, folder string, cause error) error {
-	if err := l.withdraw(folder); err != nil {
-		return err
-	}
 	failure := TrashFailure{Path: folder, Reason: cause.Error(), Kept: true}
 	if err := writeJSON(l.failurePath(folder), trashFailureRecord{order, failure}); err != nil {
-		log.Printf("Could not record why %s is kept: %v", folder, err)
+		cause = errors.Join(cause, fmt.Errorf("record why %s is kept: %w", folder, err))
+	} else if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		cause = errors.Join(cause, fmt.Errorf("withdraw the order for %s: %w", folder, err))
 	}
 	return &failedTrashMove{failure: failure, cause: cause}
 }
@@ -521,7 +520,10 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 			continue
 		}
 		var record trashFailureRecord
-		if err := readJSON(filepath.Join(l.dir, entry.Name()), &record); err != nil {
+		if err := readJSON(filepath.Join(l.dir, entry.Name()), &record); err != nil || record.Order.Folder == "" || record.Failure.Path == "" {
+			if failure := l.damagedKeptNotice(base); failure != nil {
+				failures = append(failures, *failure)
+			}
 			continue
 		}
 		folder := record.Order.Folder
@@ -557,6 +559,22 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 	return failures, nil
 }
 
+// An active order retries its notice. A settled folder has only its owner
+// record to identify it when the notice is unreadable.
+func (l *ScratchLedger) damagedKeptNotice(base string) *TrashFailure {
+	if _, err := os.Lstat(l.orderPath(base)); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var owner ScratchOwner
+	if err := readJSON(l.ownerPath(base), &owner); err != nil || owner.Store != l.store || owner.Session == "" {
+		return nil
+	}
+	if filepath.Base(owner.Folder) != base || !inRoot(l.root, owner.Folder) || !owner.matchesFolder(owner.Folder) {
+		return nil
+	}
+	return &TrashFailure{Path: owner.Folder, Kept: true, Record: l.failurePath(base), Reason: "its record could not be read"}
+}
+
 // damagedRecord is the owner record or removal order of the folder a failure
 // record names that exists but cannot be read, when that folder is still in
 // place. Empty when there is none.
@@ -568,15 +586,25 @@ func (l *ScratchLedger) damagedRecord(record trashFailureRecord) string {
 	if info, err := os.Lstat(path); err != nil || !isEntry(info, record.Order.ID, true) {
 		return ""
 	}
-	records := []string{l.ownerPath(folder)}
-	if !record.Failure.Kept {
-		records = append(records, l.orderPath(folder))
+	var owner ScratchOwner
+	ownerPath := l.ownerPath(folder)
+	err := readJSON(ownerPath, &owner)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ""
+	case err != nil, owner.Folder == "", owner.Session == "", owner.Store == "", owner.ID == "":
+		return ownerPath
+	case record.Failure.Kept, owner.Folder != folder, owner.Session != record.Order.Session, owner.Store != l.store, owner.ID != record.Order.ID:
+		return ""
 	}
-	for _, name := range records {
-		var v map[string]any
-		if err := readJSON(name, &v); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return name
-		}
+	var order RemovalOrder
+	orderPath := l.orderPath(folder)
+	err = readJSON(orderPath, &order)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ""
+	case err != nil, order.Folder == "", order.Session == "", order.Store == "", order.ID == "", order.Reason == "", order.At.IsZero():
+		return orderPath
 	}
 	return ""
 }
@@ -586,7 +614,7 @@ func (l *ScratchLedger) damagedRecord(record trashFailureRecord) string {
 func (l *ScratchLedger) keptStands(record trashFailureRecord) bool {
 	folder := record.Order.Folder
 	owner, err := l.owner(folder)
-	if err != nil || owner.Store != l.store || owner.ID != record.Order.ID || record.Failure.Path != folder {
+	if err != nil || owner.Store != l.store || owner.ID != record.Order.ID || owner.Session != record.Order.Session || record.Failure.Path != folder {
 		return false
 	}
 	if _, err := os.Lstat(l.orderPath(folder)); !errors.Is(err, fs.ErrNotExist) {
