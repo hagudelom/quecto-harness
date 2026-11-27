@@ -789,6 +789,9 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if err != nil && linkUnsupported(err) {
 		if _, err = out.Seek(0, io.SeekStart); err == nil {
 			err = fillNew(to, rel, out, info.Mode().Perm(), log, attrs, tmp)
+			// No link was made, so the temporary file has only its own name and
+			// a writer holding it open keeps it from being unlinked.
+			copied = func(parent *os.Root, private string) bool { return heldIn(parent, private, from, rel) }
 			if err == nil {
 				copied = func(parent *os.Root, private string) bool { return heldIn(parent, private, to, rel) }
 			}

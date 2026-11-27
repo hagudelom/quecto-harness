@@ -1075,3 +1075,27 @@ func TestAFileThatFailsItsCheckReturnsToItsName(t *testing.T) {
 		t.Fatalf("Private names left = %v", left)
 	}
 }
+
+// On a volume without links, a temporary file left untouched when its final
+// name was taken meanwhile is removed, not trashed, and the other file stays.
+func TestAnUntouchedTemporaryIsRemovedWhenItsFinalNameIsTaken(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "work")
+	saved := linkFile
+	t.Cleanup(func() { linkFile = saved })
+	linkFile = func(*os.Root, string, string) error {
+		writeFile(t, filepath.Join(dst, "note"), "someone else's")
+		return &os.LinkError{Op: "link", Err: syscall.ENOTSUP}
+	}
+	carryWith(t, src, dst, filepath.Join(t.TempDir(), "carry"))
+	if left := leftTemps(t, dst); len(left) != 0 {
+		t.Fatalf("Temporary files = %v", left)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("The trash holds %d entries", len(entries))
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "note")); err != nil || string(got) != "someone else's" {
+		t.Fatalf("note = %q, %v", got, err)
+	}
+}
