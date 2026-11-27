@@ -395,3 +395,34 @@ func TestManagerKeepsTheWaitAfterALateEndedSession(t *testing.T) {
 		t.Errorf("an initialize went out inside the retry wait")
 	}
 }
+
+// A session that ends on a notification, with no call to renew it, still has
+// the next offer list the tools again.
+func TestManagerListsAgainAfterASessionEndsOnItsOwn(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"a", "b"}
+	m := newTestManager(t, httpServer(srv))
+	ctx := context.Background()
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__a" {
+		t.Fatalf("first offer = %s", wires(offered))
+	}
+	m.mu.Lock()
+	var c *Client
+	for k, in := range m.inst {
+		if k.server == "remote" {
+			in.mu.Lock()
+			c = in.client
+			in.mu.Unlock()
+		}
+	}
+	m.mu.Unlock()
+	if c == nil {
+		t.Fatal("no running client")
+	}
+	forgetSession(h)
+	_ = c.send(ctx, message{Method: "notifications/cancelled", Params: json.RawMessage(`{}`)})
+	waitFor(t, func() bool { return stateOf(m, "remote").State == StateIdle })
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
+		t.Fatalf("offer after the session ended = %s", wires(offered))
+	}
+}

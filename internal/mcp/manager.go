@@ -432,7 +432,7 @@ func (in *instance) ensure(ctx context.Context, m *Manager) (*Client, error) {
 		}
 		in.client, in.state, in.lastErr, in.failures = c, StateRunning, "", 0
 		in.mu.Unlock()
-		go in.watch(c)
+		go in.watch(m, c)
 		return c, nil
 	}
 }
@@ -465,20 +465,25 @@ func (in *instance) start(ctx context.Context, m *Manager) (*Client, error) {
 }
 
 // watch marks the instance failed when its connection ends without being
-// asked to, so the next call starts it again after the backoff.
-func (in *instance) watch(c *Client) {
+// asked to, so the next call starts it again after the backoff. A session the
+// server ended is no failure, and the next offer lists its tools again.
+func (in *instance) watch(m *Manager, c *Client) {
 	<-c.Done()
 	in.mu.Lock()
-	defer in.mu.Unlock()
 	if in.client != c || in.stopping {
+		in.mu.Unlock()
 		return
 	}
 	in.client = nil
 	if c.Expired() {
-		// The server ended the session without failing.
 		in.idle()
+		in.mu.Unlock()
+		m.mu.Lock()
+		m.dirty[in.key.server] = true
+		m.mu.Unlock()
 		return
 	}
+	defer in.mu.Unlock()
 	in.state = StateFailed
 	in.lastErr = "it stopped"
 	if err := c.Err(); err != nil {
