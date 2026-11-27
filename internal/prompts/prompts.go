@@ -209,10 +209,12 @@ func PlanCarried(plan string) string {
 
 // ModePlan is plan mode's rules, carried in the first message sent in it.
 // canAsk and canSearch say whether ask_user_question, write_plan and
-// exit_plan_mode, and web_search, are offered.
-func ModePlan(canAsk, canSearch bool) string {
+// exit_plan_mode, and web_search, are offered; scratch whether the
+// conversation works in a folder the app made for it.
+func ModePlan(canAsk, canSearch, scratch bool) string {
 	var b strings.Builder
-	if err := modePlanTmpl.Execute(&b, struct{ CanAsk, CanSearch bool }{canAsk, canSearch}); err != nil {
+	vars := struct{ CanAsk, CanSearch, Scratch bool }{canAsk, canSearch, scratch}
+	if err := modePlanTmpl.Execute(&b, vars); err != nil {
 		panic("prompts: render mode_plan.md: " + err.Error())
 	}
 	return strings.TrimRight(b.String(), " \t\r\n")

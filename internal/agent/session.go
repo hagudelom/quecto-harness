@@ -787,7 +787,7 @@ func (s *Session) modeAt(tailSeq int, kept bool) config.WorkMode {
 // approved it is not among the ones kept. The caller holds the lock.
 func (s *Session) carryFor(mode config.WorkMode, b brief, tailSeq int, kept bool) string {
 	if mode == config.WorkPlan {
-		return prompts.ModePlan(b.offer.Ask, b.offer.Search)
+		return prompts.ModePlan(b.offer.Ask, b.offer.Search, b.scratch && b.offer.Sends("request_directory"))
 	}
 	if s.Plan == nil {
 		return ""
@@ -811,7 +811,7 @@ func entryMode(e store.Entry) config.WorkMode {
 // modeRules is what the first message sent in a mode carries in front of it.
 func modeRules(m config.WorkMode, b brief) string {
 	if m == config.WorkPlan {
-		return prompts.ModePlan(b.offer.Ask, b.offer.Search)
+		return prompts.ModePlan(b.offer.Ask, b.offer.Search, b.scratch && b.offer.Sends("request_directory"))
 	}
 	return prompts.ModeExecute()
 }

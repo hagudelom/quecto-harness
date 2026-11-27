@@ -344,11 +344,11 @@ func TestPlanModeRulesAreAMessage(t *testing.T) {
 	if strings.Contains(sys, "plan mode") {
 		t.Errorf("the system prompt speaks of plan mode: %q", sys)
 	}
-	rules := ModePlan(true, false)
+	rules := ModePlan(true, false, false)
 	if !strings.Contains(rules, "plan mode") || !strings.Contains(rules, "exit_plan_mode") || !strings.Contains(rules, "write_plan") {
 		t.Errorf("the plan rules are missing: %q", rules)
 	}
-	child := ModePlan(false, false)
+	child := ModePlan(false, false, false)
 	if strings.Contains(child, "exit_plan_mode") || strings.Contains(child, "write_plan") {
 		t.Errorf("a subagent in plan mode is told to submit a plan: %q", child)
 	}
@@ -455,5 +455,16 @@ func TestScratchWithoutAMoveNamesWhoCanMove(t *testing.T) {
 	top := System(SystemVars{Project: "/s", OS: "darwin", Scratch: true})
 	if strings.Contains(top, "launched you") || !strings.Contains(top, "start a conversation in that project") {
 		t.Errorf("a conversation with no launcher is told of one:\n%s", top)
+	}
+}
+
+// Plan mode in a no-folder conversation reads a project through
+// request_directory, since the move waits for the plan's approval.
+func TestPlanModeInScratchReadsThroughAccess(t *testing.T) {
+	if got := ModePlan(true, false, true); !strings.Contains(got, "call request_directory with its absolute path") {
+		t.Errorf("plan mode in a scratch folder does not name request_directory:\n%s", got)
+	}
+	if got := ModePlan(true, false, false); strings.Contains(got, "request_directory") {
+		t.Errorf("plan mode with a project names request_directory:\n%s", got)
 	}
 }
