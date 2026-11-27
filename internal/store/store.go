@@ -319,15 +319,14 @@ func Open(dir string) (*Sessions, error) {
 			s.unread[e.Name()] = true
 			continue
 		}
-		if sess.ID == "" {
-			continue
-		}
 		s.index[sess.ID] = summarise(sess, size)
 	}
 	return s, nil
 }
 
-// readSession reads and decodes one session file, and returns its size.
+// readSession reads and decodes one session file, and returns its size. A
+// record whose id is not the one its file name carries is an error, since it
+// cannot be indexed or loaded under either.
 func readSession(path string) (*Session, int64, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -336,6 +335,9 @@ func readSession(path string) (*Session, int64, error) {
 	var sess Session
 	if err := json.Unmarshal(raw, &sess); err != nil {
 		return nil, 0, err
+	}
+	if sess.ID+".json" != filepath.Base(path) {
+		return nil, 0, fmt.Errorf("the record names session %q, not the one its file name carries", sess.ID)
 	}
 	return &sess, int64(len(raw)), nil
 }
@@ -394,7 +396,7 @@ func (s *Sessions) Unread() []string {
 func (s *Sessions) RequireRead() error {
 	s.Reread()
 	if unread := s.Unread(); len(unread) > 0 {
-		return fmt.Errorf("A session file cannot be read (%s): fix its permissions or remove it, then try again", strings.Join(unread, ", "))
+		return fmt.Errorf("A session file cannot be read or does not name its own session (%s): fix it or remove it, then try again", strings.Join(unread, ", "))
 	}
 	return nil
 }
@@ -413,7 +415,7 @@ func (s *Sessions) Reread() {
 			s.mu.Unlock()
 			continue
 		}
-		if err != nil || sess.ID == "" {
+		if err != nil {
 			continue
 		}
 		// A save or a delete since the read settled the file, and what was

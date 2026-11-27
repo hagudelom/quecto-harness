@@ -449,3 +449,29 @@ func TestListIsNewestFirst(t *testing.T) {
 		t.Errorf("the reopened store lists %v, want the newest-first order %v", got, want)
 	}
 }
+
+// A file that parses but does not name its own session cannot be indexed, so
+// it is held unread, at open and when read again, and blocks what an unread
+// file blocks.
+func TestARecordWithoutItsOwnIDIsUnread(t *testing.T) {
+	for _, body := range []string{`{}`, `{"id":"sess_bbbbbbbbbbbbbbbb","project":"/p"}`} {
+		dir := t.TempDir()
+		name := "sess_aaaaaaaaaaaaaaaa.json"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.Claims(); ok {
+			t.Errorf("%s: claims are reported complete", body)
+		}
+		if err := s.RequireRead(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: RequireRead = %v, want it to name %s", body, err, name)
+		}
+		if s.Has("sess_bbbbbbbbbbbbbbbb") {
+			t.Errorf("%s: a record was indexed under an id that is not its file's", body)
+		}
+	}
+}
