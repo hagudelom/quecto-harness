@@ -76,6 +76,11 @@ func IsScratch(root, dir string) bool {
 // a removal cut short can be finished. A folder that fails the check is kept
 // under the private name.
 func RemoveAside(root, dir, id, aside string) error {
+	return (RemovalOrder{Folder: dir, ID: id, Aside: aside}).removeAside(root)
+}
+
+func (order RemovalOrder) removeAside(root string) error {
+	dir, id, aside := order.Folder, order.ID, order.Aside
 	if !inRoot(root, dir) {
 		return fmt.Errorf("%s is not in %s", dir, root)
 	}
@@ -89,7 +94,7 @@ func RemoveAside(root, dir, id, aside string) error {
 	if err := os.Rename(dir, path); err != nil {
 		return err
 	}
-	err := purge(path, id, nil)
+	err := order.purgeAside(path)
 	if errors.Is(err, errNotTheFolder) {
 		// It stays aside, out of the sweep's reach, rather than go back under a
 		// name something else may hold by now.

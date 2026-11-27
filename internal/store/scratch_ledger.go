@@ -175,22 +175,50 @@ func (o ScratchOwner) matchesFolder(folder string) bool {
 // when its files match the destination. An interrupted removal may have
 // already moved it under the private name in its order.
 func (l *ScratchLedger) KeptCopy(folder string, hold bool) string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	owner, order, err := l.bound(folder)
-	if _, statErr := os.Lstat(folder); errors.Is(statErr, os.ErrNotExist) {
-		if err == nil && removalName.MatchString(order.Aside) && inRoot(l.root, folder) {
-			aside := filepath.Join(filepath.Dir(folder), order.Aside)
-			if owner.matchesFolder(aside) && (hold || order.Reason != RemoveCopied || sameCopy(aside, order.To) != nil) {
-				return aside
-			}
+	for {
+		path, order := l.copyToCheck(folder, hold)
+		if order.Reason == "" {
+			return path
+		}
+		var err error
+		if path == folder {
+			err = order.checkSource(path)
+		} else {
+			err = sameCopy(path, order.To)
+		}
+		// The directory or its order may have changed during the read.
+		current, latest := l.copyToCheck(folder, hold)
+		if latest.Reason == "" {
+			return current
+		}
+		if current != path || latest != order {
+			continue
+		}
+		if err != nil {
+			return path
 		}
 		return ""
 	}
-	if hold || err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(folder) || order.checkSource(folder) != nil {
-		return folder
+}
+
+// copyToCheck returns the source and its current order. An empty order means
+// the path can be reported without comparing any files.
+func (l *ScratchLedger) copyToCheck(folder string, hold bool) (string, RemovalOrder) {
+	owner, order, err := l.bound(folder)
+	path := folder
+	if _, statErr := os.Lstat(folder); errors.Is(statErr, os.ErrNotExist) {
+		if err != nil || !removalName.MatchString(order.Aside) || !inRoot(l.root, folder) {
+			return "", RemovalOrder{}
+		}
+		path = filepath.Join(filepath.Dir(folder), order.Aside)
+		if !owner.matchesFolder(path) {
+			return "", RemovalOrder{}
+		}
 	}
-	return ""
+	if hold || err != nil || order.Reason != RemoveCopied || !owner.matchesFolder(path) {
+		return path, RemovalOrder{}
+	}
+	return path, order
 }
 
 // checkSource verifies that the source is unchanged and its copy still exists.
@@ -274,7 +302,7 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	if err := writeJSON(l.orderPath(folder), order); err != nil {
 		return err
 	}
-	err = RemoveAside(l.root, folder, owner.ID, order.Aside)
+	err = order.removeAside(l.root)
 	if errors.Is(err, errNotTheFolder) {
 		l.Withdraw(folder)
 	}
@@ -303,16 +331,7 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (don
 		}
 		return false, nil
 	}
-	var check func(*os.Root) error
-	if order.Reason == RemoveCopied {
-		check = func(root *os.Root) error {
-			if err := checkCopy(root, order.To); err != nil {
-				return fmt.Errorf("files kept in %s: %v", aside, err)
-			}
-			return nil
-		}
-	}
-	err = purge(aside, owner.ID, check)
+	err = order.purgeAside(aside)
 	if errors.Is(err, errNotTheFolder) {
 		l.Withdraw(owner.Folder)
 		return true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
@@ -322,6 +341,19 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (don
 	}
 	l.Forget(owner.Folder)
 	return true, nil
+}
+
+func (order RemovalOrder) purgeAside(aside string) error {
+	var check func(*os.Root) error
+	if order.Reason == RemoveCopied {
+		check = func(root *os.Root) error {
+			if err := checkCopy(root, order.To); err != nil {
+				return fmt.Errorf("files kept in %s: %v", aside, err)
+			}
+			return nil
+		}
+	}
+	return purge(aside, order.ID, check)
 }
 
 // Sweep removes the folders whose removal orders hold and that no session

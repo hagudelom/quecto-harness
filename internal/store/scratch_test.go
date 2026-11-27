@@ -515,3 +515,61 @@ func TestCopyRequiresItsEmptyDirectories(t *testing.T) {
 		t.Fatal("A missing empty directory matched")
 	}
 }
+
+func TestInitialPurgeChecksTheCopyAfterRename(t *testing.T) {
+	root, dst := t.TempDir(), t.TempDir()
+	dir, err := MintScratch(root, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "note"), "original")
+	writeFile(t, filepath.Join(dst, "note"), "original")
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := RemovalOrder{Folder: dir, ID: FileID(info), Reason: RemoveCopied, To: dst, At: time.Now(), Aside: removalPrefix + "aaaaaaaaaaaa"}
+	if err := order.checkSource(dir); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dst, "note"), "modified")
+	if err := order.removeAside(root); err == nil {
+		t.Fatal("Removed the original after the destination changed")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, order.Aside, "note")); err != nil || string(got) != "original" {
+		t.Fatalf("Retained file = %q, %v", got, err)
+	}
+}
+
+func TestKeptCopyReadsWithoutReservingRemovals(t *testing.T) {
+	root, dst := t.TempDir(), t.TempDir()
+	ledger := NewScratchLedger(t.TempDir(), root, "store")
+	dir, err := MintScratch(root, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "note"), "same")
+	writeFile(t, filepath.Join(dst, "note"), "same")
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Own(dir, "session", info); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Order(dir, "session", RemoveCopied, dst, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	done := make(chan string, 1)
+	go func() { done <- ledger.KeptCopy(dir, false) }()
+	select {
+	case kept := <-done:
+		if kept != "" {
+			t.Fatalf("Matching copy kept in %q", kept)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Checking a copy waited for the removal lock")
+	}
+}
