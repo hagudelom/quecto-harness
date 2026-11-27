@@ -99,10 +99,8 @@ func (s *Store) Notes() []string {
 	return append(append([]string(nil), s.notes...), s.mcpNotes...)
 }
 
-// Update applies fn to a copy, validates it, and persists. The lock is held
-// across the write so two concurrent updates cannot interleave, and the copy
-// replaces the configuration only once it is on disk, so a failed write
-// leaves both as they were.
+// Update applies fn to a copy, validates it, and persists it under the lock.
+// The copy replaces the configuration only once it is on disk.
 func (s *Store) Update(fn func(*Config)) (Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,11 +108,11 @@ func (s *Store) Update(fn func(*Config)) (Config, error) {
 	fn(&next)
 	resolved, notes := next.File().Resolve(Defaults())
 	if err := s.writeConfig(resolved); err != nil {
-		return s.cfg, err
+		return s.cfg.clone(), err
 	}
 	s.cfg = resolved
 	s.notes = notes
-	return s.cfg, nil
+	return s.cfg.clone(), nil
 }
 
 // writeConfig writes c to config.json. The caller holds the lock.

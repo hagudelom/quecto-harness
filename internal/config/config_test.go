@@ -958,3 +958,45 @@ func TestAFailedSaveLeavesTheConfigurationAsItWas(t *testing.T) {
 		t.Errorf("listen = %q, want the update applied", got)
 	}
 }
+
+// What Update returns is a copy, after a write that failed and one that went
+// through: writing into it leaves the store as it was.
+func TestUpdateReturnsACopy(t *testing.T) {
+	home := t.TempDir()
+	p := DiscoverPathsIn(home)
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddProject(home); err != nil {
+		t.Fatal(err)
+	}
+	want := s.Config().Projects[0]
+
+	got, err := s.Update(func(*Config) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Projects[0] = "/elsewhere"
+	if p := s.Config().Projects[0]; p != want {
+		t.Errorf("after a saved update, project = %q, want %q", p, want)
+	}
+
+	if err := os.Remove(p.Config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p.Config, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Update(func(*Config) {})
+	if err == nil {
+		t.Fatal("an update that could not be written reported success")
+	}
+	got.Projects[0] = "/elsewhere"
+	if p := s.Config().Projects[0]; p != want {
+		t.Errorf("after a failed update, project = %q, want %q", p, want)
+	}
+}
