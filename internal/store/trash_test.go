@@ -811,10 +811,82 @@ func TestAForeignEntryLeftInTheTrashIsListed(t *testing.T) {
 	if listed, err := l.TrashFailures(); err != nil || len(listed) != 1 || listed[0] != *failure {
 		t.Fatalf("Storage = %v, %v", listed, err)
 	}
-	if err := os.RemoveAll(failure.Trash); err != nil {
+	if err := os.Rename(failure.Trash, failure.Trash+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(failure.Trash, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if listed, _ := l.TrashFailures(); len(listed) != 0 {
 		t.Fatalf("Storage after the entry left the trash = %v", listed)
+	}
+}
+
+func TestUncheckedTrashSurvivesMissingSourceAndReportsReplacement(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, t.TempDir(), map[string]string{"note": "original"})
+	onLstatMoved(t, func(string) (os.FileInfo, error) { return nil, os.ErrPermission })
+	later := time.Now().Add(8 * 24 * time.Hour)
+	_, err := l.Remove(dir, later)
+	f := RetainedFolder(err)
+	if f == nil || f.Trash == "" {
+		t.Fatal(err)
+	}
+	if l.Missing(dir) {
+		t.Error("Unverified move reported as missing")
+	}
+	l.ForgetMissing(dir, "s1")
+	if err := os.Rename(f.Trash, f.Trash+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.Trash, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lstatMoved = os.Lstat
+	l.Sweep(nil, later)
+	got, err := l.TrashFailures()
+	if err != nil || len(got) != 1 || !got[0].Waiting || got[0].Trash != f.Trash || !strings.Contains(got[0].Reason, "another entry") {
+		t.Fatalf("Storage after replacement = %+v, %v", got, err)
+	}
+}
+
+func TestRemovalNeedsARecordOfItsTrashDestination(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, t.TempDir(), map[string]string{"note": "original"})
+	if err := os.Mkdir(l.failurePath(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Remove(dir, time.Now().Add(8*24*time.Hour)); err == nil {
+		t.Error("Moved without recording a destination")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "note")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTrashConfirmationCanBeSavedOnTheNextSweep(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, t.TempDir(), map[string]string{"note": "original"})
+	blocked := l.trashedPath(dir)
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(8 * 24 * time.Hour)
+	_, err := l.Remove(dir, later)
+	if f := RetainedFolder(err); f == nil || !f.Waiting || f.Trash == "" {
+		t.Fatalf("Missing confirmation returned %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	l.Sweep(nil, later)
+	if l.Trash(dir) == "" {
+		t.Fatal("The confirmed destination was lost")
 	}
 }

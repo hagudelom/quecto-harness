@@ -225,11 +225,12 @@ its own volume with one rename, never deleted, so open files, modes, attributes,
 forks and access control lists stay with it. macOS uses `~/.Trash` on the home volume and
 `<top>/.Trashes/<uid>` on another. Linux uses the freedesktop home trash, or
 `$topdir/.Trash/$uid` or `$topdir/.Trash-$uid`, and writes the `.trashinfo` record first to
-reserve the name. A volume with no trash the account can use keeps the folder. After the
-rename the entry in the trash is checked again: another entry moved by mistake goes back,
+reserve the name. A volume with no trash the account can use keeps the folder. The ledger saves the source and intended trash path
+before the rename. After the rename the entry in the trash is checked again: another entry moved by mistake goes back,
 and one that cannot go back is recorded with where it is in the trash. A trash entry that
 cannot be read leaves the order waiting, and a later removal settles it once the entry reads
-as the folder. The ledger records where each folder went.
+as the folder. If a later check finds a different entry, Storage names both paths for inspection.
+The ledger records the confirmed destination before clearing the order.
 
 **Retained folders.** The ledger keeps a notice beside the removal order for each folder
 that stays: a refused move, an order waiting for a check (a copy edited in the project, a
@@ -242,7 +243,8 @@ apply. `record` names a ledger record that holds the folder: a damaged owner rec
 or notice, or an order a settled notice could not withdraw. Removing an owner record or an
 order keeps the folder, which is then listed as kept while it is on disk. The
 sweep forgets the records of a listed folder once it is gone, and the notice of another
-entry once it has left the trash.
+entry once it has left the trash. A misplaced project file found during copy cleanup has its
+own notice beside the scratch copy journal. The notice survives completion of the copy.
 
 **Responses.** When deletion removes the session but leaves its folder,
 `DELETE /api/sessions/{id}` returns 200 with that notice. `DELETE /api/projects` deletes the

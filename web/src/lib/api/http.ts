@@ -86,9 +86,13 @@ export class ProjectRemovalError extends ApiError {
 
 function retainedFolders(raw: unknown): TrashFailure[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (f): f is TrashFailure => typeof f?.path === "string" && f.path !== "" && typeof f?.reason === "string",
-  );
+  return raw.flatMap((f) => {
+    if (typeof f?.path !== "string" || !f.path || typeof f.reason !== "string") return [];
+    const out: TrashFailure = { path: f.path, reason: f.reason };
+    for (const key of ["kept", "waiting", "foreign"] as const) if (f[key] === true) out[key] = true;
+    for (const key of ["record", "trash"] as const) if (typeof f[key] === "string" && f[key]) out[key] = f[key];
+    return [out];
+  });
 }
 
 // Server payloads. Every field is optional because a response is a guess
@@ -1546,12 +1550,7 @@ async function created(body: Record<string, unknown>): Promise<Session> {
 class HttpApi implements HarnessApi {
   async trashFailures(): Promise<TrashFailure[]> {
     const result = await call<{ trash_failures?: unknown }>("/storage");
-    return retainedFolders(result.trash_failures).map((f) => {
-      const out: TrashFailure = { path: f.path, reason: f.reason };
-      for (const key of ["kept", "waiting", "foreign"] as const) if (f[key] === true) out[key] = true;
-      for (const key of ["record", "trash"] as const) if (typeof f[key] === "string" && f[key]) out[key] = f[key];
-      return out;
-    });
+    return retainedFolders(result.trash_failures);
   }
 
   async getState(): Promise<State> {
@@ -1809,7 +1808,7 @@ class HttpApi implements HarnessApi {
     const body = told && { kept: told.kept, deferred: told.deferred === true, carry_token: told.carry_token };
     const result = await call<Partial<TrashFailure>>(`/sessions/${encodeURIComponent(id)}`, "DELETE", body);
     summaries.delete(id);
-    return result.path && result.reason ? { path: result.path, reason: result.reason } : null;
+    return retainedFolders([result])[0] ?? null;
   }
 
   async setEffort(id: string, effort: Effort | ""): Promise<void> {

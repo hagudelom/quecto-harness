@@ -50,3 +50,14 @@ test("A project removal that stops partway reports what it deleted", async (t) =
   assert.ok(toasts.items.some((item) => item.path === retained.path));
   assert.ok(requests.some(([method]) => method === "GET"), "the session list was not read again");
 });
+
+test("An unverified move shows the trash path after deleting a project", async (t) => {
+  const { removeProject, toasts } = await loadApp(t);
+  const failure = { ...retained, waiting: true, trash: "/trash/work", reason: "could not verify the entry" };
+  t.mock.method(globalThis, "fetch", async (url, init) =>
+    Response.json(init.method === "DELETE" ? { projects: [], retained_folders: [failure] } : { sessions: [] }),
+  );
+  await removeProject("/project");
+  assert.equal(toasts.items[0].path, failure.path);
+  assert.match(toasts.items[0].text, /Move awaiting verification.*Trash path to check: \/trash\/work/);
+});

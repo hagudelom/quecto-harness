@@ -556,12 +556,18 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		}
 		// A second link goes; a sole one may hold an edit, so it is trashed.
 		if linked {
-			held := func(private string, moved os.FileInfo) bool { return sameCopyLink(to, private, final, moved) }
-			if left, err := dropName(to, e.Name, info, held); left != "" {
+			held := func(parent *os.Root, private string, moved os.FileInfo) bool {
+				return sameCopyLink(parent, private, filepath.Base(final), moved)
+			}
+			save := func(entry tempEntry) error {
+				records = append(records, entry)
+				return writeCarryEntries(path, records)
+			}
+			if left, err := dropName(to, e.Name, info, held, false, save); left != "" {
 				log.Printf("Kept %s, left by an interrupted copy: %v", left, err)
 				kept = append(kept, left)
 			}
-		} else if err := trashLeft(to, e.Name, e.ID, final); err != nil {
+		} else if err := trashLeft(to, e.Name, e.ID, final, path); err != nil {
 			log.Printf("Kept %s, left by an interrupted copy: %v", e.Name, err)
 			kept = append(kept, e.Name)
 		}
@@ -585,14 +591,14 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 
 // trashLeft moves name, a file with identity id that a copy left in to, to
 // the trash under the base of final, or of name when final is empty.
-func trashLeft(to *os.Root, name, id, final string) error {
+func trashLeft(to *os.Root, name, id, final, journal string) error {
 	if final == "" {
 		final = name
 	}
 	path := filepath.Join(to.Name(), name)
 	trash, err := moveFileToTrash(path, id, filepath.Join(to.Name(), final))
 	if err != nil {
-		return err
+		return recordCopyMove(journal, err)
 	}
 	log.Printf("Moved %s, left by an interrupted copy, to the trash as %s", path, trash)
 	return nil
@@ -750,17 +756,18 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	defer out.Close()
 	var linked string
 	// copied is where the bytes of tmp are also held, when that is known.
-	var copied func(private string) bool
+	var copied func(*os.Root, string) bool
 	defer func() {
 		// Replay needs both names when the completed link could not be recorded.
 		if linked == "" || err == nil {
 			log.discard(to, tmp, out, rel, copied)
+		} else {
+			out.Close()
 		}
 	}()
-	copied = func(private string) bool { return heldIn(to, private, from, rel) }
+	copied = func(parent *os.Root, private string) bool { return heldIn(parent, private, from, rel) }
 	if err := logOpened(log, out, tempEntry{Name: tmp, LinkName: rel}); err != nil {
 		return 0, err
 	}
@@ -783,7 +790,7 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 		if _, err = out.Seek(0, io.SeekStart); err == nil {
 			err = fillNew(to, rel, out, info.Mode().Perm(), log, attrs, tmp)
 			if err == nil {
-				copied = func(private string) bool { return heldIn(to, private, to, rel) }
+				copied = func(parent *os.Root, private string) bool { return heldIn(parent, private, to, rel) }
 			}
 		}
 	} else if err == nil {
@@ -911,27 +918,33 @@ func sameCopyLink(to *os.Root, name, final string, info os.FileInfo) bool {
 // held elsewhere, is unlinked once dropName has it under a private name. Any
 // other goes to the trash. A name holding metadata no other link has, or that
 // cannot be moved, is kept.
-func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, copied func(private string) bool) {
+func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string, copied func(*os.Root, string) bool) {
+	opened, statErr := file.Stat()
+	attrs := hasAttrs(file)
+	closeErr := file.Close()
 	current, err := to.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	opened, statErr := file.Stat()
-	if err != nil || statErr != nil || !os.SameFile(current, opened) {
+	if err != nil || closeErr != nil || statErr != nil || !os.SameFile(current, opened) {
 		l.kept = append(l.kept, name)
 		return
 	}
 	linked := sameCopyLink(to, name, final, current)
-	attrs := !linked && hasAttrs(file)
-	var held func(string, os.FileInfo) bool
+	attrs = !linked && attrs
+	var held func(*os.Root, string, os.FileInfo) bool
 	switch {
 	case linked:
-		held = func(private string, moved os.FileInfo) bool { return sameCopyLink(to, private, final, moved) }
+		held = func(parent *os.Root, private string, moved os.FileInfo) bool {
+			return sameCopyLink(parent, private, filepath.Base(final), moved)
+		}
 	case !attrs && copied != nil:
-		held = func(private string, _ os.FileInfo) bool { return copied(private) }
+		held = func(parent *os.Root, private string, moved os.FileInfo) bool {
+			return copied(parent, private) && !carriesMetadata(parent, private, moved)
+		}
 	}
 	if held != nil {
-		left, err := dropName(to, name, current, held)
+		left, err := dropName(to, name, current, held, !linked, l.add)
 		if left == "" {
 			return
 		}
@@ -942,8 +955,12 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 		}
 		name = left
 	}
-	if !attrs {
-		err := trashLeft(to, name, FileID(current), final)
+	if !attrs && !carriesMetadata(to, name, current) {
+		var journal string
+		if l.f != nil {
+			journal = l.f.Name()
+		}
+		err := trashLeft(to, name, FileID(current), final, journal)
 		if err == nil {
 			return
 		}
@@ -955,35 +972,50 @@ func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string,
 // errNotHeld is a file whose bytes are not known to be kept anywhere else.
 var errNotHeld = errors.New("its bytes are not known to be held elsewhere")
 
-// dropName unlinks name, the file info describes, once it is under a fresh
-// private name in its folder, which no path known to anyone else names, and
-// held finds its bytes kept elsewhere from there. Otherwise the file goes back
-// under name, or stays under the private name if name was taken meanwhile.
-// It returns the name the file is left under, empty when it is gone.
-func dropName(to *os.Root, name string, info os.FileInfo, held func(private string, moved os.FileInfo) bool) (string, error) {
-	private := filepath.Join(filepath.Dir(name), ".carry-"+randomHex(6))
-	if _, err := to.Lstat(private); !errors.Is(err, fs.ErrNotExist) {
-		return name, fmt.Errorf("no private name is free beside %s", name)
-	}
-	beforeDrop(name)
-	if err := to.Rename(name, private); err != nil {
+// dropName records a private name before moving a file there to check it.
+// A failed check restores the file if its original name is still free.
+func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, idle bool, save func(tempEntry) error) (string, error) {
+	parent, err := to.OpenRoot(filepath.Dir(name))
+	if err != nil {
 		return name, err
 	}
-	err := errNotHeld
-	if moved, statErr := to.Lstat(private); statErr == nil && os.SameFile(moved, info) && held(private, moved) {
-		if err = to.Remove(private); err == nil {
-			return "", nil
+	defer parent.Close()
+	dir, err := parent.Open(".")
+	if err != nil {
+		return name, err
+	}
+	defer dir.Close()
+	base := filepath.Base(name)
+	tmp := ".carry-" + randomHex(6)
+	private := filepath.Join(filepath.Dir(name), tmp)
+	if err := save(tempEntry{Name: private, Kept: true}); err != nil {
+		return name, err
+	}
+	beforeDrop(name, private)
+	if err := renameNoReplaceAt(int(dir.Fd()), base, tmp); err != nil {
+		return name, err
+	}
+	err = errNotHeld
+	if moved, e := parent.Lstat(tmp); e == nil && os.SameFile(moved, info) && held(parent, tmp, moved) {
+		if now, e := parent.Lstat(tmp); e == nil && unchanged(moved, now) {
+			if idle {
+				err = removeIdle(dir, tmp, now)
+			} else {
+				err = parent.Remove(tmp)
+			}
+			if err == nil {
+				return "", nil
+			}
 		}
 	}
-	if _, statErr := to.Lstat(name); errors.Is(statErr, fs.ErrNotExist) && to.Rename(private, name) == nil {
+	if renameNoReplaceAt(int(dir.Fd()), tmp, base) == nil {
 		return name, err
 	}
 	return private, err
 }
 
-// beforeDrop runs between the last check of a name and its move to a private
-// name. Tests replace it to put another file under the name in between.
-var beforeDrop = func(name string) {}
+// beforeDrop runs after the cleanup name is recorded and before its rename.
+var beforeDrop = func(name, private string) {}
 
 // heldIn reports whether every byte of name in a is, in order, at the start of
 // source in b, with neither file changed while they were read.
@@ -1030,13 +1062,12 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err != nil {
 		return err
 	}
-	var copied func(string) bool
+	var copied func(*os.Root, string) bool
 	if source != "" {
-		copied = func(private string) bool { return heldIn(to, private, to, source) }
+		copied = func(parent *os.Root, private string) bool { return heldIn(parent, private, to, source) }
 	}
 	if err := logOpened(log, out, tempEntry{Name: rel, Partial: true}); err != nil {
 		log.discard(to, rel, out, rel, copied)
-		out.Close()
 		return err
 	}
 	_, err = io.Copy(out, src)
@@ -1052,7 +1083,6 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err != nil {
 		// The name is visible, so it goes only when its bytes are a prefix of source.
 		log.discard(to, rel, out, rel, copied)
-		out.Close()
 		return err
 	}
 	if err := out.Close(); err != nil {

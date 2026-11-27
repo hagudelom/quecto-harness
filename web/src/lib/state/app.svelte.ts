@@ -1,4 +1,5 @@
 import { tick } from "svelte";
+import { notice } from "../storage";
 import { COMPOSE_EVENT } from "../keys";
 import { ApiError, ProjectRemovalError, api } from "../api";
 import { dismissConnectionWarnings, toast } from "./toast.svelte";
@@ -558,7 +559,9 @@ export async function removeProject(path: string): Promise<void> {
 
 function retainedToasts(retained: TrashFailure[]): void {
   for (const failure of retained) {
-    toast(`Session deleted. The folder stayed in place (${failure.reason}).`, "warn", true, failure.path);
+    const status = notice(failure);
+    const detail = failure.trash ? `${status.status} ${status.trash} ${failure.trash}` : `The folder stayed in place (${failure.reason}).`;
+    toast(`Session deleted. ${detail}`, "warn", true, failure.path);
   }
 }
 
@@ -629,7 +632,7 @@ export async function deleteSessionAsked(id: string, scratch: boolean): Promise<
     if (!ok) return;
     try {
       const failure = await api.deleteSession(id, preview);
-      if (failure) toast(`Session deleted. The folder stayed in place (${failure.reason}).`, "warn", true, failure.path);
+      if (failure) retainedToasts([failure]);
       app.error = "";
       if (carry?.recovery) toast(`The recovery list is saved in ${carry.recovery}.`, "ok", true);
     } catch (err) {

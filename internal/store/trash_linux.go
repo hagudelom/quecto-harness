@@ -52,7 +52,11 @@ func homeTrashDevice(dir string, dev uint64) bool {
 
 // The renameat2 system call number is specific to the Linux architecture.
 func renameNoReplace(from, to string) error {
-	const atFDCWD, renameNoreplace = -100, 1
+	return renameNoReplaceAt(-100, from, to)
+}
+
+func renameNoReplaceAt(fd int, from, to string) error {
+	const renameNoreplace = 1
 	var trap uintptr
 	switch runtime.GOARCH {
 	case "amd64":
@@ -74,5 +78,5 @@ func renameNoReplace(from, to string) error {
 	default:
 		return errors.ErrUnsupported
 	}
-	return exclusiveRename(trap, atFDCWD, renameNoreplace, from, to)
+	return exclusiveRename(trap, fd, renameNoreplace, from, to)
 }

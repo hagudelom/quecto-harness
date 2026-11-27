@@ -27,28 +27,33 @@ var errNoTrash = errors.New("its volume has no trash this account can use, so it
 // is relative to top on a volume other than the home one.
 type trashCan struct {
 	files, info, top string
+	prepare          func(path, trash string) error
 }
 
 // TrashScratch moves the named scratch folder to the trash if it still has id.
 func TrashScratch(root, folder, id string) (string, error) {
+	return trashScratch(root, folder, id, nil)
+}
+
+func trashScratch(root, folder, id string, prepare func(string, string) error) (string, error) {
 	if root == "" || !inRoot(root, folder) || !scratchName.MatchString(filepath.Base(folder)) {
 		return "", fmt.Errorf("%s is not a scratch folder in %s", folder, root)
 	}
-	return moveToTrash(folder, id, folder)
+	return trashEntry(folder, id, folder, true, prepare)
 }
 
 // moveToTrash renames the folder with identity id into its own volume's trash.
 // The restore path is origin. The returned path names the folder in the trash.
 func moveToTrash(path, id, origin string) (string, error) {
-	return trashEntry(path, id, origin, true)
+	return trashEntry(path, id, origin, true, nil)
 }
 
 // moveFileToTrash is moveToTrash for a regular file.
 func moveFileToTrash(path, id, origin string) (string, error) {
-	return trashEntry(path, id, origin, false)
+	return trashEntry(path, id, origin, false, nil)
 }
 
-func trashEntry(path, id, origin string, dir bool) (string, error) {
+func trashEntry(path, id, origin string, dir bool, prepare func(string, string) error) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err
@@ -60,6 +65,7 @@ func trashEntry(path, id, origin string, dir bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	can.prepare = prepare
 	return can.put(path, id, origin, dir)
 }
 
@@ -94,6 +100,12 @@ func (c trashCan) put(path, id, origin string, dir bool) (string, error) {
 		info, err := os.Lstat(path)
 		if err == nil && !isEntry(info, id, dir) {
 			err = errNotTheFolder
+		}
+		if err == nil && c.prepare != nil {
+			if err := c.prepare(path, dest); err != nil {
+				release()
+				return "", err
+			}
 		}
 		if err == nil {
 			beforeRename(path)
@@ -130,7 +142,7 @@ func movedWhole(path, dest, id string, dir bool, release func()) error {
 		return nil
 	}
 	if err := renameNoReplace(dest, path); err != nil {
-		return &UncheckedMove{Path: path, Trash: dest, Foreign: true, Err: err}
+		return &UncheckedMove{Path: path, Trash: dest, Foreign: true, observedID: FileID(info), Err: err}
 	}
 	release()
 	return errNotTheFolder
@@ -146,6 +158,7 @@ var lstatMoved = os.Lstat
 type UncheckedMove struct {
 	Path, Trash string
 	Foreign     bool
+	observedID  string
 	Err         error
 }
 

@@ -54,7 +54,11 @@ func syscall_syscall6(fn, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err s
 // renameNoReplace renames from to to in one step that fails with fs.ErrExist
 // when to is taken. An unsupported flag or filesystem leaves both names alone.
 func renameNoReplace(from, to string) error {
-	const atFDCWD, renameExcl = -2, 0x4
+	return renameNoReplaceAt(-2, from, to)
+}
+
+func renameNoReplaceAt(fd int, from, to string) error {
+	const renameExcl = 0x4
 	a, err := syscall.BytePtrFromString(from)
 	if err != nil {
 		return err
@@ -63,10 +67,30 @@ func renameNoReplace(from, to string) error {
 	if err != nil {
 		return err
 	}
-	cwd := uintptr(atFDCWD & 0xffffffff)
+	cwd := uintptr(uint32(fd))
 	_, _, errno := syscall_syscall6(libc_renameatx_np_trampoline_addr, cwd, uintptr(unsafe.Pointer(a)), cwd, uintptr(unsafe.Pointer(b)), renameExcl, 0)
 	if errno != 0 {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
+	}
+	return nil
+}
+
+//go:cgo_import_dynamic libc_unlinkat unlinkat "/usr/lib/libSystem.B.dylib"
+
+func libc_unlinkat_trampoline()
+
+var libc_unlinkat_trampoline_addr uintptr
+
+// AT_NODELETEBUSY leaves a file with open descriptors recoverable.
+func removeIdle(dir *os.File, name string, _ os.FileInfo) error {
+	const atNoDeleteBusy = 0x4000
+	path, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	_, _, errno := syscall_syscall6(libc_unlinkat_trampoline_addr, dir.Fd(), uintptr(unsafe.Pointer(path)), atNoDeleteBusy, 0, 0, 0)
+	if errno != 0 {
+		return errno
 	}
 	return nil
 }

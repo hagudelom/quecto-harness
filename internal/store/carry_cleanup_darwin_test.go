@@ -169,3 +169,26 @@ func TestReplayOfTemporaryLinkWithMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedCopyKeepsAResourceForkAddedDuringCleanup(t *testing.T) {
+	useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "work")
+	from, to := openRoots(t, src, dst)
+	syncHook, dropHook := syncCopy, beforeDrop
+	t.Cleanup(func() { syncCopy = syncHook; beforeDrop = dropHook })
+	syncCopy = func(*os.File) error { return errors.New("copy interrupted") }
+	var fork string
+	beforeDrop = func(name, _ string) {
+		fork = filepath.Join(dst, name, "..namedfork", "rsrc")
+		if err := os.WriteFile(fork, []byte("retained"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := copyOne(from, to, "note", carryFile, &tempLog{}); err == nil {
+		t.Fatal("Expected the copy to fail")
+	}
+	if got, err := os.ReadFile(fork); err != nil || string(got) != "retained" {
+		t.Fatalf("Resource fork holds %q, %v", got, err)
+	}
+}

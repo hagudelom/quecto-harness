@@ -42,16 +42,23 @@ test("Storage says what each kind of notice means", async (t) => {
 
   const damaged = notice({ path: "/b", reason: "permission denied, and its record could not be read", record: "/r" });
   assert.equal(damaged.status, "Move failed (permission denied, and its record could not be read).");
-  assert.match(damaged.record, /remove it to keep the folder/);
+  assert.match(damaged.record, /inspect or repair/);
   assert.equal(damaged.advice, undefined);
 
   const held = notice({ path: "/c", reason: "it changed", kept: true, record: "/order" });
   assert.equal(held.advice, undefined);
   assert.ok(held.record);
 
-  assert.match(notice({ path: "/d", reason: "x", waiting: true, trash: "/t" }).status, /^Not moved yet/);
-  assert.equal(notice({ path: "/d", reason: "x", waiting: true, trash: "/t" }).trash, "It is in the trash at:");
+  assert.match(notice({ path: "/d", reason: "x", waiting: true, trash: "/t" }).status, /^Move awaiting verification/);
+  assert.equal(notice({ path: "/d", reason: "x", waiting: true, trash: "/t" }).trash, "Trash path to check:");
   const foreign = notice({ path: "/e", reason: "x", foreign: true, trash: "/t" });
   assert.match(foreign.status, /^Another entry/);
   assert.equal(foreign.trash, "That entry is now in the trash at:");
+});
+
+test("Deleting a session preserves an unverified trash move", async (t) => {
+  const { api } = await load(t);
+  const failure = { path: "/scratch/work", trash: "/trash/work", waiting: true, reason: "could not verify the entry" };
+  t.mock.method(globalThis, "fetch", () => Response.json(failure));
+  assert.deepEqual(await api.deleteSession("session"), failure);
 });

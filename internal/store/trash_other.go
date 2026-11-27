@@ -14,3 +14,6 @@ func homeTrash() string { return "" }
 func trashOf(string, os.FileInfo) (trashCan, error) { return trashCan{}, errNoTrash }
 
 func renameNoReplace(from, to string) error { return errors.ErrUnsupported }
+
+func renameNoReplaceAt(int, string, string) error    { return errors.ErrUnsupported }
+func removeIdle(*os.File, string, os.FileInfo) error { return errors.ErrUnsupported }

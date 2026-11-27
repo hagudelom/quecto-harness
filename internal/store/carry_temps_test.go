@@ -693,7 +693,7 @@ func TestARedundantNameReplacedBeforeItsRemovalIsKept(t *testing.T) {
 	temps := journal(t, tempEntry{Name: filepath.Base(tmp), ID: fileID(t, tmp), LinkName: "note"})
 	saved := beforeDrop
 	t.Cleanup(func() { beforeDrop = saved })
-	beforeDrop = func(string) {
+	beforeDrop = func(string, string) {
 		if err := os.Remove(tmp); err != nil {
 			t.Fatal(err)
 		}
@@ -706,5 +706,137 @@ func TestARedundantNameReplacedBeforeItsRemovalIsKept(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dst, kept[0])); err != nil || string(got) != "someone else's file" {
 		t.Fatalf("%s holds %q, %v", kept[0], got, err)
+	}
+}
+
+func TestFailedSyncKeepsWritesThroughAnOpenFile(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "source")
+	from, to := openRoots(t, src, dst)
+	saved := syncCopy
+	t.Cleanup(func() { syncCopy = saved })
+	var writer *os.File
+	syncCopy = func(out *os.File) error {
+		var err error
+		writer, err = os.OpenFile(out.Name(), os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { writer.Close() })
+		return syscall.EIO
+	}
+	if _, err := copyOne(from, to, "note", carryFile, &tempLog{}); !errors.Is(err, syscall.EIO) {
+		t.Fatal(err)
+	}
+	if _, err := writer.WriteAt([]byte("edited"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := trashedFile(t, home, "note"); got != "edited" {
+		t.Fatalf("Trash holds %q", got)
+	}
+}
+
+func TestCleanupPreservesAnOccupiedPrivateName(t *testing.T) {
+	_, to := openRoots(t, t.TempDir(), t.TempDir())
+	writeFile(t, filepath.Join(to.Name(), "note"), "original")
+	info, err := to.Stat("note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := beforeDrop
+	t.Cleanup(func() { beforeDrop = hook })
+	var occupied string
+	beforeDrop = func(_, private string) { occupied = private; writeFile(t, filepath.Join(to.Name(), private), "other") }
+	left, err := dropName(to, "note", info, func(*os.Root, string, os.FileInfo) bool { return true }, false, (&tempLog{}).add)
+	if left != "note" || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("Left %q, %v", left, err)
+	}
+	for name, want := range map[string]string{"note": "original", occupied: "other"} {
+		got, err := to.ReadFile(name)
+		if err != nil || string(got) != want {
+			t.Fatalf("%s holds %q, %v", name, got, err)
+		}
+	}
+}
+
+func TestAnInterruptedCleanupNamesItsPrivateFile(t *testing.T) {
+	_, to := openRoots(t, t.TempDir(), t.TempDir())
+	writeFile(t, filepath.Join(to.Name(), "note"), "work")
+	info, err := to.Stat("note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "carry")
+	log, err := openTemps(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.f.Close()
+	var private string
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		dropName(to, "note", info, func(_ *os.Root, name string, _ os.FileInfo) bool {
+			private = name
+			runtime.Goexit()
+			return false
+		}, false, log.add)
+	}()
+	<-stopped
+	if private == "" {
+		t.Fatal("Cleanup did not reach the private name")
+	}
+	names, err := ClearCarry(nil, to, path)
+	if err != nil || len(names) != 1 || names[0] != private {
+		t.Fatalf("Recovery = %v, %v", names, err)
+	}
+	if got, err := to.ReadFile(private); err != nil || string(got) != "work" {
+		t.Fatalf("Recovered %q, %v", got, err)
+	}
+}
+
+func TestStorageNamesForeignProjectFilesMovedDuringCopyCleanup(t *testing.T) {
+	useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	ledger := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, ledger, root, dst, nil)
+	from, to := openRoots(t, dir, dst)
+	path := ledger.Temps(dir)
+	var records []tempEntry
+	for _, name := range []string{".carry-aaaaaaaaaaaa", ".carry-bbbbbbbbbbbb"} {
+		file := filepath.Join(dst, name)
+		writeFile(t, file, "partial")
+		records = append(records, tempEntry{Name: name, ID: fileID(t, file), LinkName: name + "-final"})
+	}
+	if err := writeCarryEntries(path, records); err != nil {
+		t.Fatal(err)
+	}
+	var current string
+	onRename(t, func(path string) {
+		current = path
+		if err := os.Rename(path, path+"-aside"); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, "foreign")
+	})
+	onLstatMoved(t, func(path string) (os.FileInfo, error) {
+		writeFile(t, current, "occupied")
+		return os.Lstat(path)
+	})
+	if _, err := ClearCarry(from, to, path); err != nil {
+		t.Fatal(err)
+	}
+	notices, err := ledger.TrashFailures()
+	if err != nil || len(notices) != len(records) {
+		t.Fatalf("Storage = %+v, %v", notices, err)
+	}
+	for _, f := range notices {
+		if !f.Foreign || filepath.Dir(f.Path) != dst {
+			t.Fatalf("Unexpected notice %+v", f)
+		}
+		if got, err := os.ReadFile(f.Trash); err != nil || string(got) != "foreign" {
+			t.Fatalf("Trash holds %q, %v", got, err)
+		}
 	}
 }

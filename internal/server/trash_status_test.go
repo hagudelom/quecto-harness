@@ -188,17 +188,14 @@ func TestStorageNamesTheDamagedRecordOfARetainedFolder(t *testing.T) {
 				byPath[item.(map[string]any)["path"]] = item.(map[string]any)
 			}
 			want := 2
-			if suffix == ".trash-failure.json" {
-				want = 1
-			}
 			if len(failures) != want || byPath[kept] == nil || byPath[kept]["record"] != nil {
 				t.Fatalf("Failures = %v", failures)
 			}
-			if want == 2 && byPath[damaged]["record"] != record {
+			if byPath[damaged]["record"] != record {
 				t.Fatalf("Damaged folder = %v, want record %s", byPath[damaged], record)
 			}
 			// The reason the move failed is kept beside the damage.
-			if reason, _ := byPath[damaged]["reason"].(string); want == 2 && (!strings.Contains(reason, "trash") || !strings.Contains(reason, "could not be read")) {
+			if reason, _ := byPath[damaged]["reason"].(string); !strings.Contains(reason, "trash") || !strings.Contains(reason, "could not be read") {
 				t.Fatalf("Damaged folder reason = %q", reason)
 			}
 		})
