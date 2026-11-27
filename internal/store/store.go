@@ -50,10 +50,11 @@ const ledgerFile = "ledger.json"
 // ledger is what the session files alone cannot record. Parents holds each
 // subagent run's launcher as last read from its file, so a run whose file
 // turns unreadable is still known. Cleanup holds the sessions whose side
-// folder a delete could not remove.
+// folder a delete has still to remove, with their launcher, if any, so the
+// family knows them until it is gone.
 type ledger struct {
 	Parents map[string]relation `json:"parents,omitempty"`
-	Cleanup []string            `json:"cleanup,omitempty"`
+	Cleanup map[string]relation `json:"cleanup,omitempty"`
 }
 
 type relation struct {
@@ -345,8 +346,8 @@ func keepRelation(into, from map[string]relation, id string) {
 	}
 }
 
-// Family returns every run known to belong to a launcher: those indexed and
-// those whose file could not be read since their launcher was recorded.
+// Family returns every run known to belong to a launcher: those indexed, those
+// whose file could not be read, and those whose output is still to be removed.
 func (s *Sessions) Family(parent string) []string {
 	if parent == "" {
 		return nil
@@ -360,9 +361,11 @@ func (s *Sessions) Family(parent string) []string {
 	}
 	s.mu.RUnlock()
 	s.ledMu.Lock()
-	for id, r := range s.led.Parents {
-		if r.Parent == parent && !slices.Contains(out, id) {
-			out = append(out, id)
+	for _, m := range []map[string]relation{s.led.Parents, s.led.Cleanup} {
+		for id, r := range m {
+			if r.Parent == parent && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
 		}
 	}
 	s.ledMu.Unlock()
@@ -430,17 +433,21 @@ func (s *Sessions) writeLedgerLocked() error {
 func (s *Sessions) Pending(id string) bool {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
-	return slices.Contains(s.led.Cleanup, id)
+	_, ok := s.led.Cleanup[id]
+	return ok
 }
 
 // markPending records that the session's side folder is still to be removed.
 func (s *Sessions) markPending(id string) {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
-	if slices.Contains(s.led.Cleanup, id) {
+	if _, ok := s.led.Cleanup[id]; ok {
 		return
 	}
-	s.led.Cleanup = append(s.led.Cleanup, id)
+	if s.led.Cleanup == nil {
+		s.led.Cleanup = map[string]relation{}
+	}
+	s.led.Cleanup[id] = s.led.Parents[id]
 	if err := s.writeLedgerLocked(); err != nil {
 		log.Printf("sessions/%s: %v", ledgerFile, err)
 	}
@@ -451,12 +458,12 @@ func (s *Sessions) markPending(id string) {
 func (s *Sessions) settle(id string, gone bool) bool {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
-	was := slices.Contains(s.led.Cleanup, id)
+	_, was := s.led.Cleanup[id]
 	_, related := s.led.Parents[id]
 	if !was && !(gone && related) {
 		return false
 	}
-	s.led.Cleanup = slices.DeleteFunc(s.led.Cleanup, func(v string) bool { return v == id })
+	delete(s.led.Cleanup, id)
 	if gone {
 		delete(s.led.Parents, id)
 	}
@@ -470,7 +477,7 @@ func (s *Sessions) settle(id string, gone bool) bool {
 // of skip. A session whose file is back keeps its folder.
 func (s *Sessions) retryCleanup(skip string) {
 	s.ledMu.Lock()
-	ids := slices.Clone(s.led.Cleanup)
+	ids := slices.Collect(maps.Keys(s.led.Cleanup))
 	s.ledMu.Unlock()
 	for _, id := range ids {
 		if id == skip {

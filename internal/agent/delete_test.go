@@ -981,3 +981,47 @@ func TestARunEmptiedToNothingKeepsItsLauncher(t *testing.T) {
 		t.Error("a file went although a run could not be read")
 	}
 }
+
+// A run whose saved output a delete could not remove still keeps its launcher
+// after a restart, until the output is gone.
+func TestARunWithOutputLeftKeepsItsLauncherAcrossARestart(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	spill := h.store.SpillDir(child.ID)
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spill, "out.txt"), []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(spill, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(spill, 0o700) })
+
+	if err := h.engine.Delete(parent.ID); !errors.Is(err, store.ErrLeftBehind) {
+		t.Fatalf("Delete = %v, want the output left behind", err)
+	}
+	restart(t, h)
+	if err := h.engine.Delete(parent.ID); !errors.Is(err, store.ErrLeftBehind) {
+		t.Fatalf("the delete after a restart = %v, want the output left behind", err)
+	}
+	if !onDisk(h, parent.ID) {
+		t.Fatal("the launcher went while its run's output stayed")
+	}
+
+	if err := os.Chmod(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(parent.ID); err != nil {
+		t.Fatalf("the delete after the fix = %v", err)
+	}
+	if onDisk(h, parent.ID) {
+		t.Error("the launcher outlived the delete")
+	}
+}

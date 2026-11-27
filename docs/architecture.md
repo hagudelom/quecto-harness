@@ -387,9 +387,9 @@ shows the card in its answered state.
 - `ledger.json` beside the sessions records each subagent run's launcher and project as
   last read, written before the run's file, so a run whose file turns unreadable is still
   known to its launcher. A file never read is known to nobody and blocks no delete. It
-  also holds the sessions whose side folder a delete could not remove: such a delete
-  fails, the session stays listed, and a later delete or the next start removes the
-  folder.
+  also holds the sessions whose side folder a delete could not remove, with their
+  launcher: such a delete fails, the session stays listed, its launcher stays until the
+  folder is gone, and a later delete or the next start removes the folder.
 - **Size.** Tool output is capped at `output_limit_bytes`, but `write` content lives in
   the assistant's arguments, because a truncated argument makes the history unusable for a
   resend. A session that writes many large files grows large; the mitigation is a new
