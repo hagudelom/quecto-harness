@@ -61,7 +61,10 @@ type Manager struct {
 	inst    map[instKey]*instance
 	tools   map[string][]Tool
 	dirty   map[string]bool
-	closed  bool
+	// probed is what Test listed on a session of its own, shown in the
+	// settings until a running session lists. Offers never read it.
+	probed map[string][]Tool
+	closed bool
 }
 
 type instKey struct{ server, project string }
@@ -87,7 +90,7 @@ func NewManager(cacheDir, logDir, version string) *Manager {
 	return &Manager{
 		cacheDir: cacheDir, logDir: logDir, version: version,
 		servers: map[string]Server{}, inst: map[instKey]*instance{},
-		tools: map[string][]Tool{}, dirty: map[string]bool{},
+		tools: map[string][]Tool{}, dirty: map[string]bool{}, probed: map[string][]Tool{},
 	}
 }
 
@@ -242,7 +245,7 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 			}
 		}
 		if err == nil {
-			m.keepTools(s.Name, fresh, true)
+			m.keepTools(s.Name, fresh)
 			return fresh, nil
 		}
 	}
@@ -260,18 +263,13 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	return nil, err
 }
 
-// keepTools stores a server's list. current is false for a list from a
-// connection of its own, such as Test, which leaves a list due again from the
-// running session still due.
-func (m *Manager) keepTools(server string, tools []Tool, current bool) {
+func (m *Manager) keepTools(server string, tools []Tool) {
 	if tools == nil {
 		tools = []Tool{}
 	}
 	m.mu.Lock()
 	m.tools[server] = tools
-	if current {
-		delete(m.dirty, server)
-	}
+	delete(m.dirty, server)
 	m.mu.Unlock()
 	m.writeCache(server, tools)
 }
@@ -582,6 +580,9 @@ func (m *Manager) Status() []ServerStatus {
 		byServer[k.server] = append(byServer[k.server], in)
 	}
 	known := map[string][]Tool{}
+	for k, v := range m.probed {
+		known[k] = v
+	}
 	for k, v := range m.tools {
 		known[k] = v
 	}
@@ -637,35 +638,19 @@ func (m *Manager) Probe(ctx context.Context, s Server, project string) (ServerIn
 	if err != nil {
 		return c.Info, nil, nil, err
 	}
-	// A running session keeps the list it gave; Test's own session may list
-	// other tools.
-	if s.Name != "" && !m.running(s.Name) {
+	// Test's session is its own and may list other tools than the session
+	// turns run on, so its list is kept for the settings alone.
+	if s.Name != "" {
 		if cur, ok := m.Server(s.Name); ok && reflect.DeepEqual(launchFields(cur), launchFields(s)) {
-			m.keepTools(s.Name, tools, false)
+			if tools == nil {
+				tools = []Tool{}
+			}
+			m.mu.Lock()
+			m.probed[s.Name] = tools
+			m.mu.Unlock()
 		}
 	}
 	return c.Info, tools, notes, nil
-}
-
-// running reports whether any instance of the server has a live session.
-func (m *Manager) running(server string) bool {
-	m.mu.Lock()
-	var ins []*instance
-	for k, in := range m.inst {
-		if k.server == server {
-			ins = append(ins, in)
-		}
-	}
-	m.mu.Unlock()
-	for _, in := range ins {
-		in.mu.Lock()
-		live := in.client != nil
-		in.mu.Unlock()
-		if live {
-			return true
-		}
-	}
-	return false
 }
 
 func (m *Manager) isClosed() bool {

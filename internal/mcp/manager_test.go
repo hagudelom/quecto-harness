@@ -473,3 +473,25 @@ func TestManagerTestAfterATurnKeepsTheRunningList(t *testing.T) {
 		t.Fatalf("offer after a test = %s, want the running session's", wires(offered))
 	}
 }
+
+// Test before anything ran: its list shows in the settings, and the first
+// offer comes from the session turns run on.
+func TestManagerOffersTheRunningListAfterAFirstTest(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"a", "b"}
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	ctx := context.Background()
+	if _, _, _, err := m.Probe(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOf(m, "remote"); len(st.Tools) != 1 || st.Tools[0] != "a" {
+		t.Fatalf("settings after Test = %v, want Test's list", st.Tools)
+	}
+	if _, err := m.Call(ctx, "", "remote", "echo", nil, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
+		t.Fatalf("offer = %s, want the running session's", wires(offered))
+	}
+}
