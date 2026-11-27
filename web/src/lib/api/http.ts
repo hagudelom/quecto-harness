@@ -1582,8 +1582,9 @@ class HttpApi implements HarnessApi {
     return this.setProjects(await call("/projects", "PUT", { paths }));
   }
 
-  async removeProject(path: string): Promise<Project[]> {
-    return this.setProjects(await call("/projects", "DELETE", { path }));
+  async removeProject(path: string): Promise<{ projects: Project[]; retained: TrashFailure[] }> {
+    const result = await call<{ projects?: string[]; retained_folders?: TrashFailure[] }>("/projects", "DELETE", { path });
+    return { projects: this.setProjects(result), retained: result.retained_folders ?? [] };
   }
 
   async listSessions(project: string): Promise<Session[]> {

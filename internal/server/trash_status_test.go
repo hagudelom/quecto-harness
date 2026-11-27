@@ -244,3 +244,32 @@ func TestStorageNamesAFolderKeptForAChangeAfterItsOrder(t *testing.T) {
 		t.Fatalf("Kept contents = %q, %v", got, err)
 	}
 }
+
+// Removing a project deletes its sessions, and a folder one of those deletes
+// keeps because its move to the trash failed is in the response.
+func TestRemovingAProjectReportsItsRetainedFolders(t *testing.T) {
+	unavailableTrash(t)
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch"))
+	s, err := f.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	writeFileT(t, filepath.Join(dir, "note"), "work")
+	if _, err := f.cfg.AddProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": dir})
+	if w.Code != http.StatusOK {
+		t.Fatalf("Remove project = %d %s", w.Code, w.Body)
+	}
+	body := decode(t, w)
+	retained, _ := body["retained_folders"].([]any)
+	if body["sessions_deleted"] != float64(1) || len(retained) != 1 || retained[0].(map[string]any)["path"] != dir {
+		t.Fatalf("Response = %v", body)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "work" {
+		t.Fatalf("Retained contents = %q, %v", got, err)
+	}
+}

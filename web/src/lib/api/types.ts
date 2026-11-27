@@ -867,7 +867,8 @@ export interface HarnessApi {
       text, and answers with the path a message attaches it by. */
   pasteFile(name: string, data: string): Promise<string>;
   addProject(path: string): Promise<Project[]>;
-  removeProject(path: string): Promise<Project[]>;
+  /** retained lists folders the deleted sessions left in place. */
+  removeProject(path: string): Promise<{ projects: Project[]; retained: TrashFailure[] }>;
   /** Sets the order of the project list. It must name every project exactly
       once, since the harness stores the list it is given. */
   reorderProjects(paths: string[]): Promise<Project[]>;

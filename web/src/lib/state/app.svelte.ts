@@ -528,8 +528,12 @@ export async function addProject(path: string): Promise<void> {
 }
 
 export async function removeProject(path: string): Promise<void> {
-  const projects = await guard(() => api.removeProject(path));
-  if (!projects) return;
+  const removed = await guard(() => api.removeProject(path));
+  if (!removed) return;
+  for (const failure of removed.retained) {
+    toast(`Session deleted. The folder stayed in place (${failure.reason}).`, "warn", true, failure.path);
+  }
+  const projects = removed.projects;
   app.projects = projects;
   if (app.projectPath === path) {
     clearSession();

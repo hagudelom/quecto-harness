@@ -1266,10 +1266,10 @@ export class MockApi implements HarnessApi {
     return this.config.projects.map((p) => ({ path: p, name: baseName(p) }));
   }
 
-  async removeProject(path: string): Promise<Project[]> {
+  async removeProject(path: string): Promise<{ projects: Project[]; retained: TrashFailure[] }> {
     await this.tick();
     this.config.projects = this.config.projects.filter((p) => p !== path);
-    return this.config.projects.map((p) => ({ path: p, name: baseName(p) }));
+    return { projects: this.config.projects.map((p) => ({ path: p, name: baseName(p) })), retained: [] };
   }
 
   async createSession(project: string, scratch = false): Promise<Session> {

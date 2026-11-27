@@ -352,11 +352,15 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	// A running one is left alone and reported rather than killed underfoot.
 	s.store.Reread()
 	removed, busy := 0, 0
+	retained := []store.TrashFailure{}
 	for _, sum := range s.store.List(project) {
-		err := s.engine.Delete(sum.ID)
+		failure, err := s.engine.DeleteWithResult(sum.ID, nil)
 		switch {
 		case err == nil:
 			removed++
+			if failure != nil {
+				retained = append(retained, *failure)
+			}
 		case errors.Is(err, agent.ErrBusy):
 			busy++
 		default:
@@ -369,7 +373,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out := map[string]any{"projects": orEmpty(cfg.Projects), "sessions_deleted": removed}
+	out := map[string]any{"projects": orEmpty(cfg.Projects), "sessions_deleted": removed, "retained_folders": retained}
 	if busy > 0 {
 		out["note"] = "A session is still running and was kept"
 	}
