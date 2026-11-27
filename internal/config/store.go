@@ -67,7 +67,7 @@ func Open(p Paths) (*Store, error) {
 	}
 	s.mcp, s.mcpNotes = ResolveMCP(fileMCP)
 
-	if err := s.persistConfig(); err != nil {
+	if err := s.writeConfig(s.cfg); err != nil {
 		return nil, err
 	}
 	if err := s.persistAllow(); err != nil {
@@ -78,14 +78,19 @@ func Open(p Paths) (*Store, error) {
 
 func (s *Store) Paths() Paths { return s.paths }
 
+// clone copies c with every slice it holds, so a caller that writes into the
+// copy leaves c as it was.
+func (c Config) clone() Config {
+	c.Projects = append([]string(nil), c.Projects...)
+	c.Agents = cloneAgents(c.Agents)
+	c.Search.Accounts = cloneSearchAccounts(c.Search.Accounts)
+	return c
+}
+
 func (s *Store) Config() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	c := s.cfg
-	c.Projects = append([]string(nil), s.cfg.Projects...)
-	c.Agents = cloneAgents(s.cfg.Agents)
-	c.Search.Accounts = cloneSearchAccounts(s.cfg.Search.Accounts)
-	return c
+	return s.cfg.clone()
 }
 
 func (s *Store) Notes() []string {
@@ -101,10 +106,7 @@ func (s *Store) Notes() []string {
 func (s *Store) Update(fn func(*Config)) (Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.cfg
-	next.Projects = append([]string(nil), s.cfg.Projects...)
-	next.Agents = cloneAgents(s.cfg.Agents)
-	next.Search.Accounts = cloneSearchAccounts(s.cfg.Search.Accounts)
+	next := s.cfg.clone()
 	fn(&next)
 	resolved, notes := next.File().Resolve(Defaults())
 	if err := s.writeConfig(resolved); err != nil {
@@ -113,11 +115,6 @@ func (s *Store) Update(fn func(*Config)) (Config, error) {
 	s.cfg = resolved
 	s.notes = notes
 	return s.cfg, nil
-}
-
-// persistConfig writes config.json. The caller holds the lock.
-func (s *Store) persistConfig() error {
-	return s.writeConfig(s.cfg)
 }
 
 // writeConfig writes c to config.json. The caller holds the lock.

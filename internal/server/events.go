@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jesdga95/quecto-harness/internal/agent"
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
@@ -44,7 +45,7 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 	// Only a session has a stream, or a channel would be made that nothing
 	// lets go of.
 	if !store.ValidID(session) {
-		writeError(w, http.StatusNotFound, "No session with that id")
+		writeError(w, http.StatusNotFound, agent.ErrNotFound.Error())
 		return
 	}
 	// A deleted session has nothing more to say. 204 is the answer that stops
