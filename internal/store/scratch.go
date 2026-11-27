@@ -250,7 +250,8 @@ func sameCopy(src, dst string) error {
 }
 
 // sameFile reports whether rel is a regular file in both roots with the same
-// bytes. A file that cannot be read is not the same.
+// bytes, and carries no attribute in a that a copy leaves out. A file that
+// cannot be read is not the same.
 func sameFile(a, b *os.Root, rel string) bool {
 	open := func(r *os.Root) (*os.File, int64, bool) {
 		if info, err := r.Lstat(rel); err != nil || !info.Mode().IsRegular() {
@@ -272,6 +273,9 @@ func sameFile(a, b *os.Root, rel string) bool {
 		return false
 	}
 	defer fa.Close()
+	if hasAttrs(fa) {
+		return false
+	}
 	fb, nb, ok := open(b)
 	if !ok {
 		return false
@@ -390,6 +394,10 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		switch {
 		case errors.Is(err, fs.ErrExist):
 			c.There++
+		case errors.Is(err, errAttrs):
+			c.Copied++
+			c.Attrs++
+			total += n
 		case err != nil:
 			c.Failed++
 		default:
@@ -599,14 +607,23 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 		return 0, err
 	}
 	err = linkFile(to, tmp, rel)
-	if err == nil || !linkUnsupported(err) {
-		return n, err
+	if err != nil && linkUnsupported(err) {
+		if _, err = out.Seek(0, io.SeekStart); err == nil {
+			err = fillNew(to, rel, out, info.Mode().Perm(), log)
+		}
 	}
-	if _, err := out.Seek(0, io.SeekStart); err != nil {
+	if err != nil {
 		return 0, err
 	}
-	return n, fillNew(to, rel, out, info.Mode().Perm(), log)
+	if hasAttrs(in) {
+		return n, errAttrs
+	}
+	return n, nil
 }
+
+// errAttrs is a file copied without the extended attributes or resource fork
+// it carries.
+var errAttrs = errors.New("the file's extended attributes were not copied")
 
 // logOpened puts a file just created on the list, by its identity.
 func logOpened(log *tempLog, f *os.File, name string, partial bool) error {

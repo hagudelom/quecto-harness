@@ -221,3 +221,33 @@ func TestACopiedFolderThatNoLongerMatchesIsKept(t *testing.T) {
 	h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
 	assertScratchNote(t, filepath.Join(src, "note.txt"), "ABC")
 }
+
+// A file whose resource fork the copy cannot bring makes the copy partial,
+// and its folder stays after the conversation goes.
+func TestAResourceForkKeepsTheFolder(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := s.Where()
+	file := filepath.Join(src, "icon.rsrc")
+	writeText(t, file, "")
+	if err := os.WriteFile(filepath.Join(file, "..namedfork", "rsrc"), []byte("resource data"), 0o600); err != nil {
+		t.Skipf("this volume takes no resource fork: %v", err)
+	}
+	runner, _ := tools.NewRunner(src, h.cfg.Config())
+	if _, err := h.engine.changeDirectory(s, runner, moveCall(h.project), h.project); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.applyMove(s)
+	if s.Carried.Complete() {
+		t.Errorf("a copy without the resource fork is complete: %+v", s.Carried)
+	}
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.reopen(t).sweepOnce(time.Now().AddDate(1, 0, 0))
+	assertScratchNote(t, filepath.Join(file, "..namedfork", "rsrc"), "resource data")
+}

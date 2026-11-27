@@ -626,7 +626,7 @@ func sameFolder(r *os.Root, seen os.FileInfo, id string) bool {
 // from. Every key is written, zero or not, and the counts stay integers.
 func movedMeta(c *store.Carried, from string) map[string]any {
 	return map[string]any{
-		"to": c.To, "from": from, "copied": c.Copied, "there": c.There, "failed": c.Failed,
+		"to": c.To, "from": from, "copied": c.Copied, "there": c.There, "failed": c.Failed, "attrs": c.Attrs,
 		"held": c.Held, "dependencies": c.Dependencies, "stopped": c.Stopped, "gone": c.Gone, "reason": c.Reason,
 	}
 }

@@ -601,10 +601,11 @@ function movedText(meta: Record<string, unknown>): string {
     parts.push(`copied ${n("copied")} ${n("copied") === 1 ? "file" : "files"}`);
     if (n("there")) parts.push(`kept ${n("there")} the folder already had`);
     if (n("failed")) parts.push(`${n("failed")} could not be copied`);
+    if (n("attrs")) parts.push(`${n("attrs")} copied without their extended attributes`);
     if (n("held")) parts.push(`left ${n("held")} links or repository folders`);
     if (n("dependencies")) parts.push(`left ${n("dependencies")} dependency folders`);
     if (meta.stopped === true) parts.push("stopped at the size limit");
-    const partial = n("there") || n("failed") || n("held") || n("dependencies") || meta.stopped === true;
+    const partial = n("there") || n("failed") || n("attrs") || n("held") || n("dependencies") || meta.stopped === true;
     if (partial && from) parts.push(`the rest stays in ${from}`);
   }
   return parts.join(", ");
