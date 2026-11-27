@@ -254,6 +254,7 @@ type ContextBase struct {
 
 // Summary is what the sidebar needs, cheap enough to keep for every session.
 type Summary struct {
+	checked  os.FileInfo
 	ID       string    `json:"id"`
 	Project  string    `json:"project"`
 	Agent    string    `json:"agent"`
@@ -299,7 +300,10 @@ func Open(dir string) (*Sessions, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
 	}
-	if s.led, err = readLedger(filepath.Join(dir, ledgerFile)); err != nil {
+	s.led, err = readLedger(filepath.Join(dir, ledgerFile))
+	if errors.Is(err, os.ErrNotExist) {
+		s.led = s.recoverFailedRemovals(entries)
+	} else if err != nil {
 		return nil, err
 	}
 	parents := maps.Clone(s.led.Parents)
@@ -313,16 +317,16 @@ func Open(dir string) (*Sessions, error) {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
-		sess, size, err := s.readSession(id)
+		summary, err := s.readSummary(id, nil)
 		if err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
 			keepRelation(parents, s.led, id)
 			continue
 		}
-		s.index[id] = summarise(sess, size)
+		s.index[id] = summary
 		delete(parents, id)
-		if sess.Parent != "" {
-			parents[sess.ID] = relation{Parent: sess.Parent, Project: sess.Project}
+		if summary.Parent != "" {
+			parents[id] = relation{Parent: summary.Parent, Project: summary.Project}
 		}
 	}
 	// A completed rename releases its records before cleanup resumes.
@@ -403,20 +407,24 @@ func (s *Sessions) Family(parent string) []string {
 // relate records a run's launcher before its file is written, so the file is
 // never on disk without it.
 func (s *Sessions) relate(sess *Session) error {
-	if sess.Parent == "" {
-		return nil
-	}
 	r := relation{Parent: sess.Parent, Project: sess.Project}
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
 	old, had := s.led.Parents[sess.ID]
-	if had && old == r {
-		return nil
+	if sess.Parent == "" {
+		if !had {
+			return nil
+		}
+		delete(s.led.Parents, sess.ID)
+	} else {
+		if had && old == r {
+			return nil
+		}
+		if s.led.Parents == nil {
+			s.led.Parents = map[string]relation{}
+		}
+		s.led.Parents[sess.ID] = r
 	}
-	if s.led.Parents == nil {
-		s.led.Parents = map[string]relation{}
-	}
-	s.led.Parents[sess.ID] = r
 	if err := s.writeLedgerLocked(false); err != nil {
 		if had {
 			s.led.Parents[sess.ID] = old
@@ -450,9 +458,8 @@ func readRecord(path string) ([]byte, error) {
 	return nil, err
 }
 
-// readLedger reads the ledger, or starts an empty one where there is none. One
-// that does not parse is moved aside rather than written over, and one that
-// cannot be read is an error. Entries naming no session are dropped.
+// readLedger tries the primary record and then its backup. Malformed copies
+// are moved aside. An inaccessible copy requires repair.
 func readLedger(path string) (ledger, error) {
 	for _, candidate := range []string{path, path + ".backup"} {
 		l, err := readLedgerCopy(candidate)
@@ -460,7 +467,7 @@ func readLedger(path string) (ledger, error) {
 			return l, err
 		}
 	}
-	return ledger{}, nil
+	return ledger{}, os.ErrNotExist
 }
 
 func readLedgerCopy(path string) (ledger, error) {
@@ -476,12 +483,15 @@ func readLedgerCopy(path string) (ledger, error) {
 		return l, fmt.Errorf("Read %s: %v: restore a readable regular file at that path", path, err)
 	}
 	if err := decodeLedger(raw, &l); err != nil {
+		if errors.Is(err, errLedgerVersion) {
+			return l, fmt.Errorf("Read %s: update the harness to read this ledger version", path)
+		}
 		aside, rerr := archiveName(path)
 		if rerr == nil {
 			rerr = os.Rename(path, aside)
 		}
 		if rerr != nil {
-			return l, fmt.Errorf("Read %s: it is not valid JSON and cannot be moved aside: move or remove it", path)
+			return l, fmt.Errorf("Read %s: its ledger format is invalid and it cannot be moved aside: move or remove it", path)
 		}
 		log.Printf("sessions/%s: %v: moved to %s", filepath.Base(path), err, filepath.Base(aside))
 		return ledger{}, os.ErrNotExist
@@ -497,10 +507,12 @@ func readLedgerCopy(path string) (ledger, error) {
 	return l, nil
 }
 
+var errLedgerVersion = errors.New("unsupported ledger version")
+
 // Cleanup accepts relations keyed by session ID or an array of IDs.
 // Array entries take their relation from Parents.
 func decodeLedger(raw []byte, l *ledger) error {
-	var file struct {
+	var file *struct {
 		Version   int                 `json:"version"`
 		Archiving string              `json:"archiving"`
 		Parents   map[string]relation `json:"parents"`
@@ -508,6 +520,33 @@ func decodeLedger(raw []byte, l *ledger) error {
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return err
+	}
+	if file == nil {
+		return errors.New("expected a ledger object")
+	}
+	if file.Version == 0 && file.Archiving == "" && file.Parents == nil && file.Cleanup == nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		if len(fields) > 0 {
+			known := false
+			for key := range fields {
+				switch strings.ToLower(key) {
+				case "version", "archiving", "parents", "cleanup":
+					known = true
+				}
+			}
+			if !known {
+				return errLedgerVersion
+			}
+		}
+	}
+	if file.Version < 0 {
+		return errors.New("invalid ledger version")
+	}
+	if file.Version > 1 {
+		return errLedgerVersion
 	}
 	l.Version, l.Archiving, l.Parents = file.Version, file.Archiving, file.Parents
 	trimmed := strings.TrimSpace(string(file.Cleanup))
@@ -624,6 +663,9 @@ func (s *Sessions) settle(id string, gone bool) error {
 	if !was && !(gone && related) {
 		return nil
 	}
+	if err := s.clearFailedRemoval(id); err != nil {
+		return err
+	}
 	delete(s.led.Cleanup, id)
 	if gone {
 		delete(s.led.Parents, id)
@@ -635,7 +677,7 @@ func (s *Sessions) settle(id string, gone bool) error {
 		if related {
 			s.led.Parents[id] = parent
 		}
-		return fmt.Errorf("Update %s: %w", ledgerFile, err)
+		return fmt.Errorf("update %s: %w", ledgerFile, err)
 	}
 	return nil
 }
@@ -700,7 +742,7 @@ func (s *Sessions) RemoveMissingRun(parent, id string) error {
 	}
 	if _, err := os.Lstat(s.path(id)); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
-			return err
+			return fmt.Errorf("Check session %s: verify access to the sessions folder and retry: %w", id, err)
 		}
 		return fmt.Errorf("Session %s is present again: retry the deletion", id)
 	}
@@ -727,8 +769,7 @@ func (s *Sessions) removeFolder(id string) error {
 }
 
 // List returns the sessions of one project, newest first, or every session
-// when project is empty. Subagent runs stay out of the listing; Children is
-// the only way to reach one.
+// when project is empty. Subagent runs stay out of the listing.
 func (s *Sessions) List(project string) []Summary {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -754,7 +795,7 @@ func newerFirst(a, b Summary) bool {
 }
 
 // Children returns the subagent runs one session launched, newest first. List
-// leaves them out, so this is the only way to reach one.
+// leaves them out of the project listing.
 func (s *Sessions) Children(parent string) []Summary {
 	if parent == "" {
 		return nil
@@ -823,8 +864,11 @@ func (s *Sessions) UnreadableSessions() ([]string, error) {
 		if !ok || !ValidID(id) {
 			continue
 		}
-		if _, err := s.Load(id); errors.Is(err, ErrUnreadable) {
+		err := s.checkTranscript(id)
+		if errors.Is(err, ErrUnreadable) {
 			ids = append(ids, id)
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
 		}
 	}
 	return ids, nil
@@ -869,6 +913,9 @@ func (s *Sessions) ArchiveUnreadable(id string) (string, error) {
 func (s *Sessions) archive(id, aside string) error {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
+	if err := s.clearFailedRemoval(id); err != nil {
+		return err
+	}
 	_, pending := s.led.Cleanup[id]
 	_, related := s.led.Parents[id]
 	if !pending && !related {
@@ -981,6 +1028,9 @@ func (s *Sessions) Delete(id string) error {
 func (s *Sessions) removeOutput(id string) error {
 	if rmErr := s.removeFolder(id); rmErr != nil {
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
+		if err := s.recordFailedRemoval(id); err != nil {
+			log.Printf("sessions/%s: could not record the failed output removal: %v", id, err)
+		}
 		return &fileError{kind: ErrLeftBehind, msg: fmt.Sprintf(
 			"Session %s is deleted, but its saved output in %s could not be removed: check the permissions on that folder, then delete the session again",
 			id, s.filesDir(id))}

@@ -3282,3 +3282,87 @@ func TestDeletingALauncherKeepsAnArchivedRunsOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedOutputAndArchivesCanBeRemovedIndependently(t *testing.T) {
+	f := newFixture(t)
+	st := f.srv.store
+	id := store.NewID()
+	dir := f.cfg.Paths().Sessions
+	path := filepath.Join(dir, id+".json")
+	const base = "/api/recovery/items"
+	for _, suffix := range []string{".unreadable-1", ".unreadable-2"} {
+		if err := os.WriteFile(path+suffix, []byte("{broken"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(st.SpillDir(id), 0700); err != nil {
+		t.Fatal(err)
+	}
+	list := f.do(t, "GET", base, nil)
+	if list.Code != 200 || !strings.Contains(list.Body.String(), id+".json.unreadable-1") || !strings.Contains(list.Body.String(), id+".files") {
+		t.Fatalf("Recovery list = %d %s", list.Code, list.Body.String())
+	}
+	if err := os.WriteFile(path, []byte("{restored"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", base+"/"+id+".files", nil); w.Code != 409 {
+		t.Fatalf("Delete restored output = %d", w.Code)
+	}
+	if w := f.do(t, "DELETE", base+"/"+id+".json.unreadable-1", nil); w.Code != 204 {
+		t.Fatalf("Delete archive = %d", w.Code)
+	}
+	for _, p := range []string{path, path + ".unreadable-2", st.SpillDir(id)} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", base+"/"+id+".files", nil); w.Code != 204 {
+		t.Fatalf("Delete output = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(st.SpillDir(id)); !os.IsNotExist(err) {
+		t.Fatalf("Output after deletion: %v", err)
+	}
+	if _, err := os.Stat(path + ".unreadable-2"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRepairedLegacyRunCanBeOpenedAndDeleted(t *testing.T) {
+	f := newFixture(t)
+	id, parent := store.NewID(), store.NewID()
+	path := filepath.Join(f.cfg.Paths().Sessions, id+".json")
+	if err := f.srv.store.Save(&store.Session{ID: parent, Project: f.project}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+parent, nil); w.Code != 204 {
+		t.Fatal(w.Body.String())
+	}
+	raw, err := json.Marshal(&store.Session{ID: id, Parent: parent, Project: f.project, Entries: []store.Entry{{Seq: 1, Kind: "user", Role: "user", Content: "Recovered transcript", Visible: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "GET", "/api/recovery/sessions?include=runs", nil); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := f.do(t, "GET", "/api/recovery/items", nil); w.Code != 200 || !strings.Contains(w.Body.String(), id) {
+		t.Fatal(w.Body.String())
+	}
+	if w := f.do(t, "GET", "/api/sessions/"+id, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Recovered transcript") {
+		t.Fatal(w.Body.String())
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != 204 {
+		t.Fatal(w.Body.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("Run after deletion: %v", err)
+	}
+}

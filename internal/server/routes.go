@@ -422,6 +422,33 @@ func (s *Server) deleteAllowlist(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) listRecoveryItems(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.RecoveryItems()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Read the sessions folder: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) deleteRetained(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if id, ok := strings.CutSuffix(name, ".files"); ok && store.ValidID(id) && s.engine.Holds(id) {
+		writeError(w, http.StatusConflict, "The session is open: restart the harness and check again")
+		return
+	}
+	err := s.store.DeleteRetained(name)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "The item is gone: refresh the list")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) listUnreadableSessions(w http.ResponseWriter, r *http.Request) {
 	ids, err := s.store.UnreadableSessions()
 	if err != nil {

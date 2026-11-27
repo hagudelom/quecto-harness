@@ -392,17 +392,22 @@ shows the card in its answered state.
   folder after the launcher is deleted. A transcript with outstanding runs can be
   archived once those runs are resolved. When the ledger has records for the session,
   it names the archive before the rename. Startup uses that name to finish releasing
-  the records after an interruption.
+  the records after an interruption. Check transcripts also lists readable runs whose launcher
+  is gone. Archived transcripts and retained output can be deleted separately. A restored
+  transcript keeps its output.
 - A deletion records its cleanup before removing anything. If removing the output fails,
   the session stays listed and the cleanup is retried at startup or on a later deletion.
+  A failed removal also records its order in `<id>.cleanup` until completion or archival.
   A run's relation expires when both transcripts and its output are gone. Pending
   cleanups retain their recorded owners until settled.
 - An unreadable ledger stops startup. An invalid ledger is moved to the first free
   `ledger.json.unreadable-<n>`. The second copy, `ledger.json.backup`, supplies known
   relations and cleanups. Startup repairs missing or differing copies. Without either
-  copy, readable transcripts supply the relationships and unclaimed output stays on disk.
+  copy, readable transcripts supply the relationships and failed removal orders identify
+  output to retry. Unclaimed output stays available in Settings > Projects.
   Cleanup accepts a map of relations or a list of IDs resolved through the parent map.
-  On macOS and Linux the server takes exclusive ownership before opening its stores.
+  On macOS and Linux the server locks both the state directory and the sessions directory before
+  opening its stores.
   A store opened directly requires one writer per session directory.
 - **Size.** Tool output is capped at `output_limit_bytes`, but `write` content lives in
   the assistant's arguments, because a truncated argument makes the history unusable for a

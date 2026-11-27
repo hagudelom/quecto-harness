@@ -2,6 +2,7 @@ import type {
   Agent,
   AgentPatch,
   UnreadableSession,
+  RecoveryItem,
   Answer,
   Attached,
   AttachedKind,
@@ -1679,6 +1680,14 @@ class HttpApi implements HarnessApi {
 
   async setMode(id: string, mode: WorkMode): Promise<void> {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}/mode`, "PUT", { mode });
+  }
+
+  async recoveryItems(): Promise<RecoveryItem[]> {
+    return call<RecoveryItem[]>("/recovery/items");
+  }
+
+  async deleteRetained(name: string): Promise<void> {
+    await call<unknown>(`/recovery/items/${encodeURIComponent(name)}`, "DELETE");
   }
 
   async unreadableSessions(): Promise<UnreadableSession[]> {

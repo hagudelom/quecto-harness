@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type UnreadableSession } from "../api";
+  import { api, type RecoveryItem, type UnreadableSession } from "../api";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import X from "phosphor-svelte/lib/XIcon";
   import { shortPath } from "../format";
@@ -28,6 +28,8 @@
     if (ok) await removeProject(path);
   }
 
+  let { onopen }: { onopen: (id: string) => void } = $props();
+  let retained = $state<RecoveryItem[]>([]);
   let unreadable = $state<UnreadableSession[]>([]);
   let feedback = $state("");
   let checking = $state(false);
@@ -36,11 +38,29 @@
     checking = true;
     try {
       unreadable = await api.unreadableSessions();
-      feedback = unreadable.length ? "" : "All transcripts are readable.";
+      retained = await api.recoveryItems();
+      feedback = unreadable.length || retained.length ? "" : "No transcripts or saved output need recovery.";
     } catch (err) {
       feedback = err instanceof Error ? err.message : "Could not read the transcripts.";
     } finally {
       checking = false;
+    }
+  }
+
+  async function deleteRetained(item: RecoveryItem) {
+    const archive = item.kind === "archive";
+    if (!(await confirm({
+      title: archive ? "Delete archived transcript?" : "Delete saved output?",
+      body: archive
+        ? `Permanently delete ${item.name}. Saved output is kept separately.`
+        : `Permanently delete ${item.name} and its contents. Archived transcripts may still refer to these files.`,
+      confirmLabel: archive ? "Delete archive" : "Delete output",
+    }))) return;
+    try {
+      await api.deleteRetained(item.name);
+      await checkTranscripts();
+    } catch (err) {
+      feedback = err instanceof Error ? err.message : "Could not delete the item.";
     }
   }
 
@@ -66,10 +86,8 @@
     }))) return;
     try {
       const path = await api.archiveUnreadable(id);
-      unreadable = unreadable
-        .filter((entry) => entry.id !== id)
-        .map((entry) => ({ ...entry, runs: entry.runs.filter((run) => run !== id) }));
-      feedback = `Transcript archived at ${path}.`;
+      await checkTranscripts();
+      if (!feedback) feedback = `Transcript archived at ${path}.`;
     } catch (err) {
       feedback = err instanceof Error ? err.message : "Could not archive the transcript.";
     }
@@ -101,7 +119,7 @@
 
 <div class="field-card">
   <div class="flex items-center justify-between gap-4">
-    <h4 class="field-head">Unreadable transcripts</h4>
+    <h4 class="field-head">Transcript recovery</h4>
     <button class="btn btn-sm btn-ghost" disabled={checking} onclick={checkTranscripts}>Check transcripts</button>
   </div>
   {#each unreadable as { id, runs } (id)}
@@ -122,6 +140,20 @@
         </div>
       {/each}
     {/if}
+  {/each}
+  {#each retained as item (item.name)}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      {#if item.kind === "run"}
+        <span>Run without a launcher <code>{item.id}</code></span>
+        <button class="btn btn-sm btn-ghost" onclick={() => onopen(item.id)}>Open run</button>
+        <button class="btn btn-sm btn-ghost" onclick={() => deleteRun(item.id)}>Delete run</button>
+      {:else}
+        <code>{item.name}</code>
+        <button class="btn btn-sm btn-ghost" onclick={() => deleteRetained(item)}>
+          {item.kind === "archive" ? "Delete archive" : "Delete saved output"}
+        </button>
+      {/if}
+    </div>
   {/each}
   {#if feedback}<p class="text-[12.5px] text-muted" role="status">{feedback}</p>{/if}
 </div>

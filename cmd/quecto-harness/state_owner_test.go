@@ -78,3 +78,32 @@ func TestStateAllowsOneServerAtATime(t *testing.T) {
 		t.Fatalf("State remained locked after its owner exited: %s", reason)
 	}
 }
+
+func TestStateOwnersCannotShareTheSessionsDirectory(t *testing.T) {
+	firstHome, secondHome := t.TempDir(), t.TempDir()
+	owner, reason := startStateOwner(t, firstHome)
+	if owner == nil {
+		t.Fatal(reason)
+	}
+	if err := os.Symlink(filepath.Join(firstHome, "sessions"), filepath.Join(secondHome, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if second, _ := startStateOwner(t, secondHome); second != nil {
+		second()
+		t.Fatal("Shared sessions accepted a second writer")
+	}
+	owner()
+	if next, why := startStateOwner(t, secondHome); next == nil {
+		t.Fatal(why)
+	}
+}
+
+func TestSessionsMayResolveToTheStateHome(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Symlink(home, filepath.Join(home, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if owner, why := startStateOwner(t, home); owner == nil {
+		t.Fatal(why)
+	}
+}

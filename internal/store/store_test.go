@@ -983,3 +983,169 @@ func TestOpenDistinguishesAnArchiveFromAPendingDeletion(t *testing.T) {
 		})
 	}
 }
+
+func TestNullLedgerUsesTheBackup(t *testing.T) {
+	dir := t.TempDir()
+	id, parent := NewID(), NewID()
+	path := filepath.Join(dir, ledgerFile)
+	if err := os.WriteFile(path, []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".backup", []byte(`{"cleanup":["`+id+`"],"parents":{"`+id+`":{"parent":"`+parent+`"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := readLedger(path)
+	if err != nil || l.Cleanup[id].Parent != parent {
+		t.Fatalf("Cleanup = %v, %v", l.Cleanup, err)
+	}
+}
+
+func TestFailedOutputOrderSurvivesLossOfBothLedgers(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, stray := NewID(), NewID()
+	if err := s.Save(sample(id, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	folder, release := lockedOutput(t, dir, id)
+	if err := s.Delete(id); !errors.Is(err, ErrLeftBehind) {
+		t.Fatal(err)
+	}
+	release()
+	if err := os.Mkdir(s.filesDir(stray), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ledgerFile, ledgerFile + ".backup"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{folder, filepath.Join(dir, id+".cleanup")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Remaining %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(s.filesDir(stray)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckTranscriptsFindsDamageAndRepairedRuns(t *testing.T) {
+	dir := t.TempDir()
+	id, parent := NewID(), NewID()
+	doc := sample(id, time.Now())
+	doc.Parent = parent
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, id+".json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := slices.Clone(raw)
+	damaged[0] = '!'
+	if err := os.WriteFile(path, damaged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.UnreadableSessions(); err != nil || !slices.Contains(ids, id) {
+		t.Fatalf("Damaged = %v, %v", ids, err)
+	}
+	// An unreadable run can predate the first ledger.
+	for _, name := range []string{ledgerFile, ledgerFile + ".backup"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if ids, err := s.UnreadableSessions(); err != nil || len(ids) != 0 {
+			t.Fatalf("Repaired = %v, %v", ids, err)
+		}
+		items, err := s.RecoveryItems()
+		if err != nil || !slices.Contains(items, RecoveryItem{id + ".json", id, "run"}) {
+			t.Fatalf("Recovery = %v, %v", items, err)
+		}
+		s, err = Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc.Parent = ""
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UnreadableSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Family(parent); slices.Contains(got, id) {
+		t.Fatalf("Former launcher still owns the repaired session: %v", got)
+	}
+
+}
+
+func BenchmarkCheckTranscripts(b *testing.B) {
+	dir := b.TempDir()
+	const count = 512
+	payload := strings.Repeat("x", 256<<10)
+	for range count {
+		id := NewID()
+		doc := sample(id, time.Now())
+		doc.Entries[0].Content = payload
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), raw, 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	s, err := Open(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, bench := range []string{"Changed", "Unchanged"} {
+		b.Run(bench, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				if bench == "Changed" {
+					b.StopTimer()
+					for id, v := range s.index {
+						v.checked = nil
+						s.index[id] = v
+					}
+					b.StartTimer()
+				}
+				if _, err := s.UnreadableSessions(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

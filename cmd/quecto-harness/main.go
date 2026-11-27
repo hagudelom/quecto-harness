@@ -128,6 +128,11 @@ func serve(argv []string) error {
 		return err
 	}
 	defer release()
+	releaseSessions, err := config.LockSessions(p.Sessions)
+	if err != nil {
+		return err
+	}
+	defer releaseSessions()
 	cfg, err := config.Open(p)
 	if err != nil {
 		return err
