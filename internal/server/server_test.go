@@ -1139,6 +1139,49 @@ func TestPermissionRoute(t *testing.T) {
 	}
 }
 
+// A folder typed on a request_directory card is checked before the card is
+// answered, so a refused one leaves the card open to try again.
+func TestPermissionTypedFolder(t *testing.T) {
+	f := newFixture(t)
+	ask := func(id, path string) {
+		go f.perms.Ask(context.Background(), perms.Request{
+			ID: id, SessionID: "s1", Project: f.project, Tool: "request_directory", Path: path,
+		})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, ok := f.perms.Lookup(id); ok {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("%s never became pending", id)
+	}
+	ask("perm_folder0000", "")
+	ask("perm_named00000", f.project)
+
+	dir := t.TempDir()
+	for _, c := range []struct {
+		id, path, want string
+	}{
+		{"perm_folder0000", "relative/dir", "is not an absolute path"},
+		{"perm_folder0000", filepath.Join(dir, "missing"), "no such folder"},
+		{"perm_named00000", dir, "names none"},
+	} {
+		w := f.do(t, "POST", "/api/permissions/"+c.id, map[string]string{"decision": "once", "path": c.path})
+		if w.Code != 400 || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s with %q = %d %s, want %q", c.id, c.path, w.Code, w.Body.String(), c.want)
+		}
+		if _, ok := f.perms.Lookup(c.id); !ok {
+			t.Errorf("%s was answered by a refused path", c.id)
+		}
+	}
+
+	w := f.do(t, "POST", "/api/permissions/perm_folder0000", map[string]string{"decision": "once", "path": dir})
+	if w.Code != 200 {
+		t.Fatalf("an existing folder = %d %s", w.Code, w.Body.String())
+	}
+}
+
 // The allowlist rule a card keeps is a shell rule, so the decision is refused
 // for every other tool before the prefix is checked.
 func TestPermissionAlwaysIsShellOnly(t *testing.T) {
@@ -1995,7 +2038,7 @@ func TestFolderPick(t *testing.T) {
 	if w.Code != http.StatusNotImplemented {
 		t.Errorf("status = %d, want 501", w.Code)
 	}
-	if !strings.Contains(w.Body.String(), "install zenity, or type the path") {
+	if !strings.Contains(w.Body.String(), "install zenity or kdialog") {
 		t.Errorf("body = %s", w.Body.String())
 	}
 }

@@ -1656,6 +1656,7 @@ export class MockApi implements HarnessApi {
           tool: script.tool,
           agent: "",
           command: script.command,
+          path: "",
           description: "",
           prefix: prefixOf(script.command),
         });

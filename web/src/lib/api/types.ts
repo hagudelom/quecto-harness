@@ -335,6 +335,8 @@ export type HarnessEvent =
       id: string;
       tool: string;
       command: string;
+      /** The folder a directory card names, empty when it asks for one. */
+      path: string;
       prefix: string;
       description: string;
       agent: string;
@@ -473,6 +475,8 @@ export type TranscriptItem =
       id: string;
       tool: string;
       command: string;
+      /** The folder a directory card names, empty when it asks for one. */
+      path: string;
       prefix: string;
       /** What the call says the command does, in plain language. */
       description: string;

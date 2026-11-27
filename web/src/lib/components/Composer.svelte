@@ -159,7 +159,7 @@
   function answerCard(key: string): void {
     const card = cards[0];
     if (!card) return;
-    // A folder is picked in a dialog, so Enter does not answer that card.
+    // A folder is chosen on the card itself, so Enter does not answer it.
     if (key === "Enter" && asksForFolder(card)) return;
     void decide(card, key === "Enter" ? { decision: "once" } : { decision: "deny", reason: "" });
   }

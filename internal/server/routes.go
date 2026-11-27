@@ -980,9 +980,21 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Prefix = prefix
 	}
-	if body.Path != "" && (req.Tool != "request_directory" || req.Path != "" || !filepath.IsAbs(body.Path)) {
-		writeError(w, http.StatusBadRequest, "A folder is picked only on a request_directory card that names none, as an absolute path")
-		return
+	if body.Path != "" {
+		if req.Tool != "request_directory" || req.Path != "" {
+			writeError(w, http.StatusBadRequest, "A folder is picked only on a request_directory card that names none")
+			return
+		}
+		// A typed path is checked here so a mistake can be corrected while
+		// the card is still open.
+		if !filepath.IsAbs(body.Path) {
+			writeError(w, http.StatusBadRequest, body.Path+" is not an absolute path: type the folder's full path")
+			return
+		}
+		if _, err := config.ResolveProject(body.Path); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if err := s.perms.Resolve(id, perms.Decision{Kind: kind, Prefix: body.Prefix, Reason: body.Reason, Path: body.Path}); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())

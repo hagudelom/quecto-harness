@@ -16,6 +16,7 @@
 
   let prefix = $state(untrack(() => item.prefix));
   let reason = $state("");
+  let typed = $state("");
   let asking = $state(false);
   // Set from the first answer until the harness has it, so a second click
   // cannot send another.
@@ -33,7 +34,7 @@
   const mcp = $derived(mcpOf(item.tool));
 
   // request_directory without a folder asks the user to pick one, which is
-  // its own card: the dialog, or no folder at all.
+  // its own card: the dialog, a typed path, or no folder at all.
   const picking = $derived(asksForFolder(item));
   // A prefix is allowed per project, and a conversation without one has none.
   const canAlways = $derived(item.tool === "bash" && app.projectPath !== NO_FOLDER);
@@ -41,6 +42,13 @@
   async function pick(): Promise<void> {
     if (sent) return;
     const path = await pickFolder();
+    if (path) send({ decision: "once", path });
+  }
+
+  // A host without a folder dialog still takes a path typed on the card. The
+  // harness checks it and leaves the card open if it is refused.
+  function useTyped(): void {
+    const path = typed.trim();
     if (path) send({ decision: "once", path });
   }
 
@@ -100,6 +108,14 @@
     <p class="mx-4 mt-1.5 text-[13px] text-muted">This conversation can then read and write in it.</p>
     <div class="flex flex-wrap items-center gap-2 px-4 py-3">
       <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => void pick()}>Choose folder</button>
+      <input
+        class="input input-tall !w-[220px] !rounded-full"
+        placeholder="Or type a full path"
+        aria-label="Folder path"
+        bind:value={typed}
+        onkeydown={(e) => e.key === "Enter" && useTyped()}
+      />
+      <button class="chip chip-tall" disabled={sent || !typed.trim()} onclick={useTyped}>Use path</button>
       <button
         class="chip chip-plain chip-tall ml-auto text-muted"
         disabled={sent}
