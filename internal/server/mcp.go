@@ -95,8 +95,8 @@ type mcpServerBody struct {
 	ReadOnly  bool              `json:"read_only"`
 	Allow     []string          `json:"allow"`
 	// EnabledTools absent or null offers every tool not disabled.
-	EnabledTools  *[]string `json:"enabled_tools"`
-	DisabledTools []string  `json:"disabled_tools"`
+	EnabledTools  []string `json:"enabled_tools"`
+	DisabledTools []string `json:"disabled_tools"`
 }
 
 var mcpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -118,10 +118,7 @@ func (b mcpServerBody) record() (config.MCPServer, error) {
 		Command:   strings.TrimSpace(b.Command), Args: b.Args, Env: cleanMap(b.Env),
 		Cwd: strings.TrimSpace(b.Cwd), URL: strings.TrimSpace(b.URL), Headers: cleanMap(b.Headers),
 		Timeout: time.Duration(b.TimeoutS) * time.Second, ReadOnly: b.ReadOnly, Allow: b.Allow,
-		DisabledTools: b.DisabledTools,
-	}
-	if b.EnabledTools != nil {
-		srv.EnabledTools = append([]string{}, *b.EnabledTools...)
+		EnabledTools: b.EnabledTools, DisabledTools: b.DisabledTools,
 	}
 	if len(srv.Args) == 0 {
 		srv.Args = nil

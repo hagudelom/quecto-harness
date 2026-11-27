@@ -44,12 +44,10 @@ type FileMCPServer struct {
 	TimeoutS *int              `json:"timeout_s,omitempty"`
 	ReadOnly *bool             `json:"read_only,omitempty"`
 	Allow    []string          `json:"allow,omitempty"`
-	// EnabledTools and DisabledTools are the names Codex gives the same
-	// choice: the only tools offered, and tools never offered.
-	// EnabledTools is a pointer so that an empty list, which offers no tool,
-	// is kept apart from no list at all.
-	EnabledTools  *[]string `json:"enabled_tools,omitempty"`
-	DisabledTools []string  `json:"disabled_tools,omitempty"`
+	// EnabledTools absent offers every tool not in DisabledTools; an empty
+	// list offers none. DisabledTools names tools never offered.
+	EnabledTools  []string `json:"enabled_tools,omitzero"`
+	DisabledTools []string `json:"disabled_tools,omitempty"`
 }
 
 // transportNames maps what the type field may say to a transport. The
@@ -96,12 +94,7 @@ func resolveServer(name string, f FileMCPServer) MCPServer {
 	}
 	s.Allow = normaliseTools(f.Allow)
 	s.DisabledTools = normaliseTools(f.DisabledTools)
-	if f.EnabledTools != nil {
-		s.EnabledTools = normaliseTools(*f.EnabledTools)
-		if s.EnabledTools == nil {
-			s.EnabledTools = []string{}
-		}
-	}
+	s.EnabledTools = normaliseTools(f.EnabledTools)
 	problem := func(p string) {
 		if s.Problem == "" {
 			s.Problem = p
@@ -153,10 +146,9 @@ func resolveServer(name string, f FileMCPServer) MCPServer {
 func FileMCPFrom(servers []MCPServer) FileMCP {
 	out := FileMCP{Servers: map[string]FileMCPServer{}}
 	for _, s := range servers {
-		f := FileMCPServer{Args: s.Args, Env: s.Env, Headers: s.Headers, Allow: s.Allow, DisabledTools: s.DisabledTools}
-		if s.EnabledTools != nil {
-			enabled := append([]string{}, s.EnabledTools...)
-			f.EnabledTools = &enabled
+		f := FileMCPServer{
+			Args: s.Args, Env: s.Env, Headers: s.Headers, Allow: s.Allow,
+			EnabledTools: s.EnabledTools, DisabledTools: s.DisabledTools,
 		}
 		if s.Transport != "" {
 			t := string(s.Transport)
@@ -187,8 +179,13 @@ func FileMCPFrom(servers []MCPServer) FileMCP {
 	return out
 }
 
+// normaliseTools trims, dedupes and sorts names. It keeps nil apart from an
+// empty list, since an empty enabled list offers no tool.
 func normaliseTools(in []string) []string {
-	var out []string
+	if in == nil {
+		return nil
+	}
+	out := []string{}
 	for _, t := range in {
 		if t = strings.TrimSpace(t); t != "" && !slices.Contains(out, t) {
 			out = append(out, t)

@@ -126,11 +126,14 @@ func TestStoreMCPBadJSON(t *testing.T) {
 // The tool choice round-trips: no enabled list stays none, an empty one stays
 // empty, and the disabled list is trimmed and sorted.
 func TestMCPToolChoiceRoundTrips(t *testing.T) {
-	empty := []string{}
-	in := FileMCP{Servers: map[string]FileMCPServer{
-		"all":  {URL: ptr("http://a"), DisabledTools: []string{" b ", "a", "b"}},
-		"none": {URL: ptr("http://n"), EnabledTools: &empty},
-	}}
+	var in FileMCP
+	text := `{"mcpServers": {
+		"all": {"url": "http://a", "disabled_tools": [" b ", "a", "b"]},
+		"none": {"url": "http://n", "enabled_tools": []}
+	}}`
+	if err := json.Unmarshal([]byte(text), &in); err != nil {
+		t.Fatal(err)
+	}
 	servers, notes := ResolveMCP(in)
 	if len(notes) != 0 {
 		t.Fatalf("notes = %v", notes)
