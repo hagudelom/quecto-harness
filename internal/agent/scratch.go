@@ -170,6 +170,9 @@ func (e *Engine) keptBy(s *Session, told bool) string {
 	owner, project, scratch, parent, leftIn := s.ID, s.Project, s.Scratch, s.Parent, s.LeftIn
 	keeps := (&store.Session{Parent: s.Parent, LeftIn: s.LeftIn, Carried: s.Carried}).Keeps()
 	s.mu.Unlock()
+	if scratch && store.IsScratch(e.scratch, project) && e.scratchLedger().Missing(project) {
+		return ""
+	}
 	if parent != "" {
 		if !e.LauncherGone(parent) {
 			return ""

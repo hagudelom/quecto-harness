@@ -168,6 +168,17 @@ func (l *ScratchLedger) Owns(folder, session string) bool {
 	return err == nil && owner.Session == session && l.store != "" && owner.Store == l.store && owner.matchesFolder(folder)
 }
 
+// Missing reports whether folder is not on disk and no removal has it under
+// a private name, so there is nothing of it to keep.
+func (l *ScratchLedger) Missing(folder string) bool {
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	var order RemovalOrder
+	err := readJSON(l.orderPath(folder), &order)
+	return errors.Is(err, os.ErrNotExist) || (err == nil && order.Aside == "")
+}
+
 func (o ScratchOwner) matchesFolder(folder string) bool {
 	info, err := os.Lstat(folder)
 	return err == nil && info.IsDir() && o.ID != "" && FileID(info) == o.ID

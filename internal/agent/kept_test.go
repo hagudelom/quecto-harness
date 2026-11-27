@@ -291,3 +291,29 @@ func TestOrphanedRunsShareTheirLaunchersFolder(t *testing.T) {
 		t.Fatalf("Folder after last deletion: %v", err)
 	}
 }
+
+// A scratch folder removed by hand is not promised to stay, and deleting its
+// conversation forgets the folder's records.
+func TestAFolderRemovedByHandIsNotPromised(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	told, err := h.engine.Kept(s.ID)
+	if err != nil || told != "" {
+		t.Fatalf("kept = %q, %v, want none", told, err)
+	}
+	if err := h.engine.DeleteConfirmed(s.ID, told, ""); err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(dir)+".owner.json")
+	if _, err := os.Stat(owner); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the owner record of the removed folder = %v, want it gone", err)
+	}
+}
