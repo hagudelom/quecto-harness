@@ -1542,7 +1542,7 @@
   .ctxv section + section,
   .ctxv section + .ctxv-charts,
   .ctxv-charts + section {
-    margin-top: 20px;
+    margin-top: 16px;
   }
   /* The switch that lists every subagent's window. */
   .ctxv-more {
@@ -1716,6 +1716,9 @@
     margin-top: 16px;
     font-size: 12px;
     color: var(--text-2);
+  }
+  .ctxv-fill.is-tight {
+    margin-top: 10px;
   }
   .ctxv-fill > div {
     display: flex;

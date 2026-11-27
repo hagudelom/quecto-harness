@@ -362,7 +362,7 @@
           <h4>
             All windows
             <button class="ctxv-more" type="button" aria-expanded={showRuns} onclick={() => (showRuns = !showRuns)}>
-              <span class="num">{k(windows.total)}</span>{showRuns ? "Hide" : "Each agent"}
+              <span class="num">{k(windows.total)}</span>{showRuns ? "Hide" : "Details"}
             </button>
           </h4>
           <div class="ctxv-split" role="img" aria-label="This session {k(use.fill)}, subagents {k(windows.subs)}">
@@ -371,18 +371,22 @@
               <span class={run.cls} style="flex:{run.n}" title="{run.label}, {k(run.n)}"></span>
             {/each}
           </div>
+          <!-- The two totals share one line, the way the breakdown above does. -->
+          <div class="ctxv-fill is-tight">
+            <div>
+              <span class="ctxdot seg-msg"></span>This session
+              <b class="num">{k(use.fill)}</b>
+              <i class="num">{((use.fill / windows.total) * 100).toFixed(1)}%</i>
+            </div>
+            <div>
+              <span class="ctxdot seg-rules"></span>Subagents
+              <b class="num">{k(windows.subs)}</b>
+              <i class="num">{((windows.subs / windows.total) * 100).toFixed(1)}%</i>
+            </div>
+          </div>
+          {#if showRuns}
           <div class="ctxv-rows">
-            <div class="ctxv-row">
-              <span class="ctxv-row-name"><span class="ctxdot seg-msg"></span><span>This session</span></span>
-              <span class="num">{k(use.fill)}</span>
-              <span class="num">{((use.fill / windows.total) * 100).toFixed(1)}%</span>
-            </div>
-            <div class="ctxv-row">
-              <span class="ctxv-row-name"><span class="ctxdot seg-rules"></span><span>Subagents</span></span>
-              <span class="num">{k(windows.subs)}</span>
-              <span class="num">{((windows.subs / windows.total) * 100).toFixed(1)}%</span>
-            </div>
-            {#each showRuns ? windows.runs : [] as run (run.id)}
+            {#each windows.runs as run (run.id)}
               <div class="ctxv-row is-sub">
                 <span class="ctxv-row-name">
                   <span class="ctxdot {run.cls}"></span><span>{run.label}</span>
@@ -392,6 +396,7 @@
               </div>
             {/each}
           </div>
+          {/if}
         </section>
       {/if}
 
