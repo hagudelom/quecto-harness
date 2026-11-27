@@ -293,6 +293,25 @@ func TestManagerRenewsASessionEndedUnderAList(t *testing.T) {
 	}
 }
 
+// A renewed session may list other tools. The turn under way keeps its
+// offer and the next one lists again from the new session.
+func TestManagerListsAgainAfterARenewedSession(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"a", "b"}
+	m := newTestManager(t, httpServer(srv))
+	ctx := context.Background()
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__a" {
+		t.Fatalf("first offer = %s", wires(offered))
+	}
+	forgetSession(h)
+	if _, err := m.Call(ctx, "", "remote", "echo", nil, time.Minute); err != nil {
+		t.Fatalf("call across the renewal = %v", err)
+	}
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
+		t.Fatalf("offer after the renewal = %s", wires(offered))
+	}
+}
+
 // A 404 on notifications/initialized ends a session that was never used, so
 // the start runs initialize once more rather than counting a failure.
 func TestManagerStartsAgainWhenInitializedIsRefused(t *testing.T) {

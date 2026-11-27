@@ -258,6 +258,9 @@ type httpFake struct {
 	// lost is how many notifications/initialized are answered 404, as by a
 	// server that forgets a session as soon as it hands it out.
 	lost int
+	// catalog, when set, is the one tool each session lists, by the number
+	// of initializes so far.
+	catalog []string
 }
 
 func newHTTPFake(t *testing.T) (*httpFake, *httptest.Server) {
@@ -334,6 +337,17 @@ func (h *httpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.missing = append(h.missing, m.Method)
 			h.mu.Unlock()
 		}
+	}
+	h.mu.Lock()
+	catalog, inits := h.catalog, h.inits
+	h.mu.Unlock()
+	if m.Method == "tools/list" && catalog != nil {
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{
+			"tools": []any{map[string]any{"name": catalog[min(inits, len(catalog))-1], "inputSchema": map[string]any{"type": "object"}}},
+		}})
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(out)
+		return
 	}
 	if len(m.ID) == 0 || m.Method == "" {
 		h.fake.handle(m)

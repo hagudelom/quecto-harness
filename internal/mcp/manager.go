@@ -489,9 +489,13 @@ func (in *instance) watch(c *Client) {
 }
 
 // renew replaces a client whose session the server ended with a new one.
-// The caller sends its request again on the result once, and no more.
+// The caller sends its request again on the result once, and no more. The
+// new session may list other tools, so the next offer lists again.
 func (in *instance) renew(ctx context.Context, m *Manager, old *Client) (*Client, error) {
 	in.forget(old)
+	m.mu.Lock()
+	m.dirty[in.key.server] = true
+	m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
