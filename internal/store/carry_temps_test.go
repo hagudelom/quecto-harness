@@ -1,0 +1,122 @@
+package store
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func carryWith(t *testing.T, src, dst, temps string) Carried {
+	t.Helper()
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer to.Close()
+	c, err := CarryRoots(from, to, temps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func leftTemps(t *testing.T, dir string) []string {
+	t.Helper()
+	var found []string
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(d.Name(), ".carry-") {
+			found = append(found, p)
+		}
+		return nil
+	})
+	return found
+}
+
+// On a volume that takes no hard links each file is still copied whole under
+// its final name, and a name already there is kept.
+func TestCarryWithoutHardLinks(t *testing.T) {
+	saved := linkFile
+	linkFile = func(*os.Root, string, string) error {
+		return &os.LinkError{Op: "link", Err: syscall.ENOTSUP}
+	}
+	t.Cleanup(func() { linkFile = saved })
+	src, dst := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(src, "sub"), 0o700)
+	writeFile(t, filepath.Join(src, "a.txt"), "new")
+	writeFile(t, filepath.Join(src, "sub", "b.txt"), "b")
+	writeFile(t, filepath.Join(dst, "a.txt"), "mine")
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	c := carryWith(t, src, dst, temps)
+	if c.Copied != 1 || c.There != 1 || c.Failed != 0 {
+		t.Errorf("carried = %+v", c)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "sub", "b.txt")); string(b) != "b" {
+		t.Errorf("the copied file = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "a.txt")); string(b) != "mine" {
+		t.Errorf("the file already there = %q, want it kept", b)
+	}
+	if left := leftTemps(t, dst); len(left) > 0 {
+		t.Errorf("temporary files are left: %v", left)
+	}
+	if _, err := os.Stat(temps); !os.IsNotExist(err) {
+		t.Errorf("the list of temporary names outlived the copy: %v", err)
+	}
+}
+
+// A copy cut short leaves its temporary files and a half-written file in the
+// destination. The next run removes exactly those it recorded, and leaves a
+// person's own file of the same shape, or one whose identity is not the
+// recorded one.
+func TestCarryRemovesTheTempsOfACopyCutShort(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "half.txt"), "whole")
+	ours := ".carry-0123456789ab"
+	writeFile(t, filepath.Join(dst, ours), "partial")
+	writeFile(t, filepath.Join(dst, "half.txt"), "wh")
+	writeFile(t, filepath.Join(dst, ".carry-x"), "a person's file")
+	writeFile(t, filepath.Join(dst, ".carry-y"), "another")
+	id := func(name string) string {
+		info, err := os.Lstat(filepath.Join(dst, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return FileID(info)
+	}
+	var lines []string
+	for _, e := range []tempEntry{
+		{Name: ours, ID: id(ours)},
+		{Name: "half.txt", ID: id("half.txt"), Partial: true},
+		{Name: ".carry-y", ID: "0:0"},
+	} {
+		b, _ := json.Marshal(e)
+		lines = append(lines, string(b))
+	}
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	if err := os.WriteFile(temps, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := carryWith(t, src, dst, temps)
+	if c.Copied != 1 || c.There != 0 {
+		t.Errorf("carried = %+v", c)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ours)); !os.IsNotExist(err) {
+		t.Errorf("the recorded temporary file is still there: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "half.txt")); string(b) != "whole" {
+		t.Errorf("the half-written file = %q, want it copied again", b)
+	}
+	for _, name := range []string{".carry-x", ".carry-y"} {
+		if _, err := os.Lstat(filepath.Join(dst, name)); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
+}

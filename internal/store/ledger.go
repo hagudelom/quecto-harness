@@ -67,6 +67,12 @@ func (l *Ledger) orderPath(folder string) string {
 	return filepath.Join(l.dir, filepath.Base(folder)+".remove.json")
 }
 
+// Temps is the file listing the names a move out of folder makes in the
+// folder it moves to, which a copy cut short clears on the next try.
+func (l *Ledger) Temps(folder string) string {
+	return filepath.Join(l.dir, filepath.Base(folder)+".carry")
+}
+
 // Own records that folder, as info shows it, was made for session.
 func (l *Ledger) Own(folder, session string, info os.FileInfo) error {
 	if !scratchName.MatchString(filepath.Base(folder)) {

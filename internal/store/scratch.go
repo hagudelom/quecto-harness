@@ -1,8 +1,11 @@
 package store
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"syscall"
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
@@ -266,14 +270,23 @@ func CarryScratch(src, dst string) (Carried, error) {
 		return Carried{}, err
 	}
 	defer to.Close()
-	return CarryRoots(from, to)
+	return CarryRoots(from, to, "")
 }
 
 // CarryRoots is CarryScratch between two folders already open, so a caller
-// that checked which folders they are copies between those very ones.
-func CarryRoots(from, to *os.Root) (Carried, error) {
+// that checked which folders they are copies between those very ones. temps
+// is a file outside both that lists the names the copy makes in to before
+// they are final; empty keeps no list. A list left by a copy cut short is
+// cleared first.
+func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	var c Carried
-	var err error
+	if err := clearTemps(to, temps); err != nil {
+		return c, fmt.Errorf("remove what an earlier copy left: %w", err)
+	}
+	log, err := openTemps(temps)
+	if err != nil {
+		return c, err
+	}
 	var total int64
 	entries := 0
 	err = fs.WalkDir(from.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
@@ -317,7 +330,7 @@ func CarryRoots(from, to *os.Root) (Carried, error) {
 			c.Held++
 			return nil
 		}
-		n, err := copyOne(from, to, rel, carryTotal-total)
+		n, err := copyOne(from, to, rel, carryTotal-total, log)
 		switch {
 		case errors.Is(err, fs.ErrExist):
 			c.There++
@@ -329,17 +342,139 @@ func CarryRoots(from, to *os.Root) (Carried, error) {
 		}
 		return nil
 	})
+	if log != nil {
+		log.f.Close()
+		if err == nil {
+			// The names each file used are gone by now unless a removal
+			// failed, which keeps the list for the next copy.
+			err = clearTemps(to, temps)
+		}
+	}
 	return c, err
+}
+
+// tempEntry is one line of a copy's list of names. A temporary file has its
+// identity; a final name written in place, when links are not supported, is
+// Partial until a later line marks it Done.
+type tempEntry struct {
+	Name    string `json:"name"`
+	ID      string `json:"id,omitempty"`
+	Partial bool   `json:"partial,omitempty"`
+	Done    bool   `json:"done,omitempty"`
+}
+
+// tempLog appends to the list of names a copy makes, each line on disk
+// before the copy goes on.
+type tempLog struct{ f *os.File }
+
+func openTemps(path string) (*tempLog, error) {
+	if path == "" {
+		return nil, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &tempLog{f: f}, nil
+}
+
+func (l *tempLog) add(e tempEntry) error {
+	if l == nil {
+		return nil
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if _, err := l.f.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	return l.f.Sync()
+}
+
+// clearTemps removes the names a list at path records that are still in to
+// with the identity recorded, and then the list. A name with another
+// identity, or a final name marked done, is left. A removal that fails keeps
+// the list for a later try.
+func clearTemps(to *os.Root, path string) error {
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var entries []tempEntry
+	done := map[string]bool{}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var e tempEntry
+		// A line cut off by a crash is skipped.
+		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Name == "" {
+			continue
+		}
+		if e.Done {
+			done[e.Name] = true
+		} else {
+			entries = append(entries, e)
+		}
+	}
+	var failed error
+	for _, e := range entries {
+		if e.ID == "" || (e.Partial && done[e.Name]) {
+			continue
+		}
+		info, err := to.Lstat(e.Name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			failed = err
+			continue
+		}
+		if !info.Mode().IsRegular() || FileID(info) != e.ID {
+			continue
+		}
+		if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = err
+		}
+	}
+	if failed != nil {
+		return failed
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // errTooLarge is a file past what is left of the copy limits.
 var errTooLarge = errors.New("the file is past the copy limit")
 
+// linkFile puts a second name on a file through a root. Tests replace it to
+// stand for a volume without hard links.
+var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(oldname, newname) }
+
+// linkUnsupported reports whether a link failed because the volume takes
+// none, as exFAT, FAT and many network shares do.
+func linkUnsupported(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EPERM)
+}
+
 // copyOne copies one file. The bytes are counted as they are copied, since
 // the source may grow after it was listed. The file is written under a short
 // temporary name beside its final one and linked into place through the
-// root, which fails rather than replace a file already there.
-func copyOne(from, to *os.Root, rel string, room int64) (int64, error) {
+// root, which fails rather than replace a file already there. Where the
+// volume takes no links, the final name is created new and filled from the
+// temporary file. Each name is on the list before anything is written to it.
+func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, error) {
 	if _, err := to.Lstat(rel); err == nil {
 		return 0, fs.ErrExist
 	}
@@ -353,11 +488,15 @@ func copyOne(from, to *os.Root, rel string, room int64) (int64, error) {
 		return 0, err
 	}
 	tmp := filepath.Join(filepath.Dir(rel), ".carry-"+randomHex(6))
-	out, err := to.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	out, err := to.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return 0, err
 	}
 	defer to.Remove(tmp)
+	defer out.Close()
+	if err := logOpened(log, out, tmp, false); err != nil {
+		return 0, err
+	}
 	limit := min(int64(carryFile), room)
 	n, err := io.Copy(out, io.LimitReader(in, limit+1))
 	if err == nil && n > limit {
@@ -366,11 +505,61 @@ func copyOne(from, to *os.Root, rel string, room int64) (int64, error) {
 	if err == nil {
 		err = out.Sync()
 	}
+	if err != nil {
+		return 0, err
+	}
+	err = linkFile(to, tmp, rel)
+	if err == nil || !linkUnsupported(err) {
+		return n, err
+	}
+	if _, err := out.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return n, fillNew(to, rel, out, info.Mode().Perm(), log)
+}
+
+// logOpened puts a file just created on the list, by its identity.
+func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
+	if log == nil {
+		return nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return log.add(tempEntry{Name: name, ID: FileID(info), Partial: partial})
+}
+
+// fillNew creates rel, which must not exist, and copies src into it. A file
+// that does not fill whole is removed again.
+func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *tempLog) error {
+	out, err := to.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if err := logOpened(log, out, rel, true); err != nil {
+		out.Close()
+		to.Remove(rel)
+		return err
+	}
+	_, err = io.Copy(out, src)
+	if err == nil {
+		err = out.Sync()
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return 0, err
+		if to.Remove(rel) == nil {
+			log.add(tempEntry{Name: rel, Done: true})
+		}
+		return err
 	}
-	return n, to.Link(tmp, rel)
+	if err := log.add(tempEntry{Name: rel, Done: true}); err != nil {
+		// The list still calls the file partial, so it goes rather than be
+		// taken for one a later clear may remove.
+		to.Remove(rel)
+		return err
+	}
+	return nil
 }

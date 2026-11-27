@@ -493,7 +493,7 @@ func (e *Engine) carry(s *Session) bool {
 		case !sameFolder(dst, toSeen, toID):
 			c.Reason = "the folder this conversation moved to could not be confirmed as the same one"
 		default:
-			got, err := store.CarryRoots(src, dst)
+			got, err := store.CarryRoots(src, dst, e.ledger().Temps(from))
 			if err != nil {
 				return retry(err)
 			}
