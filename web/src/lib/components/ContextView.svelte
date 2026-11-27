@@ -139,11 +139,13 @@
   // The context after every request, turn by turn. A turn that kept no
   // requests of its own adds its last one. The scale is the window where one
   // is known, so the headroom and the compaction line read true.
+  // The charts take the panel's width less its padding, measured on the
+  // panel itself so either chart has it when the other is not drawn.
   let width = $state(0);
-  const W = $derived(Math.max(width, 240));
-  const H = 112;
-  const TOP = 8;
-  const BASE = 90;
+  const W = $derived(Math.max(width - 32, 200));
+  const H = 92;
+  const TOP = 6;
+  const BASE = 74;
   const growth = $derived.by(() => {
     const points: { turn: number; req: number; v: number }[] = [];
     turns.forEach((c, i) => {
@@ -221,7 +223,7 @@
   );
   const bars = $derived.by(() => {
     if (timed.length === 0) return null;
-    const base = 78;
+    const base = 62;
     const peak = Math.max(...timed.map((t) => (t.c.firstMs ?? 0) + (t.c.genMs ?? 0) + (t.c.toolMs ?? 0)), 1);
     const slot = W / timed.length;
     const w = Math.min(56, slot * 0.62);
@@ -277,7 +279,7 @@
   </div>
 {:else}
   <div class="artifact-body">
-    <div class="ctxv min-h-0 flex-1 overflow-y-auto">
+    <div class="ctxv min-h-0 flex-1 overflow-y-auto" bind:clientWidth={width}>
       <section>
         <h4 class="ctxv-who">
           <span class="ctxv-who-name">
@@ -385,7 +387,7 @@
       {#if growth}
         <section>
           <h4>Growth<span>By request</span></h4>
-          <div class="ctxv-chart-wrap" bind:clientWidth={width}>
+          <div class="ctxv-chart-wrap">
             <svg class="ctxv-chart" viewBox="0 0 {W} {H}" width={W} height={H} role="img" aria-label="Context after each request">
               <line x1="4" x2={growth.right} y1={BASE} y2={BASE} stroke="var(--hair)" />
               {#if growth.top !== null}
@@ -438,69 +440,44 @@
       {#if turns.length > 0}
         <section>
           <h4>This session<span>{stats.turns} {stats.turns === 1 ? "turn" : "turns"}, {stats.steps} steps</span></h4>
+          <!-- Always six cards, so the grid is two rows of three. A figure the
+               server did not report keeps its card and says so; the small
+               picture is drawn where there is something to draw. -->
           <div class="ctxv-cards">
-            {#if hit !== undefined}
-              <div class="ctxv-card">
-                <span class="ctxv-card-label">From cache</span>
-                <div class="ctxv-card-pic">
+            <div class="ctxv-card" class:is-empty={hit === undefined}>
+              <span class="ctxv-card-label">From cache</span>
+              <div class="ctxv-card-pic">
+                {#if hit !== undefined}
                   <div class="ctxv-mini"><span class="seg-msg" style="flex:{hit}"></span><span class="is-rest" style="flex:{100 - hit}"></span></div>
-                </div>
-                <b class="num">{hit}%</b>
-                <span class="ctxv-card-foot">{k(sums.cached)} of {k(sums.input)} input</span>
+                {/if}
               </div>
-            {:else}
-              <!-- A figure the server did not report keeps its place, so the grid stays whole. -->
-              <div class="ctxv-card is-empty">
-                <span class="ctxv-card-label">From cache</span>
-                <div class="ctxv-card-pic"></div>
-                <b class="num">None</b>
-                <span class="ctxv-card-foot">Not reported by the server</span>
+              <b class="num">{hit !== undefined ? `${hit}%` : "None"}</b>
+              <span class="ctxv-card-foot">{hit !== undefined ? `${k(sums.cached)} of ${k(sums.input)} input` : "Not reported by the server"}</span>
+            </div>
+            <div class="ctxv-card" class:is-empty={tps === 0}>
+              <span class="ctxv-card-label">Speed</span>
+              <div class="ctxv-card-pic">
+                {#if rates.length > 1}
+                  <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+                    <polyline points={spark(rates)} />
+                  </svg>
+                {/if}
               </div>
-            {/if}
-            {#if tps > 0}
-              <div class="ctxv-card">
-                <span class="ctxv-card-label">Speed</span>
-                <div class="ctxv-card-pic">
-                  {#if rates.length > 1}
-                    <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                      <polyline points={spark(rates)} />
-                    </svg>
-                  {:else}
-              <!-- A figure the server did not report keeps its place, so the grid stays whole. -->
-              <div class="ctxv-card is-empty">
-                <span class="ctxv-card-label">Speed</span>
-                <div class="ctxv-card-pic"></div>
-                <b class="num">None</b>
-                <span class="ctxv-card-foot">Not reported by the server</span>
+              <b class="num">{tps > 0 ? `${tps} tok/s` : "None"}</b>
+              <span class="ctxv-card-foot">{tps === 0 ? "Not reported by the server" : rates.length > 1 ? "Per request" : "While generating"}</span>
+            </div>
+            <div class="ctxv-card" class:is-empty={sums.firstN === 0}>
+              <span class="ctxv-card-label">First token</span>
+              <div class="ctxv-card-pic">
+                {#if firsts.length > 1}
+                  <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+                    <polyline points={spark(firsts)} />
+                  </svg>
+                {/if}
               </div>
-            {/if}
-                </div>
-                <b class="num">{tps} tok/s</b>
-                <span class="ctxv-card-foot">{rates.length > 1 ? "Per request" : "While generating"}</span>
-              </div>
-            {/if}
-            {#if sums.firstN > 0}
-              <div class="ctxv-card">
-                <span class="ctxv-card-label">First token</span>
-                <div class="ctxv-card-pic">
-                  {#if firsts.length > 1}
-                    <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                      <polyline points={spark(firsts)} />
-                    </svg>
-                  {:else}
-              <!-- A figure the server did not report keeps its place, so the grid stays whole. -->
-              <div class="ctxv-card is-empty">
-                <span class="ctxv-card-label">First token</span>
-                <div class="ctxv-card-pic"></div>
-                <b class="num">None</b>
-                <span class="ctxv-card-foot">Not reported by the server</span>
-              </div>
-            {/if}
-                </div>
-                <b class="num">{duration(sums.first / sums.firstN)}</b>
-                <span class="ctxv-card-foot">{firsts.length > 1 ? "Per request" : "Average"}</span>
-              </div>
-            {/if}
+              <b class="num">{sums.firstN > 0 ? duration(sums.first / sums.firstN) : "None"}</b>
+              <span class="ctxv-card-foot">{sums.firstN === 0 ? "Not reported by the server" : firsts.length > 1 ? "Per request" : "Average"}</span>
+            </div>
             <div class="ctxv-card">
               <span class="ctxv-card-label">Generated</span>
               <div class="ctxv-card-pic">
@@ -526,28 +503,20 @@
               <b class="num">{sums.requests}</b>
               <span class="ctxv-card-foot">Over {turns.length} {turns.length === 1 ? "turn" : "turns"}</span>
             </div>
-            {#if sums.timed && spent > 0}
-              <div class="ctxv-card">
-                <span class="ctxv-card-label">Took</span>
-                <div class="ctxv-card-pic">
+            <div class="ctxv-card">
+              <span class="ctxv-card-label">Took</span>
+              <div class="ctxv-card-pic">
+                {#if sums.timed && spent > 0}
                   <div class="ctxv-mini" title="Waiting {duration(sums.first)}, generating {duration(sums.gen)}, tools {duration(sums.tool)}">
                     <span class="seg-system" style="flex:{sums.first}"></span>
                     <span class="seg-msg" style="flex:{sums.gen}"></span>
                     <span class="seg-tools" style="flex:{sums.tool}"></span>
                   </div>
-                </div>
-                <b class="num">{duration(sums.ms)}</b>
-                <span class="ctxv-card-foot">{Math.round((sums.tool / spent) * 100)}% in tools</span>
+                {/if}
               </div>
-            {:else}
-              <!-- A figure the server did not report keeps its place, so the grid stays whole. -->
-              <div class="ctxv-card is-empty">
-                <span class="ctxv-card-label">Took</span>
-                <div class="ctxv-card-pic"></div>
-                <b class="num">None</b>
-                <span class="ctxv-card-foot">Not reported by the server</span>
-              </div>
-            {/if}
+              <b class="num">{duration(sums.ms)}</b>
+              <span class="ctxv-card-foot">{sums.timed && spent > 0 ? `${Math.round((sums.tool / spent) * 100)}% in tools` : "No breakdown by phase"}</span>
+            </div>
           </div>
         </section>
       {/if}
@@ -557,7 +526,7 @@
           <h4>
             Time by turn<span class="num">{timed.length < turns.length ? `Last ${timed.length} turns` : duration(sums.ms)}</span>
           </h4>
-          <svg class="ctxv-chart" viewBox="0 0 {W} {bars.base + 32}" width={W} height={bars.base + 32} role="img" aria-label="Time by turn">
+          <svg class="ctxv-chart" viewBox="0 0 {W} {bars.base + (bars.detail ? 30 : 18)}" width={W} height={bars.base + (bars.detail ? 30 : 18)} role="img" aria-label="Time by turn">
             <line x1="0" x2={W} y1={bars.base} y2={bars.base} stroke="var(--hair)" />
             {#each bars.cols as col (col.n)}
               <g>

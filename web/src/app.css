@@ -1537,10 +1537,10 @@
   /* The Context section: the window, every window, how it grew and what the
      session spent, with compaction held below the scroll. */
   .ctxv {
-    padding: 16px 16px 18px;
+    padding: 14px 16px 14px;
   }
   .ctxv section + section {
-    margin-top: 16px;
+    margin-top: 12px;
   }
   /* The switch that lists every subagent's window. */
   .ctxv-more {
@@ -1563,7 +1563,7 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
-    margin: 0 0 10px;
+    margin: 0 0 8px;
     font-size: 11.5px;
     font-weight: 500;
     color: var(--muted);
@@ -1574,7 +1574,7 @@
   }
   /* The agent answering, and its model, over the window. */
   .ctxv h4.ctxv-who {
-    margin-bottom: 14px;
+    margin-bottom: 10px;
     font-size: 13px;
     font-weight: 400;
     color: var(--muted);
@@ -1606,8 +1606,8 @@
   }
   .ctxv-gauge {
     flex: none;
-    width: 124px;
-    height: 124px;
+    width: 104px;
+    height: 104px;
   }
   .ctxv-gauge circle {
     fill: none;
@@ -1660,7 +1660,7 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 7px;
     min-width: 0;
     margin: 0;
   }
@@ -1669,7 +1669,7 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 10px;
-    padding-bottom: 10px;
+    padding-bottom: 7px;
     border-bottom: 1px solid var(--hair);
   }
   .ctxv-stats > div:last-child {
@@ -1698,8 +1698,8 @@
   .ctxv-fill {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px 18px;
-    margin-top: 16px;
+    gap: 5px 18px;
+    margin-top: 10px;
     font-size: 12px;
     color: var(--text-2);
   }
@@ -1837,7 +1837,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px 14px;
-    margin-top: 10px;
+    margin-top: 6px;
     font-size: 11.5px;
     color: var(--text-2);
   }
@@ -1860,9 +1860,9 @@
   .ctxv-card {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
-    padding: 9px 10px 10px;
+    padding: 7px 10px 8px;
     border: 1px solid var(--card-edge);
     border-radius: 8px;
     background: var(--card);
@@ -1889,7 +1889,7 @@
   .ctxv-card-pic {
     display: flex;
     align-items: center;
-    height: 28px;
+    height: 18px;
   }
   .ctxv-mini {
     display: flex;
@@ -1907,7 +1907,7 @@
   .ctxv-spark {
     display: block;
     width: 100%;
-    height: 28px;
+    height: 18px;
     overflow: visible;
   }
   .ctxv-spark polyline {
@@ -1922,7 +1922,7 @@
     align-items: flex-end;
     gap: 2px;
     width: 100%;
-    height: 22px;
+    height: 16px;
   }
   .ctxv-reqs i {
     flex: 1;
