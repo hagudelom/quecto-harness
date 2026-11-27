@@ -454,3 +454,32 @@ func TestHTTPSendsNothingOnAnEndedSession(t *testing.T) {
 		t.Errorf("a send after the session ended = %v, want it refused before going out", err)
 	}
 }
+
+// A call already sent when another request finds the session ended fails,
+// but never as an ended session, which would have it sent again on a new one.
+func TestHTTPCallInFlightWhenTheSessionEnds(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	c := start(t, Spec{HTTP: httpSpec(srv)}, Options{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.CallTool(context.Background(), "slow", nil)
+		done <- err
+	}()
+	waitFor(t, func() bool {
+		h.fake.mu.Lock()
+		defer h.fake.mu.Unlock()
+		return len(h.fake.slow) == 1
+	})
+	forgetSession(h)
+	if err := c.Ping(context.Background()); !errors.Is(err, errSessionExpired) {
+		t.Fatalf("ping = %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, errSessionExpired) {
+			t.Fatalf("call in flight = %v, want a failure other than an ended session", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call outlived the session")
+	}
+}
