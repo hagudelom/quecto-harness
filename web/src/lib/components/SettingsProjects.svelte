@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from "../api";
+  import { api, type UnreadableSession } from "../api";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import X from "phosphor-svelte/lib/XIcon";
   import { shortPath } from "../format";
@@ -28,7 +28,7 @@
     if (ok) await removeProject(path);
   }
 
-  let unreadable = $state<string[]>([]);
+  let unreadable = $state<UnreadableSession[]>([]);
   let feedback = $state("");
   let checking = $state(false);
 
@@ -44,15 +44,29 @@
     }
   }
 
+  async function deleteRun(id: string) {
+    if (!(await confirm({
+      title: "Delete recorded run?",
+      body: `Any current transcript and saved output for ${id} will be deleted. Archived copies stay in the sessions folder.`,
+      confirmLabel: "Delete run",
+    }))) return;
+    try {
+      await api.deleteSession(id);
+      await checkTranscripts();
+    } catch (err) {
+      feedback = err instanceof Error ? err.message : "Could not delete the run.";
+    }
+  }
+
   async function archive(id: string) {
     if (!(await confirm({
       title: "Archive unreadable transcript?",
-      body: `The file for ${id} will be renamed in the sessions folder. Its contents are kept for recovery.`,
+      body: `The file for ${id} will be renamed in the sessions folder. The archived transcript and its saved output stay in the sessions folder.`,
       confirmLabel: "Archive",
     }))) return;
     try {
       const path = await api.archiveUnreadable(id);
-      unreadable = unreadable.filter((entry) => entry !== id);
+      unreadable = unreadable.filter((entry) => entry.id !== id);
       feedback = `Transcript archived at ${path}.`;
     } catch (err) {
       feedback = err instanceof Error ? err.message : "Could not archive the transcript.";
@@ -88,11 +102,24 @@
     <h4 class="field-head">Unreadable transcripts</h4>
     <button class="btn btn-sm btn-ghost" disabled={checking} onclick={checkTranscripts}>Check transcripts</button>
   </div>
-  {#each unreadable as id (id)}
+  {#each unreadable as { id, runs } (id)}
     <div class="flex items-center justify-between gap-2">
       <code>{id}</code>
-      <button class="btn btn-sm btn-ghost" onclick={() => archive(id)}>Archive</button>
+      <button class="btn btn-sm btn-ghost" disabled={runs.length > 0} onclick={() => archive(id)}>Archive</button>
     </div>
+    {#if runs.length}
+      <p class="text-[12.5px] text-muted">Resolve the recorded runs before archiving this transcript.</p>
+      {#each runs as run (run)}
+        <div class="flex items-center justify-between gap-2">
+          <code>{run}</code>
+          {#if unreadable.some((entry) => entry.id === run)}
+            <span class="text-[12.5px] text-muted">Archive this unreadable run first.</span>
+          {:else}
+            <button class="btn btn-sm btn-ghost" onclick={() => deleteRun(run)}>Delete run</button>
+          {/if}
+        </div>
+      {/each}
+    {/if}
   {/each}
   {#if feedback}<p class="text-[12.5px] text-muted" role="status">{feedback}</p>{/if}
 </div>

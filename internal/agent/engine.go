@@ -1090,6 +1090,11 @@ func (e *Engine) Delete(id string) error {
 		return err
 	}
 	s, err := e.Get(id)
+	if errors.Is(err, ErrNotFound) {
+		if missingErr := e.store.RemoveMissingRun("", id); !errors.Is(missingErr, store.ErrNotFound) {
+			return missingErr
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -1115,7 +1120,7 @@ func (e *Engine) Delete(id string) error {
 	// Subagent runs go before their launcher, so a failure part way leaves
 	// the launcher in place to be deleted again.
 	for _, id := range missing {
-		if err := e.store.RemoveMissingRun(s.ID, id); err != nil {
+		if err := e.store.RemoveMissingRun(s.ID, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 	}

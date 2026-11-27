@@ -1217,7 +1217,7 @@ export class MockApi implements HarnessApi {
     if (session) session.title = title;
   }
 
-  async unreadableSessions(): Promise<string[]> { return []; }
+  async unreadableSessions() { return []; }
 
   async archiveUnreadable(): Promise<string> { throw new Error("Transcript not found"); }
 

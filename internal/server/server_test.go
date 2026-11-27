@@ -3189,3 +3189,60 @@ func TestUnreadableSessionRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRecoveryCanRemoveTheRunsOfAnUnreadableLauncher(t *testing.T) {
+	f := newFixture(t)
+	st := f.srv.store
+	parent, missing, readable := store.NewID(), store.NewID(), store.NewID()
+	dir := f.cfg.Paths().Sessions
+	for _, id := range []string{parent, missing, readable} {
+		doc := &store.Session{ID: id, Project: f.project}
+		if id != parent {
+			doc.Parent = parent
+		}
+		if err := st.Save(doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(st.SpillDir(id), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, missing+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, parent+".json"), []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.srv.store = after
+	f.srv.engine = agent.NewEngine(ctx, f.cfg, after, f.files, agent.Clients{Pool: llm.NewPool()}, search.NewProviders(), f.perms, f.hub)
+	list := f.do(t, "GET", "/api/recovery/sessions?include=runs", nil)
+	for _, id := range []string{parent, missing, readable} {
+		if !strings.Contains(list.Body.String(), id) {
+			t.Errorf("Recovery list omits %s", id)
+		}
+	}
+	archive := "/api/recovery/sessions/" + parent + "/archive"
+	if w := f.do(t, "POST", archive, nil); w.Code != 409 {
+		t.Fatalf("Archive before deletion = %d", w.Code)
+	}
+	for _, id := range []string{missing, readable} {
+		if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != 204 {
+			t.Errorf("Delete run = %d %s", w.Code, w.Body.String())
+		}
+		if _, err := os.Stat(st.SpillDir(id)); !os.IsNotExist(err) {
+			t.Errorf("Run output remains: %v", err)
+		}
+	}
+	if w := f.do(t, "POST", archive, nil); w.Code != 200 {
+		t.Errorf("Archive = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(st.SpillDir(parent)); err != nil {
+		t.Error(err)
+	}
+}

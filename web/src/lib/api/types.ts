@@ -1,6 +1,11 @@
 // Shapes of the harness HTTP API and its SSE stream. Components read these
 // types only, so a real client can replace the mock without touching the UI.
 
+export interface UnreadableSession {
+  id: string;
+  runs: string[];
+}
+
 export type ModelStatus =
   | "unloaded"
   | "loading"
@@ -859,7 +864,7 @@ export interface HarnessApi {
   pickedUrl(path: string): string;
   /** Where a file the harness stored for a message is served from. */
   attachmentUrl(file: string): string;
-  unreadableSessions(): Promise<string[]>;
+  unreadableSessions(): Promise<UnreadableSession[]>;
   archiveUnreadable(id: string): Promise<string>;
   deleteSession(id: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;

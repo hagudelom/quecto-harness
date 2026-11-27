@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
@@ -301,7 +302,9 @@ func Open(dir string) (*Sessions, error) {
 	if parents == nil {
 		parents = map[string]relation{}
 	}
+	present := make(map[string]bool, len(entries))
 	for _, e := range entries {
+		present[e.Name()] = true
 		if !namePattern.MatchString(e.Name()) {
 			continue
 		}
@@ -318,10 +321,14 @@ func Open(dir string) (*Sessions, error) {
 			parents[sess.ID] = relation{Parent: sess.Parent, Project: sess.Project}
 		}
 	}
-	// A missing run keeps its recorded launcher until deletion accounts for its output.
-	if len(parents) > 0 || len(s.led.Cleanup) > 0 || !maps.Equal(parents, s.led.Parents) {
-		s.led.Parents = parents
-		if err := s.writeLedgerLocked(); err != nil {
+	for id, r := range parents {
+		if !present[id+".json"] && !present[r.Parent+".json"] && !present[id+".files"] {
+			delete(parents, id)
+		}
+	}
+	s.led.Parents = parents
+	if len(parents) > 0 || len(s.led.Cleanup) > 0 || present[ledgerFile] || present[ledgerFile+".backup"] {
+		if err := s.writeLedgerLocked(true); err != nil {
 			log.Printf("sessions/%s: %v", ledgerFile, err)
 		}
 	}
@@ -385,7 +392,7 @@ func (s *Sessions) relate(sess *Session) error {
 		s.led.Parents = map[string]relation{}
 	}
 	s.led.Parents[sess.ID] = r
-	if err := s.writeLedgerLocked(); err != nil {
+	if err := s.writeLedgerLocked(false); err != nil {
 		if had {
 			s.led.Parents[sess.ID] = old
 		} else {
@@ -506,18 +513,26 @@ func moveAside(path string) (string, error) {
 	}
 }
 
-// writeLedgerLocked saves the ledger. The caller holds ledMu.
-func (s *Sessions) writeLedgerLocked() error {
+// writeLedgerLocked updates both copies under ledMu. At startup only missing
+// or differing copies need an atomic write.
+func (s *Sessions) writeLedgerLocked(onlyChanged bool) error {
 	data, err := json.Marshal(s.led)
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(s.dir, ledgerFile)
 	data = append(data, '\n')
-	if err := config.WriteAtomic(path+".backup", data, 0o600); err != nil {
-		return err
+	for _, copyPath := range []string{path + ".backup", path} {
+		if onlyChanged {
+			if old, err := readRecord(copyPath); err == nil && bytes.Equal(old, data) {
+				continue
+			}
+		}
+		if err := config.WriteAtomic(copyPath, data, 0600); err != nil {
+			return err
+		}
 	}
-	return config.WriteAtomic(path, data, 0o600)
+	return nil
 }
 
 // Pending reports whether a delete of the session removed its file and still
@@ -563,7 +578,7 @@ func (s *Sessions) markPending(id string) error {
 		rel = relation{Parent: sum.Parent, Project: sum.Project}
 	}
 	s.led.Cleanup[id] = rel
-	if err := s.writeLedgerLocked(); err != nil {
+	if err := s.writeLedgerLocked(false); err != nil {
 		delete(s.led.Cleanup, id)
 		return err
 	}
@@ -571,23 +586,29 @@ func (s *Sessions) markPending(id string) error {
 }
 
 // settle drops the session's pending cleanup, and its launcher too once the
-// session is gone. It reports whether a cleanup was pending.
-func (s *Sessions) settle(id string, gone bool) bool {
+// session is gone. A failed write leaves the record available to retry.
+func (s *Sessions) settle(id string, gone bool) error {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
-	_, was := s.led.Cleanup[id]
-	_, related := s.led.Parents[id]
+	cleanup, was := s.led.Cleanup[id]
+	parent, related := s.led.Parents[id]
 	if !was && !(gone && related) {
-		return false
+		return nil
 	}
 	delete(s.led.Cleanup, id)
 	if gone {
 		delete(s.led.Parents, id)
 	}
-	if err := s.writeLedgerLocked(); err != nil {
-		log.Printf("sessions/%s: %v", ledgerFile, err)
+	if err := s.writeLedgerLocked(false); err != nil {
+		if was {
+			s.led.Cleanup[id] = cleanup
+		}
+		if related {
+			s.led.Parents[id] = parent
+		}
+		return fmt.Errorf("Update %s: %w", ledgerFile, err)
 	}
-	return was
+	return nil
 }
 
 // retryCleanup removes the side folders earlier deletes left, except the one
@@ -633,12 +654,11 @@ func (s *Sessions) finishCleanup(id string) (bool, error) {
 	s.mu.Lock()
 	s.index[id] = summarise(sess, size)
 	s.mu.Unlock()
-	s.settle(id, false)
-	return false, nil
+	return false, s.settle(id, false)
 }
 
-// RemoveMissingRun completes a family deletion for a recorded run whose
-// transcript was removed during recovery.
+// RemoveMissingRun deletes the output of a recorded run whose transcript is
+// absent. A nonempty parent limits the removal to its family.
 func (s *Sessions) RemoveMissingRun(parent, id string) error {
 	lock := s.lockFor(id)
 	lock.Lock()
@@ -646,8 +666,8 @@ func (s *Sessions) RemoveMissingRun(parent, id string) error {
 	s.ledMu.Lock()
 	r := s.led.Parents[id]
 	s.ledMu.Unlock()
-	if r.Parent != parent {
-		return nil
+	if r.Parent == "" || (parent != "" && r.Parent != parent) {
+		return ErrNotFound
 	}
 	if _, err := os.Lstat(s.path(id)); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
@@ -798,7 +818,10 @@ func (s *Sessions) ArchiveUnreadable(id string) (string, error) {
 		return "", err
 	}
 	if len(s.Family(id)) != 0 {
-		return "", fmt.Errorf("Session %s still has recorded runs: restore its transcript before removing the conversation", id)
+		return "", fmt.Errorf("Session %s still has recorded runs: resolve them in Settings > Projects before archiving it", id)
+	}
+	if err := s.settle(id, false); err != nil {
+		return "", err
 	}
 	path, err := moveAside(s.path(id))
 	if err != nil {
@@ -818,7 +841,7 @@ func (s *Sessions) unreadable(id, why string) error {
 }
 
 // Save writes the file, flushes it to the disk and refreshes the index.
-// Writes for one session are serialised; two sessions do not block each other.
+// IDs sharing a lock stripe are written one at a time.
 func (s *Sessions) Save(sess *Session) error {
 	return s.save(sess, true)
 }
@@ -891,8 +914,7 @@ func (s *Sessions) Delete(id string) error {
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// The session is still there, so its side folder stays with it and
 		// the delete can be tried again.
-		s.settle(id, false)
-		return fmt.Errorf("Delete session %s: %w", id, err)
+		return errors.Join(fmt.Errorf("Delete session %s: %w", id, err), s.settle(id, false))
 	}
 	return s.removeOutput(id)
 }
@@ -904,7 +926,9 @@ func (s *Sessions) removeOutput(id string) error {
 			"Session %s is deleted, but its saved output in %s could not be removed: check the permissions on that folder, then delete the session again",
 			id, s.filesDir(id))}
 	}
-	s.settle(id, true)
+	if err := s.settle(id, true); err != nil {
+		return &fileError{kind: ErrLeftBehind, msg: fmt.Sprintf("Session %s and its saved output are gone, but its cleanup record remains: %v. Retry the deletion", id, err)}
+	}
 	s.mu.Lock()
 	delete(s.index, id)
 	s.mu.Unlock()
