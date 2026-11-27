@@ -787,9 +787,9 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	return n, nil
 }
 
-// errAttrs is a file copied without the extended attributes or resource fork
-// it carries.
-var errAttrs = errors.New("the file's extended attributes were not copied")
+// errAttrs is a file copied without the extended attributes, resource fork or
+// access control list it carries.
+var errAttrs = errors.New("the file's extended attributes or access control list were not copied")
 
 // logCopied records the identity of the open destination that received the bytes.
 func logCopied(log *tempLog, file *os.File, rel string, attrs bool) error {

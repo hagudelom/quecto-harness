@@ -240,7 +240,8 @@ type Carried struct {
 	Interrupted            int      `json:"interrupted"`
 	InterruptedNames       []string `json:"interrupted_names,omitempty"`
 	DestinationUnavailable bool     `json:"destination_unavailable,omitempty"`
-	// Attrs counts files and directories whose extended attributes the copy leaves behind.
+	// Attrs counts files and directories whose extended attributes or access
+	// control lists the copy leaves behind.
 	Attrs int `json:"attrs"`
 	// Held is a link, a special file or repository metadata, which is never
 	// copied.

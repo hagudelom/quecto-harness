@@ -436,10 +436,11 @@ func TestThePromptNamesOnlyTheToolsItSends(t *testing.T) {
 func TestSystemDescribesAMoveOutOfAScratchFolder(t *testing.T) {
 	got := System(SystemVars{Project: "/src/x", OS: "darwin", Moved: &Moved{
 		From:    "/scratch/a",
-		Carried: store.Carried{To: "/src/x", Copied: 3, Dependencies: 1},
+		Carried: store.Carried{To: "/src/x", Copied: 3, Dependencies: 1, Attrs: 2},
 	}})
 	for _, want := range []string{"a folder the app made for it, /scratch/a, before it moved to /src/x.",
-		"The app copied 3 files from it to /src/x", "1 dependency folders", "The app keeps that folder"} {
+		"The app copied 3 files from it to /src/x", "1 dependency folders", "The app keeps that folder",
+		"2 were copied without their extended attributes, resource fork or access permissions."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("system prompt lacks %q:\n%s", want, got)
 		}

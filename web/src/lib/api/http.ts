@@ -610,7 +610,7 @@ function movedText(meta: Record<string, unknown>): string {
     if (n("there")) parts.push(`kept ${n("there")} the folder already had`);
     if (n("failed")) parts.push(`${n("failed")} could not be copied`);
     interrupted();
-    if (n("attrs")) parts.push(`${n("attrs")} copied without their extended attributes`);
+    if (n("attrs")) parts.push(`${n("attrs")} copied without their extended attributes or access permissions`);
     if (n("held")) parts.push(`left ${n("held")} links or repository folders`);
     if (n("dependencies")) parts.push(`left ${n("dependencies")} dependency folders`);
     if (meta.stopped === true) parts.push("stopped at the size limit");
