@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -63,11 +65,11 @@ type Manager struct {
 	servers    map[string]Server
 	order      []string
 	inst       map[instKey]*instance
-	tools      map[string][]Tool
-	dirty      map[string]bool
-	generation map[string]uint64
-	// probed is what Test listed on a session of its own, shown in the
-	// settings until a running session lists. Offers never read it.
+	tools      map[instKey][]Tool
+	dirty      map[instKey]bool
+	generation map[instKey]uint64
+	// Settings can show the last probe or project-specific list. Tool offers
+	// use only the catalog for their own instance.
 	probed map[string][]Tool
 	closed bool
 }
@@ -96,13 +98,22 @@ func NewManager(cacheDir, logDir, version string) *Manager {
 	return &Manager{
 		cacheDir: cacheDir, logDir: logDir, version: version,
 		servers: map[string]Server{}, inst: map[instKey]*instance{},
-		tools: map[string][]Tool{}, dirty: map[string]bool{}, generation: map[string]uint64{}, probed: map[string][]Tool{},
+		tools: map[instKey][]Tool{}, dirty: map[instKey]bool{}, generation: map[instKey]uint64{}, probed: map[string][]Tool{},
 	}
 }
 
 // launchFields are what a running instance was started with. A change to
 // anything else, such as the allow list, leaves it running.
 func launchFields(s Server) Server {
+	if len(s.Args) == 0 {
+		s.Args = nil
+	}
+	if len(s.Env) == 0 {
+		s.Env = nil
+	}
+	if len(s.Headers) == 0 {
+		s.Headers = nil
+	}
 	return Server{Transport: s.Transport, Command: s.Command, Args: s.Args, Env: s.Env, Cwd: s.Cwd, URL: s.URL, Headers: s.Headers}
 }
 
@@ -125,9 +136,17 @@ func (m *Manager) Configure(servers []Server) {
 		replacement, ok := next[name]
 		if !ok || !reflect.DeepEqual(launchFields(m.servers[name]), launchFields(replacement)) {
 			delete(m.probed, name)
-			delete(m.tools, name)
-			delete(m.dirty, name)
-			delete(m.generation, name)
+			for k := range m.tools {
+				if k.server == name {
+					delete(m.tools, k)
+				}
+			}
+			for k := range m.generation {
+				if k.server == name {
+					delete(m.generation, k)
+					delete(m.dirty, k)
+				}
+			}
 			evict = append(evict, name)
 		}
 	}
@@ -147,6 +166,10 @@ func (m *Manager) Configure(servers []Server) {
 	if m.cacheDir != "" {
 		for _, name := range evict {
 			_ = os.Remove(m.cachePath(name))
+			paths, _ := filepath.Glob(filepath.Join(m.cacheDir, name+".*.json"))
+			for _, path := range paths {
+				_ = os.Remove(path)
+			}
 		}
 	}
 }
@@ -251,10 +274,11 @@ func describe(t Tool) string {
 // a fresh one from a running instance when the server said it changed, and
 // the cache on disk when the server cannot be reached.
 func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool, error) {
+	key := keyFor(s, project)
 	m.mu.Lock()
 	current, ok := m.servers[s.Name]
-	tools, known := m.tools[s.Name]
-	dirty, closed := m.dirty[s.Name], m.closed
+	tools, known := m.tools[key]
+	dirty, closed := m.dirty[key], m.closed
 	m.mu.Unlock()
 	if closed {
 		return nil, errStopping
@@ -283,7 +307,7 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 		return fresh, nil
 	}
 	m.mu.Lock()
-	saved, ok := m.tools[s.Name]
+	saved, ok := m.tools[key]
 	stateErr := m.instanceErrorLocked(in)
 	m.mu.Unlock()
 	if stateErr != nil {
@@ -292,13 +316,13 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	if ok {
 		return saved, nil
 	}
-	cached, ok := m.readCache(s)
+	cached, ok := m.readCache(s, key)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if stateErr := m.instanceErrorLocked(in); stateErr != nil {
 		return nil, stateErr
 	}
-	if saved, ok := m.tools[s.Name]; ok {
+	if saved, ok := m.tools[key]; ok {
 		return saved, nil
 	}
 	if ok {
@@ -323,21 +347,28 @@ func (m *Manager) instanceErrorLocked(in *instance) error {
 }
 
 func (m *Manager) publishList(in *instance, tools []Tool, generation uint64) error {
+	tmp := m.prepareCache(in.srv, in.key, tools)
+	if tmp != "" {
+		defer os.Remove(tmp)
+	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	m.mu.Lock()
-	err := m.instanceErrorLocked(in)
-	name := in.key.server
-	current := err == nil && m.generation[name] == generation
-	if current {
-		m.tools[name] = tools
-		delete(m.dirty, name)
+	defer m.mu.Unlock()
+	if err := m.instanceErrorLocked(in); err != nil {
+		return err
 	}
-	m.mu.Unlock()
-	if current {
-		m.writeCache(in.srv, tools)
+	if m.generation[in.key] == generation {
+		m.tools[in.key] = tools
+		delete(m.dirty, in.key)
+		if in.srv.PerProject() {
+			m.probed[in.key.server] = tools
+		}
+		if tmp != "" {
+			_ = os.Rename(tmp, m.catalogPath(in.key))
+		}
 	}
-	return err
+	return nil
 }
 
 func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error) {
@@ -347,7 +378,7 @@ func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error
 	}
 	for attempt := 0; ; attempt++ {
 		m.mu.Lock()
-		generation := m.generation[in.key.server]
+		generation := m.generation[in.key]
 		m.mu.Unlock()
 		tools, _, err := client.ListTools(ctx)
 		if err == nil {
@@ -355,6 +386,7 @@ func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error
 			return tools, generation, nil
 		}
 		if !errors.Is(err, errSessionExpired) {
+			in.answered(client, err)
 			return nil, 0, err
 		}
 		if attempt == 1 {
@@ -368,20 +400,68 @@ func (in *instance) list(ctx context.Context, m *Manager) ([]Tool, uint64, error
 	}
 }
 
-func launchDigest(s Server) string {
-	data, _ := json.Marshal(launchFields(s))
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+// cacheKey publishes a complete private key before another process can read it.
+func (m *Manager) cacheKey() ([]byte, error) {
+	path := filepath.Join(m.cacheDir, ".catalog-key")
+	key, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err = os.MkdirAll(m.cacheDir, 0700); err != nil {
+			return nil, err
+		}
+		key = make([]byte, 32)
+		if _, err = rand.Read(key); err != nil {
+			return nil, err
+		}
+		tmp, err := stageFile(m.cacheDir, key)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmp)
+		if err = os.Link(tmp, path); err == nil {
+			return key, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		key, err = os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	if len(key) != 32 {
+		return nil, errors.New("invalid catalog key")
+	}
+	return key, nil
 }
 
-func (m *Manager) cachePath(server string) string {
-	return filepath.Join(m.cacheDir, server+".json")
+func (m *Manager) launchDigest(s Server, k instKey) string {
+	key, err := m.cacheKey()
+	if err != nil {
+		return ""
+	}
+	data, err := json.Marshal(launchFields(s).Spec(k.project))
+	if err != nil {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(data)
+	return fmt.Sprintf("%x", mac.Sum(nil))
 }
 
-func (m *Manager) readCache(s Server) ([]Tool, bool) {
+func (m *Manager) cachePath(server string) string { return filepath.Join(m.cacheDir, server+".json") }
+func (m *Manager) catalogPath(k instKey) string {
+	if k.project == "" {
+		return m.cachePath(k.server)
+	}
+	return m.cachePath(fmt.Sprintf("%s.%x", k.server, sha256.Sum256([]byte(k.project))))
+}
+
+func (m *Manager) readCache(s Server, k instKey) ([]Tool, bool) {
 	if m.cacheDir == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(m.cachePath(s.Name))
+	raw, err := os.ReadFile(m.catalogPath(k))
 	if err != nil {
 		return nil, false
 	}
@@ -389,31 +469,51 @@ func (m *Manager) readCache(s Server) ([]Tool, bool) {
 		Launch string `json:"launch"`
 		Tools  []Tool `json:"tools"`
 	}
-	if json.Unmarshal(raw, &c) != nil || c.Launch != launchDigest(s) || c.Tools == nil {
+	if json.Unmarshal(raw, &c) != nil || c.Launch == "" || c.Tools == nil || c.Launch != m.launchDigest(s, k) {
 		return nil, false
 	}
 	return c.Tools, true
 }
 
-func (m *Manager) writeCache(s Server, tools []Tool) {
+func stageFile(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".catalog-*")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func (m *Manager) prepareCache(s Server, k instKey, tools []Tool) string {
 	if m.cacheDir == "" {
-		return
+		return ""
 	}
-	data, err := json.MarshalIndent(map[string]any{"launch": launchDigest(s), "tools": tools}, "", "  ")
-	if err != nil || os.MkdirAll(m.cacheDir, 0o700) != nil {
-		return
+	launch := m.launchDigest(s, k)
+	if launch == "" {
+		return ""
 	}
-	tmp := m.cachePath(s.Name) + ".tmp"
-	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, m.cachePath(s.Name))
+	data, err := json.Marshal(map[string]any{"launch": launch, "tools": tools})
+	if err != nil {
+		return ""
 	}
+	path, _ := stageFile(m.cacheDir, data)
+	return path
+}
+
+func keyFor(s Server, project string) instKey {
+	if !s.PerProject() {
+		project = ""
+	}
+	return instKey{s.Name, project}
 }
 
 func (m *Manager) instanceFor(s Server, project string) *instance {
-	k := instKey{server: s.Name}
-	if s.PerProject() {
-		k.project = project
-	}
+	k := keyFor(s, project)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current, ok := m.servers[s.Name]
@@ -471,6 +571,7 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 		}
 	}
 	if err != nil {
+		in.answered(client, err)
 		switch {
 		case errors.Is(err, ErrClosed):
 			return Rendered{}, fmt.Errorf("MCP server %s stopped during the call: %s", server, err)
@@ -602,8 +703,8 @@ func (m *Manager) invalidate(in *instance) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.inst[in.key] == in {
-		m.dirty[in.key.server] = true
-		m.generation[in.key.server]++
+		m.dirty[in.key] = true
+		m.generation[in.key]++
 	}
 }
 
@@ -612,6 +713,13 @@ func (in *instance) failed(reason string) {
 	in.retryAt = time.Now().Add(backoff[min(in.failures, len(backoff)-1)])
 	in.failures++
 	in.expired = false
+}
+
+func (in *instance) answered(c *Client, err error) {
+	var rpc *RPCError
+	if errors.As(err, &rpc) {
+		in.succeeded(c)
+	}
 }
 
 func (in *instance) succeeded(c *Client) {
@@ -715,7 +823,7 @@ func (m *Manager) Status() []ServerStatus {
 	known := map[string][]Tool{}
 	missing := map[string]Server{}
 	for _, name := range order {
-		tools, ok := m.tools[name]
+		tools, ok := m.tools[instKey{server: name}]
 		if !ok {
 			tools, ok = m.probed[name]
 		}
@@ -732,7 +840,7 @@ func (m *Manager) Status() []ServerStatus {
 		st := ServerStatus{Name: n, State: StateIdle, Tools: []string{}}
 		tools := known[n]
 		if server, ok := missing[n]; ok {
-			tools, _ = m.readCache(server)
+			tools, _ = m.readCache(server, keyFor(server, ""))
 		}
 		for _, t := range tools {
 			st.Tools = append(st.Tools, t.Name)

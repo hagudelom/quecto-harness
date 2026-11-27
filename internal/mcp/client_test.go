@@ -48,6 +48,11 @@ func TestHelperProcess(t *testing.T) {
 			return
 		}
 		switch mode {
+		case "project":
+			if m.Method == "tools/list" {
+				f.reply(m, map[string]any{"tools": []any{map[string]string{"name": os.Getenv("MCP_TOOL")}}})
+				return
+			}
 		case "silent":
 			return
 		case "crash":

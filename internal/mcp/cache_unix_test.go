@@ -45,25 +45,36 @@ func TestSlowCacheReadsLeaveTheManagerAvailable(t *testing.T) {
 				return err == nil
 			})
 			available := make(chan struct{})
-			go func() { m.Server(s.Name); close(available) }()
-			select {
-			case <-available:
+			go func() {
+				m.Server(s.Name)
 				if op == "offer" {
 					m.Configure(nil)
-					_, err := fmt.Fprintf(writer, `{"launch":"%s","tools":[{"name":"old"}]}`, launchDigest(s))
-					if err != nil {
-						t.Error(err)
-					}
 				}
+				close(available)
+			}()
+			select {
+			case <-available:
 			case <-time.After(time.Second):
 				t.Error("A cache read blocked the configuration lookup")
 			}
+			defer writer.Close()
+			if _, err := fmt.Fprintf(writer, `{"launch":"%s","tools":[{"name":"old"}]}`, m.launchDigest(s, keyFor(s, ""))); err != nil {
+				t.Fatal(err)
+			}
 			writer.Close()
-			<-done
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("Cache reader did not finish")
+			}
 			if len(offered) > 0 {
 				t.Errorf("Removed server offered %s", wires(offered))
 			}
-			<-available
+			select {
+			case <-available:
+			case <-time.After(time.Second):
+				t.Fatal("Configuration lookup did not finish")
+			}
 		})
 	}
 }
