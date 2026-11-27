@@ -637,12 +637,35 @@ func (m *Manager) Probe(ctx context.Context, s Server, project string) (ServerIn
 	if err != nil {
 		return c.Info, nil, nil, err
 	}
-	if s.Name != "" {
+	// A running session keeps the list it gave; Test's own session may list
+	// other tools.
+	if s.Name != "" && !m.running(s.Name) {
 		if cur, ok := m.Server(s.Name); ok && reflect.DeepEqual(launchFields(cur), launchFields(s)) {
 			m.keepTools(s.Name, tools, false)
 		}
 	}
 	return c.Info, tools, notes, nil
+}
+
+// running reports whether any instance of the server has a live session.
+func (m *Manager) running(server string) bool {
+	m.mu.Lock()
+	var ins []*instance
+	for k, in := range m.inst {
+		if k.server == server {
+			ins = append(ins, in)
+		}
+	}
+	m.mu.Unlock()
+	for _, in := range ins {
+		in.mu.Lock()
+		live := in.client != nil
+		in.mu.Unlock()
+		if live {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) isClosed() bool {

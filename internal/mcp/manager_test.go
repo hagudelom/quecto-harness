@@ -449,3 +449,27 @@ func TestManagerTestDoesNotReplaceTheListARenewalOwes(t *testing.T) {
 		t.Fatalf("offer after the renewal and a test = %s, want the running session's", wires(offered))
 	}
 }
+
+// The same with a turn between the renewal and Test: the turn takes the
+// renewed list, and Test still does not replace it while that session runs.
+func TestManagerTestAfterATurnKeepsTheRunningList(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"a", "b", "c"}
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	ctx := context.Background()
+	m.Tools(ctx, "")
+	forgetSession(h)
+	if _, err := m.Call(ctx, "", "remote", "echo", nil, time.Minute); err != nil {
+		t.Fatalf("call across the renewal = %v", err)
+	}
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
+		t.Fatalf("offer after the renewal = %s", wires(offered))
+	}
+	if _, _, _, err := m.Probe(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
+		t.Fatalf("offer after a test = %s, want the running session's", wires(offered))
+	}
+}
