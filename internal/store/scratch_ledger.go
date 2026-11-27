@@ -35,11 +35,9 @@ type ScratchOwner struct {
 	Made    time.Time `json:"made"`
 }
 
-// RemovalOrder is the owner's leave to remove its folder, bound to the same
-// folder, session, identity and store as the owner record. At is when it was
-// given; nothing under the folder may have changed after it. Aside is the
-// private name the folder is moved to before it is emptied, written before
-// the move, so only a removal this order began is finished later.
+// RemovalOrder is leave to remove a folder, bound to its owner record. Nothing
+// under the folder may change after At. Aside, written before the folder is
+// moved there, is the private name a removal cut short is finished under.
 type RemovalOrder struct {
 	Folder  string    `json:"folder"`
 	Session string    `json:"session"`

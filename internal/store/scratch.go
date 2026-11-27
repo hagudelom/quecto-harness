@@ -470,12 +470,9 @@ func linkUnsupported(err error) bool {
 	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EPERM)
 }
 
-// copyOne copies one file. The bytes are counted as they are copied, since
-// the source may grow after it was listed. The file is written under a short
-// temporary name beside its final one and linked into place through the
-// root, which fails rather than replace a file already there. Where the
-// volume takes no links, the final name is created new and filled from the
-// temporary file. Each name is on the list before anything is written to it.
+// copyOne copies one file, at most room bytes, to a temporary name and links
+// it into place, which fails rather than replace a file. Without links the
+// final name is created new. Each name is listed before it is written.
 func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, error) {
 	if _, err := to.Lstat(rel); err == nil {
 		return 0, fs.ErrExist
