@@ -859,6 +859,8 @@ export interface HarnessApi {
   pickedUrl(path: string): string;
   /** Where a file the harness stored for a message is served from. */
   attachmentUrl(file: string): string;
+  unreadableSessions(): Promise<string[]>;
+  archiveUnreadable(id: string): Promise<string>;
   deleteSession(id: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   /** Files are read by the harness and inlined into the message. What comes

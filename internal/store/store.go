@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"log"
 	"maps"
 	"os"
@@ -47,11 +48,8 @@ func (e *fileError) Is(target error) bool { return target == e.kind }
 // never reads it as one.
 const ledgerFile = "ledger.json"
 
-// ledger is what the session files alone cannot record. Parents holds each
-// subagent run's launcher as last read from its file, so a run whose file
-// turns unreadable is still known. Cleanup holds the sessions whose side
-// folder a delete has still to remove, with their launcher, if any, so the
-// family knows them until it is gone.
+// Parents records each run's last known launcher. Cleanup records output
+// still to remove after a confirmed deletion.
 type ledger struct {
 	Parents map[string]relation `json:"parents,omitempty"`
 	Cleanup map[string]relation `json:"cleanup,omitempty"`
@@ -267,14 +265,14 @@ type Summary struct {
 	Fill int `json:"fill,omitempty"`
 }
 
-// Sessions is the on-disk session set. One mutex per session id, so two
-// sessions never serialise against each other.
+// Sessions indexes one directory for its exclusive writer. Session IDs share
+// a fixed set of locks for the lifetime of the store.
 type Sessions struct {
 	dir string
 
 	mu    sync.RWMutex
 	index map[string]Summary
-	locks map[string]*sync.Mutex
+	locks [256]sync.Mutex
 
 	// ledMu guards led and serialises writes of its file.
 	ledMu sync.Mutex
@@ -291,7 +289,7 @@ func Open(dir string) (*Sessions, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("Create %s: check the permissions on its parent", dir)
 	}
-	s := &Sessions{dir: dir, index: map[string]Summary{}, locks: map[string]*sync.Mutex{}}
+	s := &Sessions{dir: dir, index: map[string]Summary{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
@@ -299,7 +297,10 @@ func Open(dir string) (*Sessions, error) {
 	if s.led, err = readLedger(filepath.Join(dir, ledgerFile)); err != nil {
 		return nil, err
 	}
-	parents := map[string]relation{}
+	parents := maps.Clone(s.led.Parents)
+	if parents == nil {
+		parents = map[string]relation{}
+	}
 	for _, e := range entries {
 		if !namePattern.MatchString(e.Name()) {
 			continue
@@ -312,13 +313,13 @@ func Open(dir string) (*Sessions, error) {
 			continue
 		}
 		s.index[id] = summarise(sess, size)
+		delete(parents, id)
 		if sess.Parent != "" {
 			parents[sess.ID] = relation{Parent: sess.Parent, Project: sess.Project}
 		}
 	}
-	// A relation is kept for a file read now or one that could not be, and
-	// dropped for a file that is gone.
-	if !maps.Equal(parents, s.led.Parents) {
+	// A missing run keeps its recorded launcher until deletion accounts for its output.
+	if len(parents) > 0 || len(s.led.Cleanup) > 0 || !maps.Equal(parents, s.led.Parents) {
 		s.led.Parents = parents
 		if err := s.writeLedgerLocked(); err != nil {
 			log.Printf("sessions/%s: %v", ledgerFile, err)
@@ -421,21 +422,34 @@ func readRecord(path string) ([]byte, error) {
 // that does not parse is moved aside rather than written over, and one that
 // cannot be read is an error. Entries naming no session are dropped.
 func readLedger(path string) (ledger, error) {
+	for _, candidate := range []string{path, path + ".backup"} {
+		l, err := readLedgerCopy(candidate)
+		if !errors.Is(err, os.ErrNotExist) {
+			return l, err
+		}
+	}
+	return ledger{}, nil
+}
+
+func readLedgerCopy(path string) (ledger, error) {
 	var l ledger
 	raw, err := readRecord(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return l, nil
+		return l, err
 	}
 	if err != nil {
-		return l, fmt.Errorf("Read %s: %v: check the permissions on the file", path, err)
+		if errors.Is(err, os.ErrPermission) {
+			return l, fmt.Errorf("Read %s: check the permissions on the file: %w", path, err)
+		}
+		return l, fmt.Errorf("Read %s: %v: restore a readable regular file at that path", path, err)
 	}
 	if err := decodeLedger(raw, &l); err != nil {
 		aside, rerr := moveAside(path)
 		if rerr != nil {
 			return l, fmt.Errorf("Read %s: it is not valid JSON and cannot be moved aside: move or remove it", path)
 		}
-		log.Printf("sessions/%s: %v: moved to %s and started again", ledgerFile, err, filepath.Base(aside))
-		return ledger{}, nil
+		log.Printf("sessions/%s: %v: moved to %s", filepath.Base(path), err, filepath.Base(aside))
+		return ledger{}, os.ErrNotExist
 	}
 	for _, m := range []map[string]relation{l.Parents, l.Cleanup} {
 		for id, r := range m {
@@ -448,9 +462,8 @@ func readLedger(path string) (ledger, error) {
 	return l, nil
 }
 
-// decodeLedger reads a ledger, including one whose cleanup is a plain list of
-// ids, as it was first written. Such an entry takes the launcher recorded for
-// it, if any.
+// Cleanup accepts relations keyed by session ID or an array of IDs.
+// Array entries take their relation from Parents.
 func decodeLedger(raw []byte, l *ledger) error {
 	var file struct {
 		Parents map[string]relation `json:"parents"`
@@ -499,7 +512,12 @@ func (s *Sessions) writeLedgerLocked() error {
 	if err != nil {
 		return err
 	}
-	return config.WriteAtomic(filepath.Join(s.dir, ledgerFile), append(data, '\n'), 0o600)
+	path := filepath.Join(s.dir, ledgerFile)
+	data = append(data, '\n')
+	if err := config.WriteAtomic(path+".backup", data, 0o600); err != nil {
+		return err
+	}
+	return config.WriteAtomic(path, data, 0o600)
 }
 
 // Pending reports whether a delete of the session removed its file and still
@@ -619,6 +637,30 @@ func (s *Sessions) finishCleanup(id string) (bool, error) {
 	return false, nil
 }
 
+// RemoveMissingRun completes a family deletion for a recorded run whose
+// transcript was removed during recovery.
+func (s *Sessions) RemoveMissingRun(parent, id string) error {
+	lock := s.lockFor(id)
+	lock.Lock()
+	defer lock.Unlock()
+	s.ledMu.Lock()
+	r := s.led.Parents[id]
+	s.ledMu.Unlock()
+	if r.Parent != parent {
+		return nil
+	}
+	if _, err := os.Lstat(s.path(id)); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("Session %s is present again: retry the deletion", id)
+	}
+	if err := s.markPending(id); err != nil {
+		return err
+	}
+	return s.removeOutput(id)
+}
+
 // removeFolder removes a session's side folder. Only a folder that is then
 // not there counts as removed.
 func (s *Sessions) removeFolder(id string) error {
@@ -720,10 +762,58 @@ func (s *Sessions) readSession(id string) (*Session, int64, error) {
 	return &sess, int64(len(raw)), nil
 }
 
+// UnreadableSessions lists transcript entries that need manual recovery.
+func (s *Sessions) UnreadableSessions() ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !ValidID(id) {
+			continue
+		}
+		if _, err := s.Load(id); errors.Is(err, ErrUnreadable) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// ArchiveUnreadable moves an unreadable entry aside under a free name.
+// A transcript that became readable stays in place.
+func (s *Sessions) ArchiveUnreadable(id string) (string, error) {
+	if !ValidID(id) {
+		return "", ErrNotFound
+	}
+	lock := s.lockFor(id)
+	lock.Lock()
+	defer lock.Unlock()
+	_, _, err := s.readSession(id)
+	if err == nil {
+		return "", fmt.Errorf("Session %s is readable again: refresh the list", id)
+	}
+	if !errors.Is(err, ErrUnreadable) {
+		return "", err
+	}
+	if len(s.Family(id)) != 0 {
+		return "", fmt.Errorf("Session %s still has recorded runs: restore its transcript before removing the conversation", id)
+	}
+	path, err := moveAside(s.path(id))
+	if err != nil {
+		return "", fmt.Errorf("Archive session %s: %w", id, err)
+	}
+	s.mu.Lock()
+	delete(s.index, id)
+	s.mu.Unlock()
+	return path, nil
+}
+
 // unreadable names a session file that cannot be used and what clears it.
 func (s *Sessions) unreadable(id, why string) error {
 	return &fileError{kind: ErrUnreadable, msg: fmt.Sprintf(
-		"Session %s cannot be read from %s (%s): fix the file's permissions or remove the file, then try again",
+		"Session %s cannot be read from %s (%s): repair the file or archive it in Settings > Projects, then try again",
 		id, s.path(id), why)}
 }
 
@@ -751,13 +841,13 @@ func (s *Sessions) save(sess *Session, sync bool) error {
 	if sync {
 		write = config.WriteAtomic
 	}
+	lock := s.lockFor(sess.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	if err := s.relate(sess); err != nil {
 		return err
 	}
-	lock := s.lockFor(sess.ID)
-	lock.Lock()
 	err = write(s.path(sess.ID), data, 0o600)
-	lock.Unlock()
 	if err != nil {
 		return err
 	}
@@ -778,10 +868,8 @@ func (s *Sessions) SpillDir(id string) string {
 	return filepath.Join(s.filesDir(id), "spill")
 }
 
-// Delete records the cleanup, then removes the session file and its side
-// folder of saved tool output. A folder that cannot be removed keeps the
-// session indexed and its cleanup recorded, for a later delete or the next
-// start.
+// Delete records the cleanup before removing the transcript. A failed
+// removal keeps the output indexed and its cleanup pending.
 func (s *Sessions) Delete(id string) error {
 	s.retryCleanup(id)
 	lock := s.lockFor(id)
@@ -794,7 +882,6 @@ func (s *Sessions) Delete(id string) error {
 	if statErr != nil && !s.Pending(id) {
 		s.mu.Lock()
 		delete(s.index, id)
-		delete(s.locks, id)
 		s.mu.Unlock()
 		return ErrNotFound
 	}
@@ -820,7 +907,6 @@ func (s *Sessions) removeOutput(id string) error {
 	s.settle(id, true)
 	s.mu.Lock()
 	delete(s.index, id)
-	delete(s.locks, id)
 	s.mu.Unlock()
 	return nil
 }
@@ -844,14 +930,7 @@ func (s *Sessions) Has(id string) bool {
 func (s *Sessions) path(id string) string { return filepath.Join(s.dir, id+".json") }
 
 func (s *Sessions) lockFor(id string) *sync.Mutex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if l, ok := s.locks[id]; ok {
-		return l
-	}
-	l := &sync.Mutex{}
-	s.locks[id] = l
-	return l
+	return &s.locks[crc32.ChecksumIEEE([]byte(id))%uint32(len(s.locks))]
 }
 
 func summarise(sess *Session, size int64) Summary {

@@ -1680,6 +1680,15 @@ class HttpApi implements HarnessApi {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}/mode`, "PUT", { mode });
   }
 
+  async unreadableSessions(): Promise<string[]> {
+    return call<string[]>("/recovery/sessions");
+  }
+
+  async archiveUnreadable(id: string): Promise<string> {
+    const result = await call<{ path: string }>(`/recovery/sessions/${encodeURIComponent(id)}/archive`, "POST");
+    return result.path;
+  }
+
   async deleteSession(id: string): Promise<void> {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}`, "DELETE");
     summaries.delete(id);

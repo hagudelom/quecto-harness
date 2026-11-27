@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { api } from "../api";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import X from "phosphor-svelte/lib/XIcon";
   import { shortPath } from "../format";
@@ -26,6 +27,37 @@
     });
     if (ok) await removeProject(path);
   }
+
+  let unreadable = $state<string[]>([]);
+  let feedback = $state("");
+  let checking = $state(false);
+
+  async function checkTranscripts() {
+    checking = true;
+    try {
+      unreadable = await api.unreadableSessions();
+      feedback = unreadable.length ? "" : "All transcripts are readable.";
+    } catch (err) {
+      feedback = err instanceof Error ? err.message : "Could not read the transcripts.";
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function archive(id: string) {
+    if (!(await confirm({
+      title: "Archive unreadable transcript?",
+      body: `The file for ${id} will be renamed in the sessions folder. Its contents are kept for recovery.`,
+      confirmLabel: "Archive",
+    }))) return;
+    try {
+      const path = await api.archiveUnreadable(id);
+      unreadable = unreadable.filter((entry) => entry !== id);
+      feedback = `Transcript archived at ${path}.`;
+    } catch (err) {
+      feedback = err instanceof Error ? err.message : "Could not archive the transcript.";
+    }
+  }
 </script>
 
 <div class="field-card">
@@ -49,4 +81,18 @@
   {:else}
     <p class="text-[12.5px] text-muted">No projects yet. Add one to start a conversation in it.</p>
   {/each}
+</div>
+
+<div class="field-card">
+  <div class="flex items-center justify-between gap-4">
+    <h4 class="field-head">Unreadable transcripts</h4>
+    <button class="btn btn-sm btn-ghost" disabled={checking} onclick={checkTranscripts}>Check transcripts</button>
+  </div>
+  {#each unreadable as id (id)}
+    <div class="flex items-center justify-between gap-2">
+      <code>{id}</code>
+      <button class="btn btn-sm btn-ghost" onclick={() => archive(id)}>Archive</button>
+    </div>
+  {/each}
+  {#if feedback}<p class="text-[12.5px] text-muted" role="status">{feedback}</p>{/if}
 </div>

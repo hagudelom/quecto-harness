@@ -386,14 +386,20 @@ shows the card in its answered state.
   atomic-replaces with indented JSON.
 - `ledger.json` beside the sessions records each subagent run's launcher and project as
   last read, written before the run's file, so a run whose file turns unreadable is still
-  known to its launcher. A file never read is known to nobody and blocks no delete. It
-  also holds the sessions whose side folder a delete could not remove, with their
+  known to its launcher. A file never read has no known launcher. Settings > Projects can
+  list unreadable transcripts and archive one under a free name. The launcher retains its
+  recorded runs until deletion accounts for their saved output.
+  The ledger also holds the sessions whose side folder a delete could not remove, with their
   launcher: such a delete fails, the session stays listed, its launcher stays until the
   folder is gone, and a later delete or the next start removes the folder. A delete
   records its cleanup before it removes anything, and removes nothing if it cannot. An
   entry that names no session is dropped. A ledger that cannot be read stops the start;
-  one that does not parse is moved to the first free `ledger.json.unreadable-<n>` and
-  rebuilt. A cleanup written as a list of ids, as it first was, is still read.
+  one that does not parse is moved to the first free `ledger.json.unreadable-<n>`.
+  A second copy, `ledger.json.backup`, preserves confirmed cleanups and known launchers.
+  Without either copy, readable transcripts supply the relationships, and unclaimed output stays on disk.
+  Cleanup accepts a map of relations or a list of IDs whose relations come from the parent map.
+  The server takes exclusive ownership of the state directory before opening its stores on macOS and Linux.
+  A store opened directly requires one writer per session directory.
 - **Size.** Tool output is capped at `output_limit_bytes`, but `write` content lives in
   the assistant's arguments, because a truncated argument makes the history unusable for a
   resend. A session that writes many large files grows large; the mitigation is a new

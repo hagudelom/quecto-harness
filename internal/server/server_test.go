@@ -3159,3 +3159,33 @@ func TestRemovingAProjectWithOutputLeftWaitsAcrossARestart(t *testing.T) {
 		t.Errorf("the output is still there: %v", err)
 	}
 }
+
+func TestUnreadableSessionRecovery(t *testing.T) {
+	f := newFixture(t)
+	id := store.NewID()
+	path := filepath.Join(f.cfg.Paths().Sessions, id+".json")
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := f.do(t, "GET", "/api/recovery/sessions", nil)
+	if list.Code != 200 || !strings.Contains(list.Body.String(), id) {
+		t.Fatalf("Recovery list: %d %s", list.Code, list.Body.String())
+	}
+	action := "/api/recovery/sessions/" + id + "/archive"
+	result := f.do(t, "POST", action, nil)
+	if result.Code != 200 {
+		t.Fatalf("Archive: %d %s", result.Code, result.Body.String())
+	}
+	if raw, err := os.ReadFile(path + ".unreadable-1"); err != nil || string(raw) != "{broken" {
+		t.Fatalf("Archived transcript: %q %v", raw, err)
+	}
+	if err := f.srv.store.Save(&store.Session{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if result := f.do(t, "POST", action, nil); result.Code != 409 {
+		t.Fatalf("Restored transcript: %d", result.Code)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}

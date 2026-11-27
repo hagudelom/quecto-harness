@@ -750,3 +750,73 @@ func TestALedgerLinkWithAMissingTargetStopsStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDamagedLedgerRecoversOnlyRecordedOutput(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, stray := NewID(), NewID()
+	if err := s.Save(sample(id, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	folder, release := lockedOutput(t, dir, id)
+	if err := s.Delete(id); !errors.Is(err, ErrLeftBehind) {
+		t.Fatal(err)
+	}
+	release()
+	if err := os.Mkdir(s.filesDir(stray), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ledgerFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Errorf("Recorded output remains: %v", err)
+	}
+	if _, err := os.Stat(s.filesDir(stray)); err != nil {
+		t.Errorf("Unrecorded output: %v", err)
+	}
+}
+
+func TestDeleteKeepsTheSameSessionLock(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := s.Save(sample(id, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	before := s.lockFor(id)
+	if err := s.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if s.lockFor(id) != before {
+		t.Fatal("A waiter and a new caller use different locks")
+	}
+}
+
+func TestUnusableLedgerNamesTheRepair(t *testing.T) {
+	for _, kind := range []string{"directory", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, ledgerFile)
+			if kind == "directory" {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+				t.Skip(err)
+			}
+			_, err := Open(dir)
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "restore") || strings.Contains(err.Error(), "permissions") {
+				t.Fatalf("Open: %v", err)
+			}
+		})
+	}
+}
