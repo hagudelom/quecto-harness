@@ -4,6 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,6 +103,8 @@ func TestOneLedgerServesEveryRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	moving, resume := make(chan struct{}), make(chan struct{})
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(resume) }) })
 	var calls atomic.Int32
 	saved := store.TrashHome
 	store.TrashHome = func() string {
@@ -112,23 +117,68 @@ func TestOneLedgerServesEveryRemoval(t *testing.T) {
 	t.Cleanup(func() { store.TrashHome = saved })
 	deleted := make(chan error, 1)
 	go func() { deleted <- h.engine.Delete(s.ID) }()
-	<-moving
+	select {
+	case <-moving:
+	case err := <-deleted:
+		t.Fatalf("The delete ended before moving the folder: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("The delete never moved the folder")
+	}
 	swept := make(chan []string, 1)
 	go func() { swept <- h.engine.sweepOnce(time.Now().AddDate(1, 0, 0)) }()
-	time.Sleep(300 * time.Millisecond)
-	if n := calls.Load(); n != 1 {
-		t.Errorf("The sweep reached the trash %d times while the delete held the folder", n-1)
+	for deadline := time.Now().Add(10 * time.Second); !waitingOnLedger(); time.Sleep(10 * time.Millisecond) {
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("The sweep reached the trash %d times while the delete held the folder", n-1)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("The sweep never reached the ledger")
+		}
 	}
-	close(resume)
-	if err := <-deleted; err != nil {
-		t.Fatal(err)
-	}
-	if moved := <-swept; len(moved) != 0 {
-		t.Errorf("The sweep moved %v after the delete", moved)
+	release.Do(func() { close(resume) })
+	for _, wait := range []func() bool{
+		func() bool {
+			select {
+			case err := <-deleted:
+				if err != nil {
+					t.Error(err)
+				}
+				return true
+			case <-time.After(10 * time.Second):
+				return false
+			}
+		},
+		func() bool {
+			select {
+			case moved := <-swept:
+				if len(moved) != 0 {
+					t.Errorf("The sweep moved %v after the delete", moved)
+				}
+				return true
+			case <-time.After(10 * time.Second):
+				return false
+			}
+		},
+	} {
+		if !wait() {
+			t.Fatal("A removal did not finish")
+		}
 	}
 	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
 		t.Fatalf("The folder is still in place: %v", err)
 	}
+}
+
+// waitingOnLedger reports whether a goroutine is waiting for the scratch
+// ledger's lock inside a removal.
+func waitingOnLedger() bool {
+	buf := make([]byte, 1<<22)
+	stacks := string(buf[:runtime.Stack(buf, true)])
+	for _, g := range strings.Split(stacks, "\n\n") {
+		if strings.Contains(g, "sync.(*Mutex)") && strings.Contains(g, "ScratchLedger).Remove") {
+			return true
+		}
+	}
+	return false
 }
 
 // A delete told a scratch folder stays keeps it. When its owner record is
