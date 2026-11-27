@@ -115,7 +115,7 @@
   // The rate is known whenever tokens were timed; below one a second it keeps
   // a decimal rather than round to nothing.
   const rate = $derived(sums.gen > 0 && sums.output > 0 ? sums.output / (sums.gen / 1000) : 0);
-  const tps = $derived(rate >= 1 ? String(Math.round(rate)) : rate > 0 ? rate.toFixed(2) : "");
+  const rateLabel = $derived(rate >= 1 ? String(Math.round(rate)) : rate > 0 ? rate.toFixed(2) : "");
   const hit = $derived(
     sums.cachedSeen && sums.input > 0 ? Math.round((sums.cached / sums.input) * 100) : undefined,
   );
@@ -125,7 +125,7 @@
   const firsts = $derived(requests.filter((r) => r.firstMs > 0).map((r) => r.firstMs));
 
   // A line through a series, scaled to a 100 by 28 box with a little room.
-  function spark(values: number[]): string {
+  function sparkPoints(values: number[]): string {
     const lo = Math.min(...values);
     const hi = Math.max(...values);
     const span = hi - lo || 1;
@@ -139,16 +139,20 @@
     return 10 * mag;
   };
 
-  // The context after every request, turn by turn. A turn that kept no
-  // requests of its own adds its last one. The scale is the window where one
-  // is known, so the headroom and the compaction line read true.
+  // The side padding of .ctxv, which the charts sit inside.
+  const SIDE_PAD = 16;
+  const MIN_W = 200;
   // The charts take the panel's width less its padding, measured on the
   // panel itself so either chart has it when the other is not drawn.
   let width = $state(0);
-  const W = $derived(Math.max(width - 32, 200));
+  const W = $derived(Math.max(width - 2 * SIDE_PAD, MIN_W));
   const H = 92;
   const TOP = 6;
   const BASE = 74;
+
+  // The context after every request, turn by turn. A turn that kept no
+  // requests of its own adds its last one. The scale is the window where one
+  // is known, so the headroom and the compaction line read true.
   const growth = $derived.by(() => {
     const points: { turn: number; req: number; v: number }[] = [];
     turns.forEach((c, i) => {
@@ -218,6 +222,15 @@
   // Each turn's time, waiting, generating and in tools, newest turns last.
   // Only the latest are drawn where there are more than fit.
   const MOST = 16;
+  const BAR_BASE = 62;
+  // The room under the bars for the turn numbers, and for the detail line.
+  const FOOT = 18;
+  const FOOT_DETAIL = 30;
+  // The slot width at which a bar shows its time, "Turn" before its number,
+  // and its detail line.
+  const SLOT_TIME = 36;
+  const SLOT_NAME = 52;
+  const SLOT_DETAIL = 76;
   const timed = $derived(
     turns
       .map((c, i) => ({ c, n: i + 1 }))
@@ -226,20 +239,20 @@
   );
   const bars = $derived.by(() => {
     if (timed.length === 0) return null;
-    const base = 62;
+    const base = BAR_BASE;
     const peak = Math.max(...timed.map((t) => (t.c.firstMs ?? 0) + (t.c.genMs ?? 0) + (t.c.toolMs ?? 0)), 1);
     const slot = W / timed.length;
     const w = Math.min(56, slot * 0.62);
-    const h = (ms: number) => (ms / peak) * (base - 18);
+    const h = (ms: number) => (ms / peak) * (base - FOOT);
     // Every turn is numbered while a bar's slot holds its number.
     const step = Math.max(1, Math.ceil(24 / slot));
+    const showDetails = slot >= SLOT_DETAIL;
     return {
       base,
-      // What each bar has room to say: its time above it, then its number
-      // below, and the turn's context and requests under that.
-      timed: slot >= 36,
-      named: slot >= 52,
-      detail: slot >= 76,
+      height: base + (showDetails ? FOOT_DETAIL : FOOT),
+      showDuration: slot >= SLOT_TIME,
+      showTurnPrefix: slot >= SLOT_NAME,
+      showDetails,
       cols: timed.map((t, i) => {
         const x = slot * i + (slot - w) / 2;
         let top = base;
@@ -270,6 +283,10 @@
     return bits.join(", ");
   }
 </script>
+
+{#snippet spark(values: number[])}
+  <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points={sparkPoints(values)} /></svg>
+{/snippet}
 
 {#if !use.measured}
   <div class="panel-path">
@@ -374,15 +391,17 @@
               <span class="num">{k(windows.subs)}</span>
               <span class="num">{((windows.subs / windows.total) * 100).toFixed(1)}%</span>
             </div>
-            {#each showRuns ? windows.runs : [] as run (run.id)}
-              <div class="ctxv-row is-sub">
-                <span class="ctxv-row-name">
-                  <span class="ctxdot {run.cls}"></span><span>{run.label}</span>
-                </span>
-                <span class="num">{k(run.n)}</span>
-                <span></span>
-              </div>
-            {/each}
+            {#if showRuns}
+              {#each windows.runs as run (run.id)}
+                <div class="ctxv-row is-sub">
+                  <span class="ctxv-row-name">
+                    <span class="ctxdot {run.cls}"></span><span>{run.label}</span>
+                  </span>
+                  <span class="num">{k(run.n)}</span>
+                  <span></span>
+                </div>
+              {/each}
+            {/if}
           </div>
         </section>
       {/if}
@@ -457,26 +476,18 @@
               <b class="num">{hit !== undefined ? `${hit}%` : "None"}</b>
               <span class="ctxv-card-foot">{hit !== undefined ? `${k(sums.cached)} of ${k(sums.input)} input` : "Not reported by the server"}</span>
             </div>
-            <div class="ctxv-card" class:is-empty={tps === ""}>
+            <div class="ctxv-card" class:is-empty={rateLabel === ""}>
               <span class="ctxv-card-label">Speed</span>
               <div class="ctxv-card-pic">
-                {#if rates.length > 1}
-                  <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline points={spark(rates)} />
-                  </svg>
-                {/if}
+                {#if rates.length > 1}{@render spark(rates)}{/if}
               </div>
-              <b class="num">{tps !== "" ? `${tps} tok/s` : "None"}</b>
-              <span class="ctxv-card-foot">{tps === "" ? "Not reported by the server" : rates.length > 1 ? "Per request" : "While generating"}</span>
+              <b class="num">{rateLabel !== "" ? `${rateLabel} tok/s` : "None"}</b>
+              <span class="ctxv-card-foot">{rateLabel === "" ? "Not reported by the server" : rates.length > 1 ? "Per request" : "While generating"}</span>
             </div>
             <div class="ctxv-card" class:is-empty={sums.firstN === 0}>
               <span class="ctxv-card-label">First token</span>
               <div class="ctxv-card-pic">
-                {#if firsts.length > 1}
-                  <svg class="ctxv-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline points={spark(firsts)} />
-                  </svg>
-                {/if}
+                {#if firsts.length > 1}{@render spark(firsts)}{/if}
               </div>
               <b class="num">{sums.firstN > 0 ? duration(sums.first / sums.firstN) : "None"}</b>
               <span class="ctxv-card-foot">{sums.firstN === 0 ? "Not reported by the server" : firsts.length > 1 ? "Per request" : "Average"}</span>
@@ -529,7 +540,7 @@
           <h4>
             Time by turn<span class="num">{timed.length < turns.length ? `Last ${timed.length} turns` : duration(sums.ms)}</span>
           </h4>
-          <svg class="ctxv-chart" viewBox="0 0 {W} {bars.base + (bars.detail ? 30 : 18)}" width={W} height={bars.base + (bars.detail ? 30 : 18)} role="img" aria-label="Time by turn">
+          <svg class="ctxv-chart" viewBox="0 0 {W} {bars.height}" width={W} height={bars.height} role="img" aria-label="Time by turn">
             <line x1="0" x2={W} y1={bars.base} y2={bars.base} stroke="var(--hair)" />
             {#each bars.cols as col (col.n)}
               <g>
@@ -539,15 +550,15 @@
                 {/each}
                 <rect x={col.x} y="0" width={col.w} height={bars.base} fill="transparent" />
               </g>
-              {#if bars.timed}
+              {#if bars.showDuration}
                 <text x={col.x + col.w / 2} y={col.top - 5} text-anchor="middle" class="is-end">{duration(col.c.ms)}</text>
               {/if}
               {#if col.label}
                 <text x={col.x + col.w / 2} y={bars.base + 14} text-anchor="middle">
-                  {bars.named ? `Turn ${col.n}` : col.n}
+                  {bars.showTurnPrefix ? `Turn ${col.n}` : col.n}
                 </text>
               {/if}
-              {#if bars.detail}
+              {#if bars.showDetails}
                 <text x={col.x + col.w / 2} y={bars.base + 26} text-anchor="middle">
                   {col.c.window !== undefined ? `${k(col.c.window)} · ` : ""}{col.c.requests} req
                 </text>
