@@ -590,7 +590,15 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder, now 
 		l.withdraw(owner.Folder)
 		return "", true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
 	}
+	beforeRename(aside)
 	err = renameNoReplace(aside, owner.Folder)
+	if err == nil && !owner.matchesFolder(owner.Folder) {
+		if renameNoReplace(owner.Folder, aside) != nil {
+			return "", true, fmt.Errorf("another entry took the place of %s as it was restored, and is now %s", aside, owner.Folder)
+		}
+		l.withdraw(owner.Folder)
+		return "", true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
+	}
 	if err == nil {
 		if err := l.withdraw(owner.Folder); err != nil {
 			return "", true, err

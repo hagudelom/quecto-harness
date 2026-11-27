@@ -77,9 +77,13 @@ func (c trashCan) put(path, id, origin string) (string, error) {
 			err = errNotTheFolder
 		}
 		if err == nil {
+			beforeRename(path)
 			err = renameNoReplace(path, dest)
 		}
 		if err == nil {
+			if err := movedWhole(path, dest, id, release); err != nil {
+				return "", err
+			}
 			return dest, nil
 		}
 		release()
@@ -88,6 +92,24 @@ func (c trashCan) put(path, id, origin string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no free name for %s in %s", base, c.files)
+}
+
+// beforeRename runs between the last identity check of an entry and its
+// rename. Tests replace it to put another entry under the name in between.
+var beforeRename = func(path string) {}
+
+// movedWhole checks that the folder renamed from path to dest has identity id.
+// Another entry renamed in its place goes back under path, and the rename
+// counts as refused; one that cannot go back is named in the error.
+func movedWhole(path, dest, id string, release func()) error {
+	if info, err := os.Lstat(dest); err == nil && info.IsDir() && FileID(info) == id {
+		return nil
+	}
+	if renameNoReplace(dest, path) != nil {
+		return fmt.Errorf("another entry took the place of %s as it was moved, and is now %s", path, dest)
+	}
+	release()
+	return errNotTheFolder
 }
 
 // reserve claims name in a freedesktop trash by creating its record, which

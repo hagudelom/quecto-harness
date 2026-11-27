@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -570,5 +571,96 @@ func TestConfirmedRetentionSettlesAnOldAside(t *testing.T) {
 				t.Fatalf("Order after confirmation = %v", err)
 			}
 		})
+	}
+}
+
+// swapIn moves the folder at path to path+"-saved" and makes another folder
+// under its name holding a note that says so.
+func swapIn(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Rename(path, path+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(path, "note"), "replacement")
+}
+
+func onRename(t *testing.T, hook func(string)) {
+	saved := beforeRename
+	beforeRename = hook
+	t.Cleanup(func() { beforeRename = saved })
+}
+
+// A folder put in place of the ordered one between its last check and the
+// rename is moved back out of the trash, and the order is not settled.
+func TestTrashChecksWhatTheRenameMoved(t *testing.T) {
+	home := useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+	onRename(t, func(path string) { swapIn(t, path) })
+	if trash, err := l.Remove(dir, time.Now().Add(8*24*time.Hour)); err == nil {
+		t.Fatalf("Moved the replacement to %s", trash)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "replacement" {
+		t.Fatalf("Replacement = %q, %v", got, err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("The trash holds %d entries", len(entries))
+	}
+	if l.Trash(dir) != "" {
+		t.Fatal("The order was settled")
+	}
+}
+
+// A folder put in place of the ordered one while its trash is looked up is
+// caught before any rename.
+func TestTrashChecksTheFolderAgainBeforeTheRename(t *testing.T) {
+	home := useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+	saved := TrashHome
+	TrashHome = func() string { swapIn(t, dir); return home }
+	t.Cleanup(func() { TrashHome = saved })
+	onRename(t, func(path string) { t.Errorf("Renamed %s after it was replaced", path) })
+	if _, err := l.Remove(dir, time.Now().Add(8*24*time.Hour)); err != errNotTheFolder {
+		t.Fatalf("Removal error = %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "note")); err != nil || string(got) != "replacement" {
+		t.Fatalf("Replacement = %q, %v", got, err)
+	}
+}
+
+// A folder put in place of a private one as it is restored goes back under
+// the private name rather than stand for the folder that was set aside.
+func TestRestoringAnAsideChecksWhatTheRenameMoved(t *testing.T) {
+	useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := ownedOrder(t, l, root, dst, map[string]string{"note": "original"})
+	var order RemovalOrder
+	if err := readJSON(l.orderPath(dir), &order); err != nil {
+		t.Fatal(err)
+	}
+	order.Aside = ".removal-aaaaaaaaaaaa"
+	if err := writeJSON(l.orderPath(dir), order); err != nil {
+		t.Fatal(err)
+	}
+	aside := filepath.Join(root, order.Aside)
+	if err := os.Rename(dir, aside); err != nil {
+		t.Fatal(err)
+	}
+	onRename(t, func(path string) { swapIn(t, path) })
+	if _, err := l.Remove(dir, time.Now().Add(8*24*time.Hour)); err == nil || errors.Is(err, errFolderRestored) {
+		t.Fatalf("Removal error = %v", err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("The replacement took the folder's name: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(aside, "note")); err != nil || string(got) != "replacement" {
+		t.Fatalf("Replacement = %q, %v", got, err)
 	}
 }
