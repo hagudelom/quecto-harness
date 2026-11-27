@@ -104,7 +104,14 @@ func (r *Runner) FenceOff(f Fence) {
 
 // fenced reports whether p lies in another conversation's scratch folder: in
 // the fence's root, below it, and in none of the folders it allows.
-func (r *Runner) fenced(p string) bool {
+func (r *Runner) fenced(p string) bool { return r.fencedIn(p, nil) }
+
+// fenceWalk holds, for one walk, whether each folder at the depth of the
+// fence's root is that root, so its entries do not compare identities again.
+type fenceWalk map[string]bool
+
+// fencedIn is fenced, reusing the decisions walk holds when it is not nil.
+func (r *Runner) fencedIn(p string, walk fenceWalk) bool {
 	root := r.Fence.Root
 	if root == "" || p == root {
 		return false
@@ -118,9 +125,17 @@ func (r *Runner) fenced(p string) bool {
 	}
 	child := p
 	for i := 1; i < depth; i++ {
-		child = filepath.Dir(child)
+		child = child[:strings.LastIndex(child, sep)]
 	}
-	if !sameFenceDir(filepath.Dir(child), root) {
+	dir := filepath.Dir(child)
+	isRoot, seen := walk[dir]
+	if !seen {
+		isRoot = sameFenceDir(dir, root)
+		if walk != nil {
+			walk[dir] = isRoot
+		}
+	}
+	if !isRoot {
 		return false
 	}
 	for _, own := range r.Fence.Own {

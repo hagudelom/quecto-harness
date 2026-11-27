@@ -106,11 +106,11 @@ func (r *Runner) resolveRead(p string) (string, error) {
 // reachable reports whether a path the walk came to may be read: outside the
 // state directory and other conversations' folders, or inside the saved
 // output.
-func (r *Runner) reachable(p string) bool {
+func (r *Runner) reachable(p string, walk fenceWalk) bool {
 	if r.Spill != "" && config.Within(r.Spill, p) {
 		return true
 	}
-	return (r.Hidden == "" || !config.Within(r.Hidden, p)) && !r.fenced(p)
+	return (r.Hidden == "" || !config.Within(r.Hidden, p)) && !r.fencedIn(p, walk)
 }
 
 // realPath follows the links in the part of p that exists.

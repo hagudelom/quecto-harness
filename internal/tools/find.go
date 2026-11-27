@@ -115,6 +115,7 @@ type finder struct {
 }
 
 func (f *finder) walk(ctx context.Context, base string) error {
+	fence := fenceWalk{}
 	return filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -124,7 +125,7 @@ func (f *finder) walk(ctx context.Context, base string) error {
 			return nil
 		}
 		if d.IsDir() {
-			if !f.runner.reachable(p) {
+			if !f.runner.reachable(p, fence) {
 				return fs.SkipDir
 			}
 			if p != base && f.skipping && slices.Contains(skipDirs, d.Name()) {

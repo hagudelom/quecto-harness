@@ -84,3 +84,25 @@ func TestFenceRecognizesTheOwnedFolderByIdentity(t *testing.T) {
 		t.Fatal("The owned folder was excluded")
 	}
 }
+
+// A walk that decides once for each folder at the root's depth still knows
+// the root by identity under another spelling, and still reaches the folders
+// beside it.
+func TestAWalkKnowsTheFenceRootByIdentity(t *testing.T) {
+	project := t.TempDir()
+	for _, d := range []string{"Scratch/other", "src/deep/er"} {
+		if err := os.MkdirAll(filepath.Join(project, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(project, "Scratch", "other", "note-theirs"), nil, 0o600)
+	os.WriteFile(filepath.Join(project, "src", "deep", "er", "note-mine"), nil, 0o600)
+	root := filepath.Join(project, "SCRATCH")
+	if _, err := os.Stat(root); err != nil {
+		t.Skip("Volume distinguishes letter case")
+	}
+	found, err := FindFiles(project, "note", 10, Fence{Root: root})
+	if err != nil || len(found) != 1 || filepath.Base(found[0]) != "note-mine" {
+		t.Fatalf("FindFiles = %v, %v", found, err)
+	}
+}

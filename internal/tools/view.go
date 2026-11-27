@@ -144,8 +144,9 @@ func ListDir(root, p string, fence Fence) (rel string, entries []Entry, err erro
 		return rel, nil, fmt.Errorf("read %s: check the permissions on the folder", rel)
 	}
 	entries = make([]Entry, 0, len(list))
+	walk := fenceWalk{}
 	for _, d := range list {
-		if r.fenced(filepath.Join(abs, d.Name())) {
+		if r.fencedIn(filepath.Join(abs, d.Name()), walk) {
 			continue
 		}
 		e := Entry{Name: d.Name(), Dir: d.IsDir()}
@@ -191,6 +192,7 @@ func FindFiles(root, q string, limit int, fence Fence) ([]string, error) {
 	var hits []hit
 	scanned := 0
 	errStop := errors.New("stop")
+	walk := fenceWalk{}
 	walkErr := filepath.WalkDir(r.Root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if d != nil && d.IsDir() {
@@ -198,7 +200,7 @@ func FindFiles(root, q string, limit int, fence Fence) ([]string, error) {
 			}
 			return nil
 		}
-		if r.fenced(p) {
+		if r.fencedIn(p, walk) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
