@@ -588,3 +588,28 @@ func TestFailedLinkPreservesWritesThroughAnOpenFile(t *testing.T) {
 		t.Fatalf("Recoverable contents = %q", got)
 	}
 }
+
+// A file past the room left for the copy is not copied, and leaves nothing in
+// the destination or the trash.
+func TestAFilePastTheRoomLeavesNothingBehind(t *testing.T) {
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "big"), "more than four bytes")
+	from, to := openRoots(t, src, dst)
+	log, err := openTemps(filepath.Join(t.TempDir(), "carry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.f.Close()
+	if _, err := copyOne(from, to, "big", 4, log); !errors.Is(err, errTooLarge) {
+		t.Fatalf("Copy error = %v", err)
+	}
+	for _, dir := range []string{dst, home} {
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("%s holds %d entries", dir, len(entries))
+		}
+	}
+	if len(log.kept) != 0 {
+		t.Errorf("Kept %v", log.kept)
+	}
+}
