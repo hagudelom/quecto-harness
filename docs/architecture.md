@@ -397,8 +397,12 @@ shows the card in its answered state.
   The deletion request names the archive shown in the confirmation. An obsolete name returns 409.
   Archived transcripts and retained output can be deleted separately. A restored
   transcript keeps its output. A retained output directory receives a random recovery
-  marker when listed. Deletion checks the marker and the directory’s device and inode.
+  marker when listed. A confirmation records both inodes and the marker’s change time.
+  On macOS it also records the directory’s birth time. On Linux ext filesystems it
+  records the directory’s inode generation. The saved identity survives device renumbering.
   A restored copy requires a fresh confirmation. Cleanup removes the marker last.
+  An older confirmation requires a refresh. If cleanup stops after removing the marker,
+  the retry can remove an empty directory only when its original lifetime can be verified.
   If the directory cannot be marked, inspect it manually.
 - A deletion records its cleanup before removing anything. If removing the output fails,
   the session stays listed and the cleanup is retried at startup or on a later deletion.

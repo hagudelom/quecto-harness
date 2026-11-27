@@ -8,9 +8,10 @@ import (
 	"syscall"
 )
 
-func outputIdentity(info os.FileInfo) string {
+func markerIdentity(info os.FileInfo) string {
 	st := info.Sys().(*syscall.Stat_t)
-	return fmt.Sprintf("%x-%x", st.Dev, st.Ino)
+	t := statChangeTime(st)
+	return fmt.Sprintf("%x-%x-%x", st.Ino, t.Sec, t.Nsec)
 }
 
 func removeEmptyOutput(path string) error { return syscall.Rmdir(path) }

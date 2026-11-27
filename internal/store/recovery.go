@@ -271,10 +271,6 @@ func outputGeneration(path string, create bool) (string, error) {
 }
 
 func generationIn(root *os.Root, current os.FileInfo, entries []fs.DirEntry, create bool) (string, error) {
-	identity := outputIdentity(current)
-	if identity == "" {
-		return "", errors.New("the output directory identity is unavailable")
-	}
 	var markers []string
 	var token string
 	for _, e := range entries {
@@ -299,7 +295,18 @@ func generationIn(root *os.Root, current os.FileInfo, entries []fs.DirEntry, cre
 	if token == "" {
 		return "", nil
 	}
-	return token + "." + identity, nil
+	dirID, _, err := outputDirectoryID(root, current)
+	if err != nil {
+		return "", err
+	}
+	marker, err := root.Lstat(".recovery-" + token)
+	if err != nil {
+		return "", err
+	}
+	if !marker.Mode().IsRegular() {
+		return "", errOutputChanged
+	}
+	return token + "." + dirID + "." + markerIdentity(marker), nil
 }
 
 func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
@@ -420,8 +427,9 @@ func removeConfirmedOutput(path, generation string) error {
 	if err != nil {
 		return err
 	}
-	token, id, ok := strings.Cut(generation, ".")
-	if !ok || !info.IsDir() || id != outputIdentity(info) {
+	token, rest, ok := strings.Cut(generation, ".")
+	dirID, stamp, versioned := strings.Cut(rest, ".")
+	if !ok || !versioned || stamp == "" || !info.IsDir() {
 		return errOutputChanged
 	}
 	root, err := os.OpenRoot(path)
@@ -444,8 +452,17 @@ func removeConfirmedOutput(path, generation string) error {
 	if err != nil {
 		return err
 	}
-	if current != generation && !(current == "" && len(entries) == 0) {
-		return errOutputChanged
+	if current != generation {
+		if len(entries) != 0 {
+			return errOutputChanged
+		}
+		id, stable, err := outputDirectoryID(root, opened)
+		if err != nil {
+			return err
+		}
+		if !stable || dirID != id {
+			return errOutputChanged
+		}
 	}
 	marker := ".recovery-" + token
 	for _, e := range entries {
@@ -467,15 +484,7 @@ func removeConfirmedOutput(path, generation string) error {
 	if !os.SameFile(opened, now) {
 		return errOutputChanged
 	}
-	if err := removeEmptyOutput(path); err != nil {
-		if current != "" {
-			if f, e := root.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); e == nil {
-				f.Close()
-			}
-		}
-		return err
-	}
-	return nil
+	return removeEmptyOutput(path)
 }
 
 func removeOutputEntry(parent *os.Root, e fs.DirEntry) error {
