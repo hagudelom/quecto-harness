@@ -739,7 +739,10 @@ func (e *Engine) PreviewDelete(id string) (DeletionPreview, error) {
 	e.store.Reread()
 	kept := e.keptBy(s, true)
 	n, err := e.checkCarry(s, false)
-	return DeletionPreview{Kept: kept, Carry: n, Token: n.token()}, err
+	if err != nil {
+		return DeletionPreview{}, fmt.Errorf("Could not check the interrupted copy: %w. Check the destination and try again", err)
+	}
+	return DeletionPreview{Kept: kept, Carry: n, Token: n.token()}, nil
 }
 
 // checkCarry inspects the copy journal. Cleanup only touches the destination

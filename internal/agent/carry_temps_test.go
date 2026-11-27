@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jesdga95/quecto-harness/internal/store"
@@ -303,4 +304,32 @@ func TestDeletePreviewListsPartialsBeforeAndAfterRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertScratchNote(t, left[1], "mine")
+}
+
+func TestUnreadableCopyRecordLeavesDeletionRetryable(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	journal := h.engine.scratchLedger().Temps(dir)
+	if err := os.Rename(journal, journal+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(journal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, previewErr := h.engine.PreviewDelete(s.ID)
+	for _, err := range []error{previewErr, h.engine.Delete(s.ID)} {
+		if err == nil || !strings.HasPrefix(err.Error(), "Could not") || strings.Count(err.Error(), journal) != 1 {
+			t.Fatalf("Copy error = %v", err)
+		}
+	}
+	assertScratchNote(t, left[0], "ne")
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(journal+".saved", journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
 }
