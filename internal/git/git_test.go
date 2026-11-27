@@ -494,3 +494,30 @@ func TestAnUntrackedPatchKeepsOddNames(t *testing.T) {
 		t.Errorf("file read back = %q, %v", got, err)
 	}
 }
+
+// The patch of a new link matches what git itself writes for it, whether or
+// not the target ends in a newline.
+func TestALinkPatchMatchesGit(t *testing.T) {
+	for _, target := range []string{"elsewhere/target", "one\ntwo", "ends\n", "p\nq\n", "\n"} {
+		dir := newRepo(t)
+		if err := os.Symlink(target, filepath.Join(dir, "lnk")); err != nil {
+			t.Skip("the volume refuses that target")
+		}
+		patch, err := open(t, dir).Patch(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "diff", "--no-index", "/dev/null", "lnk")
+		cmd.Dir = dir
+		out, _ := cmd.Output()
+		var want []string
+		for _, l := range strings.SplitAfter(string(out), "\n") {
+			if !strings.HasPrefix(l, "index ") {
+				want = append(want, l)
+			}
+		}
+		if patch != strings.Join(want, "") {
+			t.Errorf("target %q: patch = %q, git writes %q", target, patch, strings.Join(want, ""))
+		}
+	}
+}

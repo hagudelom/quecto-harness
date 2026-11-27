@@ -505,12 +505,21 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 			if err != nil {
 				continue
 			}
-			lines := strings.Split(target, "\n")
-			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 120000\n--- /dev/null\n+++ %s\n@@ -0,0 +1,%d @@\n", a, bb, bb, len(lines))
+			// A final newline ends the last line rather than starting another,
+			// and git leaves a count of one out of the hunk header.
+			body, ended := strings.CutSuffix(target, "\n")
+			lines := strings.Split(body, "\n")
+			count := "1"
+			if len(lines) > 1 {
+				count += "," + strconv.Itoa(len(lines))
+			}
+			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 120000\n--- /dev/null\n+++ %s\n@@ -0,0 +%s @@\n", a, bb, bb, count)
 			for _, l := range lines {
 				b.WriteString("+" + l + "\n")
 			}
-			b.WriteString("\\ No newline at end of file\n")
+			if !ended {
+				b.WriteString("\\ No newline at end of file\n")
+			}
 			continue
 		}
 		if f.Binary {
