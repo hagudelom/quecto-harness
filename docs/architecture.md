@@ -550,17 +550,24 @@ The fourteen review questions, each settled and already folded into the sections
 | 13 | The protocol is named, not detected. |
 | 14 | `role == "router"` means router mode; an absent role means single. `model_alias` is not a discriminator. |
 
-Also settled: allowlist entries for a removed project stay on disk and are reachable via the
-two allowlist routes; deleting a session is 204, 409 when busy or reserved by another delete,
-404 when unknown, 500 when the store cannot read or remove it, and removes the file, the live entry and the subagent runs
-under it behind a confirmation; each session a delete removes, a run or a project's
-session included, has its hub channel dropped for good, so a late event or a reconnecting
-tab cannot make it again and its event stream answers 204; a session neither live
-nor on the store's index answers the same, asked without loading it, which covers one
-deleted before a restart; an id that is not a session's is refused
-with 404 and gets no channel (there is no undo); removing a project needs a path in the
-project list (404 otherwise, since an empty path would name every project's sessions),
-deletes its sessions, keeps the busy ones, keeps the project when a session cannot be
-deleted for any other reason, and removes from the list the path it deleted sessions for; a message that is refused leaves no stored copy of its attachments; and reasoning is
-stored, shown and replayed to the model,
-which `preserve_reasoning` asks the template to keep.
+Also settled:
+
+- Allowlist entries for a removed project stay on disk and are reachable via the two
+  allowlist routes.
+- Deleting a session removes the file, the live entry and the subagent runs under it,
+  behind a confirmation. There is no undo. It answers 204, 409 when the session is busy or
+  reserved by another delete, 404 when it is unknown, and 500 when the store cannot read
+  or remove it.
+- Each session a delete removes, a run or a project's session included, has its hub
+  channel dropped for good. A late event or a reconnecting tab cannot make it again, and
+  its event stream answers 204.
+- A session neither live nor on the store's index answers 204 too, asked without loading
+  it. That covers one deleted before a restart.
+- An id that is not a session's is refused with 404 and gets no channel.
+- Removing a project needs a path in the project list, and is 404 otherwise, since an
+  empty path would name every project's sessions. It deletes the project's sessions and
+  keeps the busy ones. It keeps the project when a session cannot be deleted for any
+  other reason, and otherwise removes the path from the list.
+- A message that is refused leaves no stored copy of its attachments.
+- Reasoning is stored, shown and replayed to the model, which `preserve_reasoning` asks
+  the template to keep.
