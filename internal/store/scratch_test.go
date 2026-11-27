@@ -574,3 +574,43 @@ func TestKeptCopyReadsWithoutReservingRemovals(t *testing.T) {
 		t.Fatal("Checking a copy waited for the removal lock")
 	}
 }
+
+func TestCopyPreviewDetectsChangesDuringComparison(t *testing.T) {
+	for _, side := range []string{"source", "destination", "same contents"} {
+		t.Run(side, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			for _, dir := range []string{src, dst} {
+				writeFile(t, filepath.Join(dir, "note"), "original")
+			}
+			// A renamed source can have changed since the order was written.
+			order := RemovalOrder{Folder: src + ".original", To: dst}
+			calls := 0
+			compare := func(a, b string) error {
+				err := sameCopy(a, b)
+				calls++
+				if calls == 1 && err == nil {
+					dir, contents := dst, "modified"
+					if side == "source" {
+						dir = src
+					}
+					if side == "same contents" {
+						contents = "original"
+					}
+					path := filepath.Join(dir, "note")
+					saved, err := os.Stat(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, path, contents)
+					if err := os.Chtimes(path, saved.ModTime(), saved.ModTime()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return err
+			}
+			if got := order.stableCopy(src, compare); got != (side == "same contents") || calls != 2 {
+				t.Fatalf("Match = %t after %d comparisons", got, calls)
+			}
+		})
+	}
+}

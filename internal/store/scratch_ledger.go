@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -180,12 +182,7 @@ func (l *ScratchLedger) KeptCopy(folder string, hold bool) string {
 		if order.Reason == "" {
 			return path
 		}
-		var err error
-		if path == folder {
-			err = order.checkSource(path)
-		} else {
-			err = sameCopy(path, order.To)
-		}
+		matches := order.stableCopy(path, sameCopy)
 		// The directory or its order may have changed during the read.
 		current, latest := l.copyToCheck(folder, hold)
 		if latest.Reason == "" {
@@ -194,11 +191,76 @@ func (l *ScratchLedger) KeptCopy(folder string, hold bool) string {
 		if current != path || latest != order {
 			continue
 		}
-		if err != nil {
+		if !matches {
 			return path
 		}
 		return ""
 	}
+}
+
+// stableCopy retries once if a file changes during the comparison. A copy
+// that keeps changing leaves the source on disk.
+func (order RemovalOrder) stableCopy(path string, compare func(string, string) error) bool {
+	before := order.copyVersions(path)
+	for range 2 {
+		if before == nil || compare(path, order.To) != nil {
+			return false
+		}
+		after := order.copyVersions(path)
+		if slices.Equal(before, after) {
+			return true
+		}
+		before = after
+	}
+	return false
+}
+
+type copyVersion struct {
+	name, sourceID, destinationID     string
+	sourceChanged, destinationChanged time.Time
+}
+
+// copyVersions reads only destination paths named by the source. The project
+// can contain unrelated directories that are larger than the copy.
+func (order RemovalOrder) copyVersions(path string) []copyVersion {
+	from, err := os.OpenRoot(path)
+	if err != nil {
+		return nil
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(order.To)
+	if err != nil {
+		return nil
+	}
+	defer to.Close()
+	var versions []copyVersion
+	err = fs.WalkDir(from.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		a, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		source, ok := changeTime(a)
+		if !ok || (path == order.Folder && source.After(order.At)) {
+			return fs.ErrInvalid
+		}
+		b, err := to.Lstat(name)
+		if err != nil {
+			return err
+		}
+		dest, ok := changeTime(b)
+		if !ok {
+			return fs.ErrInvalid
+		}
+		versions = append(versions, copyVersion{name, FileID(a), FileID(b), source, dest})
+		return nil
+	})
+	if err != nil {
+		return nil
+	}
+	return versions
 }
 
 // copyToCheck returns the source and its current order. An empty order means
