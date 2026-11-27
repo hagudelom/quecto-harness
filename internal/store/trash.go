@@ -48,11 +48,6 @@ func moveToTrash(path, id, origin string) (string, error) {
 	return trashEntry(path, id, origin, true, nil)
 }
 
-// moveFileToTrash is moveToTrash for a regular file.
-func moveFileToTrash(path, id, origin string) (string, error) {
-	return trashEntry(path, id, origin, false, nil)
-}
-
 func trashEntry(path, id, origin string, dir bool, prepare func(string, string) error) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

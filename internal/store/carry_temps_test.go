@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func carryWith(t *testing.T, src, dst, temps string) Carried {
@@ -838,5 +839,47 @@ func TestStorageNamesForeignProjectFilesMovedDuringCopyCleanup(t *testing.T) {
 		if got, err := os.ReadFile(f.Trash); err != nil || string(got) != "foreign" {
 			t.Fatalf("Trash holds %q, %v", got, err)
 		}
+	}
+}
+
+func TestAnUnreadableTrashedProjectFileCanBeCheckedAfterRestart(t *testing.T) {
+	useTrash(t)
+	root, dst := t.TempDir(), t.TempDir()
+	state := t.TempDir()
+	l := NewScratchLedger(state, root, "store")
+	dir := ownedOrder(t, l, root, dst, nil)
+	from, to := openRoots(t, dir, dst)
+	const name = ".carry-111111111111"
+	file := filepath.Join(dst, name)
+	writeFile(t, file, "edited")
+	path := l.Temps(dir)
+	if err := writeCarryEntries(path, []tempEntry{{Name: name, LinkName: "note", ID: fileID(t, file)}}); err != nil {
+		t.Fatal(err)
+	}
+	onLstatMoved(t, func(string) (os.FileInfo, error) { return nil, os.ErrPermission })
+	if _, err := ClearCarry(from, to, path); err != nil {
+		t.Fatal(err)
+	}
+	l = NewScratchLedger(state, root, "store")
+	notices, err := l.TrashFailures()
+	if err != nil || len(notices) != 1 || !notices[0].Waiting || notices[0].Path != file {
+		t.Fatalf("Storage after restart = %+v, %v", notices, err)
+	}
+	trash := notices[0].Trash
+	if err := os.Rename(trash, trash+"-aside"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, trash, "other")
+	lstatMoved = os.Lstat
+	notices, err = l.TrashFailures()
+	if err != nil || len(notices) != 1 || !strings.Contains(notices[0].Reason, "another entry") {
+		t.Fatalf("Replacement = %+v, %v", notices, err)
+	}
+	if err := os.Rename(trash+"-aside", trash); err != nil {
+		t.Fatal(err)
+	}
+	l.Sweep([]string{dir}, time.Now())
+	if notices, err = l.TrashFailures(); err != nil || len(notices) != 0 {
+		t.Fatalf("Verified entry = %+v, %v", notices, err)
 	}
 }

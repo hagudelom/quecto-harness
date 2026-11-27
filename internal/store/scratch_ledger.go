@@ -505,9 +505,10 @@ func RetainedFolder(err error) *TrashFailure {
 const trashFailureSuffix = ".trash-failure.json"
 
 type trashFailureRecord struct {
-	ForeignID string       `json:"foreign_id,omitempty"`
-	Order     RemovalOrder `json:"order"`
-	Failure   TrashFailure `json:"failure"`
+	ExpectedID string       `json:"expected_id,omitempty"`
+	ForeignID  string       `json:"foreign_id,omitempty"`
+	Order      RemovalOrder `json:"order"`
+	Failure    TrashFailure `json:"failure"`
 }
 
 func (l *ScratchLedger) failurePath(folder string) string {
@@ -581,34 +582,50 @@ func (r trashFailureRecord) foreignPath(dir string) string {
 	return filepath.Join(dir, fmt.Sprintf("%s.%x%s", filepath.Base(r.Order.Folder), key[:12], foreignSuffix))
 }
 
-// recordCopyMove keeps the trash path of a misplaced project entry beside
-// the scratch owner's copy journal, where clearing the journal leaves it intact.
-func recordCopyMove(journal string, cause error) error {
-	var move *UncheckedMove
-	if !errors.As(cause, &move) || !move.Foreign {
-		return cause
-	}
+const copyTrashSuffix = ".copy-trash.json"
+
+// trashCopyFile records both paths before an interrupted copy's file leaves
+// the project. Its notice outlives the copy journal until the move is verified.
+func trashCopyFile(journal, path, id, origin string) (string, error) {
 	base, ok := strings.CutSuffix(filepath.Base(journal), ".carry")
 	if !ok || !scratchName.MatchString(base) {
-		return cause
+		return trashEntry(path, id, origin, false, nil)
 	}
 	dir := filepath.Dir(journal)
 	var owner ScratchOwner
 	if err := readJSON(filepath.Join(dir, base+".owner.json"), &owner); err != nil {
-		return errors.Join(cause, err)
+		return "", err
 	}
 	if filepath.Base(owner.Folder) != base || owner.Store == "" {
-		return cause
+		return "", errors.New("the copy journal has no matching owner")
 	}
-	record := foreignRecord(RemovalOrder{Folder: owner.Folder, Store: owner.Store}, move)
-	return errors.Join(cause, writeJSON(record.foreignPath(dir), record))
+	notice := filepath.Join(dir, base+"."+randomHex(12)+copyTrashSuffix)
+	record := trashFailureRecord{
+		Order: RemovalOrder{Folder: owner.Folder, Store: owner.Store}, ExpectedID: id,
+		Failure: TrashFailure{Path: path, Waiting: true, Reason: "the move to this trash path has not been verified"},
+	}
+	dest, err := trashEntry(path, id, origin, false, func(_, trash string) error {
+		record.Failure.Trash = trash
+		return writeJSON(notice, record)
+	})
+	var move *UncheckedMove
+	if errors.As(err, &move) {
+		if move.Foreign {
+			record = foreignRecord(record.Order, move)
+			return "", errors.Join(err, writeJSON(notice, record))
+		}
+		return "", err
+	}
+	if removeErr := os.Remove(notice); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+		log.Printf("Could not clear the trash status for %s: %v", path, removeErr)
+	}
+	return dest, err
 }
 
-// foreignBase accepts both per-entry notices and older per-folder notices.
-func foreignBase(name string) string {
-	stem, ok := strings.CutSuffix(name, foreignSuffix)
-	base, _, _ := strings.Cut(stem, ".")
-	if !ok || !scratchName.MatchString(base) {
+// entryNoticeBase accepts per-entry notices and older per-folder notices.
+func entryNoticeBase(name string) string {
+	base, _, _ := strings.Cut(name, ".")
+	if !scratchName.MatchString(base) || !(strings.HasSuffix(name, foreignSuffix) || strings.HasSuffix(name, copyTrashSuffix)) {
 		return ""
 	}
 	return base
@@ -670,7 +687,7 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if failure := l.foreignNotice(entry.Name()); failure != nil {
+		if failure, _ := l.entryNotice(entry.Name()); failure != nil {
 			failures = append(failures, *failure)
 			continue
 		}
@@ -704,26 +721,46 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 	return failures, nil
 }
 
-// foreignNotice is the notice in the ledger file name of another entry a
-// move put in the trash by mistake, while the trash still holds it.
-func (l *ScratchLedger) foreignNotice(name string) *TrashFailure {
-	base := foreignBase(name)
+// entryNotice reports a misplaced entry or an unverified project file.
+// A settled notice can be cleared by the sweep.
+func (l *ScratchLedger) entryNotice(name string) (failure *TrashFailure, settled bool) {
+	base := entryNoticeBase(name)
 	if base == "" {
-		return nil
+		return nil, false
 	}
-	var record trashFailureRecord
-	if readJSON(filepath.Join(l.dir, name), &record) != nil || record.Order.Store != l.store || filepath.Base(record.Order.Folder) != base || !record.Failure.Foreign || record.Failure.Trash == "" {
-		return nil
+	var r trashFailureRecord
+	if readJSON(filepath.Join(l.dir, name), &r) != nil || r.Order.Store != l.store || filepath.Base(r.Order.Folder) != base || r.Failure.Trash == "" {
+		return nil, false
 	}
-	if record.foreignGone() {
-		return nil
+	if r.Failure.Foreign {
+		info, err := os.Lstat(r.Failure.Trash)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && r.ForeignID != "" && FileID(info) != r.ForeignID {
+			return nil, true
+		}
+		return &r.Failure, false
 	}
-	return &record.Failure
-}
-
-func (r trashFailureRecord) foreignGone() bool {
-	info, err := os.Lstat(r.Failure.Trash)
-	return errors.Is(err, fs.ErrNotExist) || err == nil && r.ForeignID != "" && FileID(info) != r.ForeignID
+	if !r.Failure.Waiting || r.ExpectedID == "" {
+		return nil, false
+	}
+	info, err := lstatMoved(r.Failure.Trash)
+	if errors.Is(err, fs.ErrNotExist) {
+		// The rename can occur between looking up its two names.
+		if _, sourceErr := os.Lstat(r.Failure.Path); !errors.Is(sourceErr, fs.ErrNotExist) {
+			return nil, false
+		}
+		info, err = lstatMoved(r.Failure.Trash)
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, true
+	case err != nil:
+		return &r.Failure, false
+	case isEntry(info, r.ExpectedID, false):
+		return nil, true
+	default:
+		r.Failure.Reason = "another entry is now at the recorded trash path"
+		return &r.Failure, false
+	}
 }
 
 // A readable owner identifies the folder when its trash notice is damaged.
@@ -971,13 +1008,8 @@ func (l *ScratchLedger) forgetGone(entries []os.DirEntry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, e := range entries {
-		if base := foreignBase(e.Name()); base != "" {
-			var record trashFailureRecord
-			if readJSON(filepath.Join(l.dir, e.Name()), &record) == nil && record.Order.Store == l.store && filepath.Base(record.Order.Folder) == base && record.Failure.Foreign && record.Failure.Trash != "" {
-				if record.foreignGone() {
-					os.Remove(filepath.Join(l.dir, e.Name()))
-				}
-			}
+		if _, settled := l.entryNotice(e.Name()); settled {
+			os.Remove(filepath.Join(l.dir, e.Name()))
 			continue
 		}
 		base, ok := strings.CutSuffix(e.Name(), trashFailureSuffix)

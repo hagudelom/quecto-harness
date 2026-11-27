@@ -596,9 +596,9 @@ func trashLeft(to *os.Root, name, id, final, journal string) error {
 		final = name
 	}
 	path := filepath.Join(to.Name(), name)
-	trash, err := moveFileToTrash(path, id, filepath.Join(to.Name(), final))
+	trash, err := trashCopyFile(journal, path, id, filepath.Join(to.Name(), final))
 	if err != nil {
-		return recordCopyMove(journal, err)
+		return err
 	}
 	log.Printf("Moved %s, left by an interrupted copy, to the trash as %s", path, trash)
 	return nil

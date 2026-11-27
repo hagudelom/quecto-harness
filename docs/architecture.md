@@ -243,8 +243,8 @@ apply. `record` names a ledger record that holds the folder: a damaged owner rec
 or notice, or an order a settled notice could not withdraw. Removing an owner record or an
 order keeps the folder, which is then listed as kept while it is on disk. The
 sweep forgets the records of a listed folder once it is gone, and the notice of another
-entry once it has left the trash. A misplaced project file found during copy cleanup has its
-own notice beside the scratch copy journal. The notice survives completion of the copy.
+entry once it has left the trash. Copy cleanup records each file it sends to the trash beside the scratch
+copy journal. An unverified or misplaced entry stays listed after the copy finishes.
 
 **Responses.** When deletion removes the session but leaves its folder,
 `DELETE /api/sessions/{id}` returns 200 with that notice. `DELETE /api/projects` deletes the
