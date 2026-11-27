@@ -452,9 +452,27 @@ func (s *Sessions) Pending(id string) bool {
 	return ok
 }
 
+// PendingIn returns the sessions of a project, launched by nobody, whose file
+// a delete removed and whose side folder is still to be removed.
+func (s *Sessions) PendingIn(project string) []string {
+	s.ledMu.Lock()
+	defer s.ledMu.Unlock()
+	var out []string
+	for id, r := range s.led.Cleanup {
+		if r.Parent == "" && r.Project == project {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // markPending records that the session's side folder is to be removed, before
 // anything is. A failed write records nothing.
 func (s *Sessions) markPending(id string) error {
+	s.mu.RLock()
+	sum := s.index[id]
+	s.mu.RUnlock()
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
 	if _, ok := s.led.Cleanup[id]; ok {
@@ -463,7 +481,11 @@ func (s *Sessions) markPending(id string) error {
 	if s.led.Cleanup == nil {
 		s.led.Cleanup = map[string]relation{}
 	}
-	s.led.Cleanup[id] = s.led.Parents[id]
+	rel, ok := s.led.Parents[id]
+	if !ok {
+		rel = relation{Parent: sum.Parent, Project: sum.Project}
+	}
+	s.led.Cleanup[id] = rel
 	if err := s.writeLedgerLocked(); err != nil {
 		delete(s.led.Cleanup, id)
 		return err

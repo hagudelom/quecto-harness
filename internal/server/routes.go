@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -342,8 +343,18 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	// The project's sessions go with it. A running one is kept and reported;
 	// one that fails for another reason keeps the project for a retry.
 	removed, busy := 0, 0
+	var ids []string
 	for _, sum := range s.store.List(project) {
-		err := s.engine.Delete(sum.ID)
+		ids = append(ids, sum.ID)
+	}
+	// A session whose output a delete left behind is finished here too.
+	for _, id := range s.store.PendingIn(project) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		err := s.engine.Delete(id)
 		switch {
 		case err == nil:
 			removed++

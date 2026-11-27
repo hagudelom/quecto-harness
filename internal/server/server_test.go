@@ -3106,3 +3106,56 @@ func TestARemovedTranscriptGetsNoStreamAfterTheWindow(t *testing.T) {
 		t.Error("a late event made the channel again")
 	}
 }
+
+// A project whose session's output a delete left behind keeps answering 409
+// after a restart, and stays in the list, until the output can be removed.
+func TestRemovingAProjectWithOutputLeftWaitsAcrossARestart(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	f := newFixture(t)
+	sess, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spill := filepath.Join(f.cfg.Paths().Sessions, sess.ID+".files", "spill")
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spill, "out.txt"), []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(spill, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(spill, 0o700) })
+	body := map[string]string{"path": f.project}
+	if w := f.do(t, "DELETE", "/api/projects", body); w.Code != http.StatusConflict {
+		t.Fatalf("remove = %d %s, want 409", w.Code, w.Body.String())
+	}
+
+	sessions, err := store.Open(f.cfg.Paths().Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	f.srv.store = sessions
+	f.srv.engine = agent.NewEngine(ctx, f.cfg, sessions, f.files, agent.Clients{Pool: llm.NewPool()}, search.NewProviders(), f.perms, f.hub)
+	if w := f.do(t, "DELETE", "/api/projects", body); w.Code != http.StatusConflict {
+		t.Errorf("remove after a restart = %d %s, want 409", w.Code, w.Body.String())
+	}
+	if !slices.Contains(f.cfg.Config().Projects, f.project) {
+		t.Fatal("the project went while its session's output stayed")
+	}
+
+	if err := os.Chmod(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", "/api/projects", body); w.Code != http.StatusOK {
+		t.Fatalf("remove after the fix = %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(spill); !os.IsNotExist(err) {
+		t.Errorf("the output is still there: %v", err)
+	}
+}

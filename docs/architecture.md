@@ -582,8 +582,9 @@ Also settled:
 - An id that is not a session's is refused with 404 and gets no channel.
 - Removing a project needs a path in the project list, and is 404 otherwise, since an
   empty path would name every project's sessions. It deletes the project's sessions and
-  keeps the busy ones. It keeps the project when a session cannot be deleted for any
-  other reason, and otherwise removes the path from the list.
+  keeps the busy ones. It finishes the sessions whose output a delete left behind, which
+  the ledger records with their project. It keeps the project when a session cannot be
+  deleted for any other reason, and otherwise removes the path from the list.
 - A message that is refused leaves no stored copy of its attachments.
 - Reasoning is stored, shown and replayed to the model, which `preserve_reasoning` asks
   the template to keep.
