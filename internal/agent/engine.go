@@ -82,10 +82,12 @@ type Engine struct {
 	// reaches for mu.
 	mu   sync.Mutex
 	live map[string]*Session
-	// deleting holds the ids a delete has reserved, and removed the ids it
-	// deleted. Neither starts work or is loaded again from disk.
+	// deleting holds the ids a delete has reserved. removed holds the ids
+	// deleted while reads from disk were under way, until none is, so a read
+	// that began before a delete is not kept.
 	deleting map[string]bool
 	removed  map[string]bool
+	reads    int
 	// held holds the messages the harness sent to a reserved session, kept
 	// until its delete ends: delivered if it stays, dropped if it goes.
 	held map[string][]heldMessage
@@ -376,6 +378,8 @@ func (e *Engine) Get(id string) (*Session, error) {
 		return s, nil
 	}
 	e.mu.Unlock()
+	e.beginRead()
+	defer e.endRead()
 
 	doc, err := e.store.Load(id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -403,6 +407,23 @@ func (e *Engine) Get(id string) (*Session, error) {
 		e.save(s)
 	}
 	return kept, nil
+}
+
+// beginRead counts a read from disk under way.
+func (e *Engine) beginRead() {
+	e.mu.Lock()
+	e.reads++
+	e.mu.Unlock()
+}
+
+// endRead ends a read from disk. The last one lets go of the removed ids.
+func (e *Engine) endRead() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reads--
+	if e.reads == 0 {
+		clear(e.removed)
+	}
 }
 
 // keep makes a session read from disk the live one for its id, or returns the
@@ -1131,7 +1152,10 @@ func (e *Engine) claim(s *Session, kids []*Session) ([]*Session, error) {
 	for _, kid := range kids {
 		// A run another delete removed since it was read has nothing left
 		// to reserve.
-		if !e.removed[kid.ID] {
+		kid.mu.Lock()
+		gone := kid.gone
+		kid.mu.Unlock()
+		if !gone || e.deleting[kid.ID] || e.live[kid.ID] == kid {
 			group = append(group, kid)
 		}
 	}
@@ -1206,7 +1230,9 @@ func (e *Engine) remove(s *Session) error {
 	}
 	e.mu.Lock()
 	delete(e.live, s.ID)
-	e.removed[s.ID] = true
+	if e.reads > 0 {
+		e.removed[s.ID] = true
+	}
 	e.mu.Unlock()
 	if d, ok := e.hub.(Dropper); ok {
 		d.Drop(s.ID)

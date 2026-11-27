@@ -569,8 +569,9 @@ Also settled:
   in it cannot be read or its saved output cannot be removed, and 500 when the store
   cannot remove the file.
 - Each session a delete removes, a run or a project's session included, has its hub
-  channel dropped for good. A late event or a reconnecting tab cannot make it again, and
-  its event stream answers 204.
+  channel dropped. For a minute after, a late event or a reconnecting tab cannot make it
+  again, and its event stream answers 204. The engine keeps a removed id only while a
+  read from disk that began before the delete is under way.
 - A session neither live nor on the store's index answers 204 too, asked without loading
   it. That covers one deleted before a restart.
 - An id that is not a session's is refused with 404 and gets no channel.

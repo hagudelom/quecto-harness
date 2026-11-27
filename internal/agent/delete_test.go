@@ -101,6 +101,9 @@ func TestALoadThatEndsAfterADeleteIsNotKept(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
 	h.engine.save(s)
+	// The load stands in for a Get under way across the delete.
+	h.engine.beginRead()
+	defer h.engine.endRead()
 	doc, err := h.store.Load(s.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -918,5 +921,41 @@ func TestAReportHeldForADeletedLauncherGoesWithIt(t *testing.T) {
 	}
 	if onDisk(h, parent.ID) {
 		t.Error("the report wrote the launcher back")
+	}
+}
+
+// A delete with no read from disk under way keeps nothing for the ids it
+// removed, and one under way keeps them only until it ends.
+func TestRemovedIdsAreLetGo(t *testing.T) {
+	h := newHarness(t)
+	for range 3 {
+		s := h.session(t)
+		h.engine.save(s)
+		if err := h.engine.Delete(s.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.engine.mu.Lock()
+	n := len(h.engine.removed)
+	h.engine.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d removed ids kept with no read under way", n)
+	}
+
+	s := h.session(t)
+	h.engine.save(s)
+	h.engine.beginRead()
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.mu.Lock()
+	during := h.engine.removed[s.ID]
+	h.engine.mu.Unlock()
+	h.engine.endRead()
+	h.engine.mu.Lock()
+	n = len(h.engine.removed)
+	h.engine.mu.Unlock()
+	if !during || n != 0 {
+		t.Errorf("kept during the read = %v, kept after = %d, want true and 0", during, n)
 	}
 }

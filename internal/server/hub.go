@@ -49,10 +49,16 @@ type Hub struct {
 	// shows which are working.
 	watchers    map[int64]chan []byte
 	nextWatcher int64
-	// gone holds the sessions dropped for good. Their channel is never made
-	// again, so a late event or a reconnecting tab cannot bring one back.
-	gone map[string]bool
+	// gone holds when each session was dropped. For goneFor after, its
+	// channel is not made again, so a late event or a reconnect under way
+	// cannot bring one back.
+	gone map[string]time.Time
+	now  func() time.Time
 }
+
+// goneFor is how long a dropped session is remembered. It outlasts a late
+// event or a reconnect from work that began before the delete.
+const goneFor = time.Minute
 
 type channel struct {
 	seq    int64
@@ -77,7 +83,7 @@ type subscriber struct {
 }
 
 func NewHub() *Hub {
-	return &Hub{sessions: map[string]*channel{}, watchers: map[int64]chan []byte{}, gone: map[string]bool{}}
+	return &Hub{sessions: map[string]*channel{}, watchers: map[int64]chan []byte{}, gone: map[string]time.Time{}, now: time.Now}
 }
 
 // Publish sends one event. Streamed text is joined into a run and goes out a
@@ -214,7 +220,7 @@ func (h *Hub) emitLocked(c *channel, kind string, fields map[string]any) {
 // Subscribe returns the replay for (from, seq], a live channel, and the
 // function that detaches it. A from the ring no longer covers yields one
 // resync frame instead.
-// A session dropped for good answers with a nil channel and nothing else.
+// A session dropped within goneFor answers with a nil channel and nothing else.
 func (h *Hub) Subscribe(sessionID string, from int64) (<-chan frame, func(), []frame) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -280,12 +286,18 @@ func (h *Hub) Mark(sessionID string) int64 {
 	return c.seq
 }
 
-// Drop discards a session's channel for good, which ends every attached
-// event source; nothing makes it again.
+// Drop discards a session's channel, which ends every attached event source,
+// and keeps it from being made again for goneFor.
 func (h *Hub) Drop(sessionID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.gone[sessionID] = true
+	now := h.now()
+	for id, at := range h.gone {
+		if now.Sub(at) >= goneFor {
+			delete(h.gone, id)
+		}
+	}
+	h.gone[sessionID] = now
 	c, ok := h.sessions[sessionID]
 	if !ok {
 		return
@@ -303,8 +315,11 @@ func (h *Hub) Drop(sessionID string) {
 }
 
 func (h *Hub) channelLocked(sessionID string) *channel {
-	if h.gone[sessionID] {
-		return nil
+	if at, ok := h.gone[sessionID]; ok {
+		if h.now().Sub(at) < goneFor {
+			return nil
+		}
+		delete(h.gone, sessionID)
 	}
 	c, ok := h.sessions[sessionID]
 	if !ok {

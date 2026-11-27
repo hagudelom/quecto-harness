@@ -3030,3 +3030,26 @@ func TestAnUnreadableRunIsAConflictThatNamesIt(t *testing.T) {
 		t.Fatalf("remove project after the fix = %d %s", w.Code, w.Body.String())
 	}
 }
+
+// A dropped session is remembered only for a while after its drop: long enough
+// for a late event or a reconnect under way, after which the hub lets it go.
+func TestADroppedSessionIsLetGoLater(t *testing.T) {
+	h := NewHub()
+	now := time.Now()
+	h.now = func() time.Time { return now }
+	h.Drop("sess_aaaaaaaaaaaaaaaa")
+	h.Publish("sess_aaaaaaaaaaaaaaaa", agent.Event{Type: "done"})
+	if ch, _, _ := h.Subscribe("sess_aaaaaaaaaaaaaaaa", 0); ch != nil {
+		t.Error("a session just dropped took a subscriber")
+	}
+
+	now = now.Add(goneFor + time.Second)
+	h.Drop("sess_bbbbbbbbbbbbbbbb")
+	h.mu.Lock()
+	_, kept := h.gone["sess_aaaaaaaaaaaaaaaa"]
+	n := len(h.gone)
+	h.mu.Unlock()
+	if kept || n != 1 {
+		t.Errorf("after the window: first kept = %v, %d remembered, want only the second", kept, n)
+	}
+}
