@@ -48,7 +48,7 @@ type Runner struct {
 	// when the project contains it: it holds the token and the allowlist.
 	Hidden string
 	// hiddenID is Hidden's identity, read when it is set, so a second name for
-	// the same folder is caught.
+	// the same folder is caught. Nil when it could not be read then.
 	hiddenID os.FileInfo
 
 	// Spill is the folder where a command whose output was cut saves all of

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1142,7 +1141,7 @@ func (s *Server) checked(w http.ResponseWriter, err error) bool {
 		return true
 	case errors.Is(err, config.ErrStateOverlap):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, config.ErrProjectGone):
 		writeError(w, http.StatusNotFound, "The project folder is gone: it may have been moved, renamed or unmounted")
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -467,3 +467,30 @@ func TestALinkAloneMakesAPatch(t *testing.T) {
 		t.Errorf("patch = %q, want the link as git stores it", patch)
 	}
 }
+
+// A patch of untracked files whose names or link targets hold a newline or a
+// quote is read back by git as exactly those files.
+func TestAnUntrackedPatchKeepsOddNames(t *testing.T) {
+	dir := newRepo(t)
+	link, target := "two\nlines", "one\ntwo"
+	if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+		t.Skip("the volume refuses that name")
+	}
+	put(t, dir, `quo"te.txt`, "plain\n")
+	patch, err := open(t, dir).Patch(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newRepo(t)
+	file := filepath.Join(t.TempDir(), "p.diff")
+	if err := os.WriteFile(file, []byte(patch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, other, "apply", file)
+	if got, err := os.Readlink(filepath.Join(other, link)); err != nil || got != target {
+		t.Errorf("link read back = %q, %v, want %q", got, err, target)
+	}
+	if got, err := os.ReadFile(filepath.Join(other, `quo"te.txt`)); err != nil || string(got) != "plain\n" {
+		t.Errorf("file read back = %q, %v", got, err)
+	}
+}

@@ -493,6 +493,7 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 			continue
 		}
 		f := r.untracked(local)
+		a, bb := quotePath("a/"+local), quotePath("b/"+local)
 		// A link is told as git stores it, its target as the content, and
 		// what it points to is never read.
 		if f.Link {
@@ -504,14 +505,19 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 120000\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n", local, local, local, target)
+			lines := strings.Split(target, "\n")
+			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 120000\n--- /dev/null\n+++ %s\n@@ -0,0 +1,%d @@\n", a, bb, bb, len(lines))
+			for _, l := range lines {
+				b.WriteString("+" + l + "\n")
+			}
+			b.WriteString("\\ No newline at end of file\n")
 			continue
 		}
 		if f.Binary {
-			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\nBinary files /dev/null and b/%s differ\n", local, local, local)
+			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 100644\nBinary files /dev/null and %s differ\n", a, bb, bb)
 			continue
 		}
-		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", local, local, local, f.Added)
+		fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1,%d @@\n", a, bb, bb, f.Added)
 		for _, h := range f.Hunks {
 			for _, l := range h.Lines {
 				b.WriteString("+" + l.Text + "\n")
@@ -519,6 +525,34 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// quotePath writes a path in a patch header the way git does: as is, or in
+// double quotes with C escapes when it holds a quote, a backslash or a control
+// character.
+func quotePath(p string) string {
+	if !strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '"' || r == '\\' }) {
+		return p
+	}
+	var q strings.Builder
+	q.WriteByte('"')
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case c == '"' || c == '\\':
+			q.WriteByte('\\')
+			q.WriteByte(c)
+		case c == '\n':
+			q.WriteString(`\n`)
+		case c == '\t':
+			q.WriteString(`\t`)
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&q, `\%03o`, c)
+		default:
+			q.WriteByte(c)
+		}
+	}
+	q.WriteByte('"')
+	return q.String()
 }
 
 // Subjects lists the subjects of the newest commits, for matching a drafted

@@ -135,11 +135,17 @@ func (r *Runner) isHidden(dir string) bool {
 	if within(r.Hidden, dir) {
 		return true
 	}
-	if r.hiddenID == nil {
-		return false
+	id := r.hiddenID
+	if id == nil {
+		// Read again rather than fall back to the name alone; a folder that
+		// still cannot be read holds nothing to reach.
+		var err error
+		if id, err = os.Stat(r.Hidden); err != nil {
+			return false
+		}
 	}
 	info, err := os.Stat(dir)
-	return err == nil && os.SameFile(info, r.hiddenID)
+	return err == nil && os.SameFile(info, id)
 }
 
 // realPath follows the links in the part of p that exists.

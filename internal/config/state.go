@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,17 @@ import (
 // ErrStateOverlap is a project inside the harness state folder, or a
 // repository that holds it, which Git is not run on.
 var ErrStateOverlap = errors.New("the project overlaps the harness state folder")
+
+// ErrProjectGone is a project whose folder is no longer there.
+var ErrProjectGone = errors.New("the project folder is gone")
+
+// gone reports a project folder that no longer exists as ErrProjectGone.
+func gone(dir string) error {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return ErrProjectGone
+	}
+	return nil
+}
 
 // overlapError says which way a project overlaps the state folder, and is
 // ErrStateOverlap to errors.Is.
@@ -23,6 +35,9 @@ func (e overlapError) Is(target error) bool { return target == ErrStateOverlap }
 // holds it is allowed, since the file tools never reach the state. A folder
 // that cannot be resolved is an error.
 func (s *Store) CheckProject(dir string) error {
+	if err := gone(dir); err != nil {
+		return err
+	}
 	home := s.paths.Home
 	in, err := Under(dir, home)
 	if err != nil {
@@ -38,6 +53,9 @@ func (s *Store) CheckProject(dir string) error {
 // folder or link on the way to it, since a stash, discard or branch switch
 // reaches the whole tree. It also applies CheckProject.
 func (s *Store) CheckRepo(dir string) error {
+	if err := gone(dir); err != nil {
+		return err
+	}
 	home := s.paths.Home
 	dirs, err := usedDirs(home)
 	if err != nil {

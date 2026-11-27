@@ -218,3 +218,15 @@ func TestAProjectThatIsGoneAnswers404(t *testing.T) {
 		}
 	}
 }
+
+// A state folder that is gone is not reported as a project that is gone.
+func TestAMissingStateIsNotAMissingProject(t *testing.T) {
+	f := newFixture(t)
+	if err := os.RemoveAll(f.cfg.Paths().Home); err != nil {
+		t.Fatal(err)
+	}
+	w := f.do(t, "GET", "/api/git?project="+url.QueryEscape(f.project), nil)
+	if strings.Contains(w.Body.String(), "project folder is gone") {
+		t.Errorf("GET /api/git = %d %s, blamed the project", w.Code, w.Body.String())
+	}
+}
