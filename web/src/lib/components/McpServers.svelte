@@ -335,7 +335,7 @@
       case "failed":
         return "Failed";
     }
-    return "Starts with the next turn";
+    return s.enabled_tools?.length === 0 ? "No tools selected" : "Starts with the next turn";
   }
 
   const summary = $derived.by(() => {
@@ -608,10 +608,14 @@
           </div>
           {#if tools.length === 0 && listed}
             <p class="text-[12px] text-muted">This server lists no tools.</p>
-          {:else if tools.length === 0 && draft.enabled_tools?.length === 0}
-            <p class="text-[12px] text-muted">Press Test to list what this server offers.</p>
           {:else if tools.length === 0}
-            <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
+            <p class="text-[12px] text-muted">
+              {#if stored?.enabled && !stored.problem && !dirty && draft.enabled_tools?.length !== 0}
+                Press Test, or send a message, to list what this server offers.
+              {:else}
+                Press Test to list what this server offers.
+              {/if}
+            </p>
           {:else}
             <span class="text-[11.5px] text-muted">
               Every tool offered is sent with each turn and fills the model's context.
