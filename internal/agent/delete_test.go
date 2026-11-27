@@ -1025,3 +1025,23 @@ func TestARunWithOutputLeftKeepsItsLauncherAcrossARestart(t *testing.T) {
 		t.Error("the launcher outlived the delete")
 	}
 }
+
+// A run whose file was replaced by a folder is still known to its launcher
+// after a restart: the delete names it and keeps the launcher.
+func TestARunWhoseFileIsAFolderKeepsItsLauncher(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	path := filepath.Join(h.paths.Sessions, child.ID+".json")
+	blockRemoval(t, path)
+	restart(t, h)
+
+	err := h.engine.Delete(parent.ID)
+	if !errors.Is(err, store.ErrUnreadable) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Delete = %v, want the run's file named", err)
+	}
+	if !onDisk(h, parent.ID) {
+		t.Error("the launcher went although its run could not be read")
+	}
+}

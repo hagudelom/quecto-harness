@@ -301,11 +301,17 @@ func Open(dir string) (*Sessions, error) {
 	}
 	parents := map[string]relation{}
 	for _, e := range entries {
-		if e.IsDir() || !namePattern.MatchString(e.Name()) {
+		if !namePattern.MatchString(e.Name()) {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
 		id := strings.TrimSuffix(e.Name(), ".json")
+		// A name that holds no transcript keeps the launcher recorded for it.
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			log.Printf("sessions/%s: not a file: it is skipped", e.Name())
+			keepRelation(parents, s.led.Parents, id)
+			continue
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
