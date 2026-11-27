@@ -242,7 +242,7 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 			}
 		}
 		if err == nil {
-			m.keepTools(s.Name, fresh)
+			m.keepTools(s.Name, fresh, true)
 			return fresh, nil
 		}
 	}
@@ -260,13 +260,18 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	return nil, err
 }
 
-func (m *Manager) keepTools(server string, tools []Tool) {
+// keepTools stores a server's list. current is false for a list from a
+// connection of its own, such as Test, which leaves a list due again from the
+// running session still due.
+func (m *Manager) keepTools(server string, tools []Tool, current bool) {
 	if tools == nil {
 		tools = []Tool{}
 	}
 	m.mu.Lock()
 	m.tools[server] = tools
-	delete(m.dirty, server)
+	if current {
+		delete(m.dirty, server)
+	}
 	m.mu.Unlock()
 	m.writeCache(server, tools)
 }
@@ -634,7 +639,7 @@ func (m *Manager) Probe(ctx context.Context, s Server, project string) (ServerIn
 	}
 	if s.Name != "" {
 		if cur, ok := m.Server(s.Name); ok && reflect.DeepEqual(launchFields(cur), launchFields(s)) {
-			m.keepTools(s.Name, tools)
+			m.keepTools(s.Name, tools, false)
 		}
 	}
 	return c.Info, tools, notes, nil

@@ -426,3 +426,26 @@ func TestManagerListsAgainAfterASessionEndsOnItsOwn(t *testing.T) {
 		t.Fatalf("offer after the session ended = %s", wires(offered))
 	}
 }
+
+// Test opens a session of its own, so the list it gets does not stand in for
+// the one the running session owes after a renewal.
+func TestManagerTestDoesNotReplaceTheListARenewalOwes(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	h.catalog = []string{"a", "b", "c"}
+	s := httpServer(srv)
+	m := newTestManager(t, s)
+	ctx := context.Background()
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__a" {
+		t.Fatalf("first offer = %s", wires(offered))
+	}
+	forgetSession(h)
+	if _, err := m.Call(ctx, "", "remote", "echo", nil, time.Minute); err != nil {
+		t.Fatalf("call across the renewal = %v", err)
+	}
+	if _, _, _, err := m.Probe(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if offered, _ := m.Tools(ctx, ""); wires(offered) != "mcp__remote__b" {
+		t.Fatalf("offer after the renewal and a test = %s, want the running session's", wires(offered))
+	}
+}
