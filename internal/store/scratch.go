@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -396,11 +397,12 @@ func ClearCarry(from, to *os.Root, temps string) ([]string, error) {
 // identity; a final name written in place, when links are not supported, is
 // Partial until a later line marks it Done.
 type tempEntry struct {
-	Name    string `json:"name"`
-	ID      string `json:"id,omitempty"`
-	Partial bool   `json:"partial,omitempty"`
-	Done    bool   `json:"done,omitempty"`
-	Kept    bool   `json:"kept,omitempty"`
+	LinkName string `json:"link_name,omitempty"`
+	Name     string `json:"name"`
+	ID       string `json:"id,omitempty"`
+	Partial  bool   `json:"partial,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+	Kept     bool   `json:"kept,omitempty"`
 	// Copied is a final name the copy filled, kept on the list until the
 	// result is saved, so a run again counts it as copied.
 	Copied bool `json:"copied,omitempty"`
@@ -482,6 +484,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return nil, err
 	}
 	var entries, copied []tempEntry
+	finalNames := make(map[string]string)
 	done := map[string]bool{}
 	for _, e := range records {
 		if e.Done {
@@ -489,6 +492,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		}
 		if e.Copied {
 			copied = append(copied, e)
+			finalNames[e.ID] = e.Name
 		} else if !e.Done {
 			entries = append(entries, e)
 		}
@@ -525,9 +529,24 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 				continue
 			}
 		}
-		// The bytes are all that was compared, so a file with anything more
-		// is kept and named rather than removed with it.
-		if carriesMetadata(to, e.Name, info) {
+		final := e.LinkName
+		if final == "" {
+			final = finalNames[e.ID]
+		}
+		linked := !e.Partial && sameCopyLink(to, e.Name, final, info)
+		if linked && clean && finalNames[e.ID] != final {
+			// Record the completed link before removing its temporary name.
+			entry := tempEntry{Name: final, ID: e.ID, Copied: true}
+			records = append(records, entry)
+			if err := writeCarryEntries(path, records); err != nil {
+				return nil, err
+			}
+			copied = append(copied, entry)
+			finalNames[e.ID] = final
+			current, err := to.Lstat(e.Name)
+			linked = err == nil && os.SameFile(current, info) && sameCopyLink(to, e.Name, final, current)
+		}
+		if !linked && carriesMetadata(to, e.Name, info) {
 			kept = append(kept, e.Name)
 			continue
 		}
@@ -544,24 +563,26 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return kept, nil
 	}
 	if len(kept) > 0 || len(copied) > 0 {
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
 		for _, name := range kept {
-			if err := enc.Encode(tempEntry{Name: name, Kept: true}); err != nil {
-				return nil, err
-			}
+			copied = append(copied, tempEntry{Name: name, Kept: true})
 		}
-		for _, e := range copied {
-			if err := enc.Encode(e); err != nil {
-				return nil, err
-			}
-		}
-		return kept, config.WriteAtomic(path, buf.Bytes(), 0600)
+		return kept, writeCarryEntries(path, copied)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	return kept, nil
+}
+
+func writeCarryEntries(path string, entries []tempEntry) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, entry := range entries {
+		if err := enc.Encode(entry); err != nil {
+			return err
+		}
+	}
+	return config.WriteAtomic(path, buf.Bytes(), 0600)
 }
 
 // carriesMetadata reports whether the file name in r, with identity info,
@@ -681,8 +702,14 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 		return 0, err
 	}
 	defer out.Close()
-	defer log.discard(to, tmp, out)
-	if err := logOpened(log, out, tmp, false); err != nil {
+	var linked string
+	defer func() {
+		// Replay needs both names when the completed link could not be recorded.
+		if linked == "" || err == nil {
+			log.discard(to, tmp, out, linked)
+		}
+	}()
+	if err := logOpened(log, out, tempEntry{Name: tmp, LinkName: rel}); err != nil {
 		return 0, err
 	}
 	limit := min(int64(carryFile), room)
@@ -703,6 +730,7 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 			err = fillNew(to, rel, out, info.Mode().Perm(), log, attrs)
 		}
 	} else if err == nil {
+		linked = rel
 		err = logCopied(log, out, rel, attrs)
 	}
 	if err != nil {
@@ -799,7 +827,7 @@ func copiedEntries(path string) (map[string]tempEntry, error) {
 }
 
 // logOpened puts a file just created on the list, by its identity.
-func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
+func logOpened(log *tempLog, f *os.File, entry tempEntry) error {
 	if log.f == nil {
 		return nil
 	}
@@ -807,18 +835,29 @@ func logOpened(log *tempLog, f *os.File, name string, partial bool) error {
 	if err != nil {
 		return err
 	}
-	return log.add(tempEntry{Name: name, ID: FileID(info), Partial: partial})
+	entry.ID = FileID(info)
+	return log.add(entry)
 }
 
-// discard removes the name only while it still refers to the open copy and
-// that file carries no extra metadata. Other names remain in the copy result.
-func (l *tempLog) discard(to *os.Root, name string, file *os.File) {
+// sameCopyLink verifies that the final directory entry still names the
+// temporary file. A symlink or a single remaining link cannot preserve it.
+func sameCopyLink(to *os.Root, name, final string, info os.FileInfo) bool {
+	if !hasOtherLinks(info) || !fs.ValidPath(final) || strings.EqualFold(name, final) || filepath.Dir(name) != filepath.Dir(final) {
+		return false
+	}
+	target, err := to.Lstat(final)
+	return err == nil && os.SameFile(info, target)
+}
+
+// discard removes a name that still refers to the open file when its metadata
+// is accessible through the final link or the file has no extra metadata.
+func (l *tempLog) discard(to *os.Root, name string, file *os.File, final string) {
 	current, err := to.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	opened, statErr := file.Stat()
-	if err == nil && statErr == nil && os.SameFile(current, opened) && !hasAttrs(file) {
+	if err == nil && statErr == nil && os.SameFile(current, opened) && (sameCopyLink(to, name, final, current) || !hasAttrs(file)) {
 		if err := to.Remove(name); err == nil || errors.Is(err, fs.ErrNotExist) {
 			return
 		}
@@ -832,8 +871,8 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 	if err != nil {
 		return err
 	}
-	if err := logOpened(log, out, rel, true); err != nil {
-		log.discard(to, rel, out)
+	if err := logOpened(log, out, tempEntry{Name: rel, Partial: true}); err != nil {
+		log.discard(to, rel, out, "")
 		out.Close()
 		return err
 	}
@@ -848,7 +887,7 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 		err = logCopied(log, out, rel, attrs)
 	}
 	if err != nil {
-		log.discard(to, rel, out)
+		log.discard(to, rel, out, "")
 		out.Close()
 		return err
 	}

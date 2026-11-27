@@ -37,3 +37,8 @@ func ownedByMe(info os.FileInfo) bool {
 // KnowsFileID reports whether FileID names files here, which removing a
 // scratch folder depends on.
 const KnowsFileID = true
+
+func hasOtherLinks(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink > 1
+}

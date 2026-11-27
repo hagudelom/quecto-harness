@@ -1,9 +1,14 @@
 package store
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +69,103 @@ func TestFailedDirectCopyKeepsPartialMetadata(t *testing.T) {
 	}
 	if got, err := os.ReadFile(fork); err != nil || string(got) != "retained" {
 		t.Fatalf("Resource fork = %q, %v", got, err)
+	}
+}
+
+func TestCopyIntoAnInheritedACLDropsTheTemporaryLink(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("chmod", "+a", "everyone allow read,file_inherit,directory_inherit", dst).CombinedOutput(); err != nil {
+		t.Skipf("Cannot set an inheritable ACL: %s", out)
+	}
+	writeFile(t, filepath.Join(src, "note"), "contents")
+	c := carryWith(t, src, dst, filepath.Join(t.TempDir(), "carry"))
+	if !c.Complete() || c.Copied != 1 || len(leftTemps(t, dst)) != 0 {
+		t.Fatalf("Copy = %+v, temporary files = %v", c, leftTemps(t, dst))
+	}
+	out, err := exec.Command("ls", "-le", filepath.Join(dst, "note")).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "inherited") {
+		t.Fatalf("Destination ACL = %s, %v", out, err)
+	}
+}
+
+func TestReplayOfTemporaryLinkWithMetadata(t *testing.T) {
+	for _, state := range []string{"linked", "logged", "replaced", "symlink", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			const tmp = ".carry-123456789abc"
+			final := filepath.Join(dst, "note")
+			writeFile(t, filepath.Join(src, "note"), "work")
+			path := filepath.Join(dst, tmp)
+			writeFile(t, path, "work")
+			fork := filepath.Join(path, "..namedfork", "rsrc")
+			if err := os.WriteFile(fork, []byte("fork"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(path, final); err != nil {
+				t.Fatal(err)
+			}
+			journal := filepath.Join(t.TempDir(), "carry")
+			id := FileID(info)
+			records := []map[string]any{{"name": tmp, "id": id, "link_name": "note"}}
+			switch state {
+			case "logged":
+				delete(records[0], "link_name")
+				records = append(records, map[string]any{"name": "note", "id": id, "copied": true})
+			case "replaced", "symlink", "missing":
+				if err := os.Remove(final); err != nil {
+					t.Fatal(err)
+				}
+				if state == "replaced" {
+					writeFile(t, final, "replacement")
+				}
+				if state == "symlink" {
+					if err := os.Symlink(tmp, final); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var lines bytes.Buffer
+			for _, entry := range records {
+				if err := json.NewEncoder(&lines).Encode(entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "linked" {
+				lines.WriteString(`{"name":`)
+			}
+			writeFile(t, journal, lines.String())
+			to, err := os.OpenRoot(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer to.Close()
+			names, err := InspectCarry(nil, to, journal)
+			linked := state == "linked" || state == "logged"
+			if err != nil || (linked && len(names) != 0) || (!linked && !slices.Equal(names, []string{tmp})) {
+				t.Errorf("Preview = %v, %v", names, err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+			c := carryWith(t, src, dst, journal)
+			if linked {
+				if !c.Complete() || c.Copied != 1 {
+					t.Errorf("Replay = %+v", c)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("Temporary link remains: %v", err)
+				}
+				fork = filepath.Join(final, "..namedfork", "rsrc")
+			} else if !slices.Equal(c.InterruptedNames, []string{tmp}) {
+				t.Fatalf("Retained names = %v", c.InterruptedNames)
+			}
+			if got, err := os.ReadFile(fork); err != nil || string(got) != "fork" {
+				t.Fatalf("Resource fork = %s, %v", got, err)
+			}
+		})
 	}
 }

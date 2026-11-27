@@ -17,3 +17,7 @@ func ownedByMe(os.FileInfo) bool { return false }
 // KnowsFileID reports whether FileID names files here. It does not, so no
 // scratch folder is removed.
 const KnowsFileID = false
+
+func hasOtherLinks(info os.FileInfo) bool {
+	return false
+}
