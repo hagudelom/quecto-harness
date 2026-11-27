@@ -997,8 +997,8 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 	}
 	beforeDrop(name, private)
 	if err := dropRename(int(dir.Fd()), base, tmp); err != nil {
-		if !idle && renameUnsupported(err) {
-			return dropInDirectory(parent, dir, name, private, info, held)
+		if renameUnsupported(err) {
+			return dropInDirectory(parent, dir, name, private, info, held, idle)
 		}
 		return name, err
 	}
@@ -1016,9 +1016,10 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 // either. Tests replace it to stand for a volume without that rename.
 var dropRename = renameNoReplaceAt
 
-// A volume without exclusive rename can move the link into a newly created
-// directory. Only the entry moved there is compared with the final link.
-func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool) (left string, err error) {
+// dropInDirectory is dropName for a volume without exclusive rename: the file
+// moves into a new private directory and is checked there. One that fails
+// goes back under its name while that is free.
+func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, idle bool) (left string, err error) {
 	base := filepath.Base(name)
 	current, err := parent.Lstat(base)
 	if err != nil {
@@ -1057,8 +1058,11 @@ func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info o
 	if err := renameInto(dir, base, dest, child); err != nil {
 		return name, err
 	}
-	if err := removeHeld(stage, dest, child, info, held, false); err != nil {
-		return private, err
+	if err := removeHeld(stage, dest, child, info, held, idle); err != nil {
+		if _, statErr := parent.Lstat(base); errors.Is(statErr, fs.ErrNotExist) && renameInto(dest, child, dir, base) == nil {
+			return name, err
+		}
+		return filepath.Join(private, child), err
 	}
 	return "", nil
 }

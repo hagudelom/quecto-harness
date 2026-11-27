@@ -1025,3 +1025,53 @@ func TestSweepKeepsTheNoticeOfAnActiveCopyTrashMove(t *testing.T) {
 		t.Fatalf("Storage lost the pending move: %+v, %v", listed, err)
 	}
 }
+
+// On a volume with neither hard links nor a rename that refuses to replace,
+// as FAT and exFAT, a copy still completes and leaves no temporary file.
+func TestACopyCompletesWithoutLinksOrExclusiveRename(t *testing.T) {
+	home := useTrash(t)
+	savedLink, savedRename := linkFile, dropRename
+	t.Cleanup(func() { linkFile, dropRename = savedLink, savedRename })
+	linkFile = func(*os.Root, string, string) error { return &os.LinkError{Op: "link", Err: syscall.ENOTSUP} }
+	dropRename = func(int, string, string) error { return &os.LinkError{Op: "rename", Err: syscall.ENOTSUP} }
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "a.txt"), "a")
+	writeFile(t, filepath.Join(src, "b.txt"), "b")
+	c := carryWith(t, src, dst, filepath.Join(t.TempDir(), "carry"))
+	if !c.Complete() || c.Copied != 2 || c.Interrupted != 0 {
+		t.Fatalf("Copy = %+v", c)
+	}
+	if left := leftTemps(t, dst); len(left) != 0 {
+		t.Fatalf("Temporary files = %v", left)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("The trash holds %d entries", len(entries))
+	}
+}
+
+// A file that fails its check in the private directory goes back under its
+// own name rather than stay hidden there.
+func TestAFileThatFailsItsCheckReturnsToItsName(t *testing.T) {
+	saved := dropRename
+	t.Cleanup(func() { dropRename = saved })
+	dropRename = func(int, string, string) error { return &os.LinkError{Op: "rename", Err: syscall.EINVAL} }
+	dst := t.TempDir()
+	_, to := openRoots(t, t.TempDir(), dst)
+	writeFile(t, filepath.Join(dst, "note"), "work")
+	info, err := os.Lstat(filepath.Join(dst, "note"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	held := func(*os.Root, string, os.FileInfo) bool { checks++; return checks == 1 }
+	left, err := dropName(to, "note", info, held, false, (&tempLog{}).add)
+	if left != "note" || err == nil {
+		t.Fatalf("Left %q, %v", left, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "note")); err != nil || string(got) != "work" {
+		t.Fatalf("note = %q, %v", got, err)
+	}
+	if left := leftTemps(t, dst); len(left) != 0 {
+		t.Fatalf("Private names left = %v", left)
+	}
+}
