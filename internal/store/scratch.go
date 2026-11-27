@@ -404,7 +404,8 @@ type tempEntry struct {
 	Kept     bool   `json:"kept,omitempty"`
 	// From is the name a file with identity ID had before cleanup moved it to
 	// the private name Name to check it.
-	From string `json:"from,omitempty"`
+	From    string `json:"from,omitempty"`
+	StageID string `json:"stage_id,omitempty"`
 	// Copied is a final name the copy filled, kept on the list until the
 	// result is saved, so a run again counts it as copied.
 	Copied bool `json:"copied,omitempty"`
@@ -488,6 +489,8 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	var entries, copied []tempEntry
 	finalNames := make(map[string]string)
 	done := map[string]bool{}
+	originals := map[string]tempEntry{}
+	staged := map[string]tempEntry{}
 	for _, e := range records {
 		if e.Done {
 			done[e.Name] = true
@@ -495,18 +498,33 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		if e.Copied {
 			copied = append(copied, e)
 			finalNames[e.ID] = e.Name
+		} else if e.From != "" && e.ID != "" {
+			staged[e.Name] = e
 		} else if !e.Done {
 			entries = append(entries, e)
+			if !e.Kept && e.ID != "" {
+				originals[e.Name] = e
+			}
 		}
 	}
 	var kept []string
 	moved := map[string]tempEntry{}
-	for _, e := range entries {
-		if e.From != "" && e.ID != "" {
-			moved[e.Name] = e
-			if clean && to != nil {
-				restoreMoved(to, e)
+	for _, e := range staged {
+		original := originals[e.From]
+		final := ""
+		if original.ID == e.ID {
+			final = original.LinkName
+			if original.Partial {
+				final = original.Name
 			}
+		}
+		name := e.Name
+		if to != nil {
+			name = recoverMoved(from, to, e, final, clean)
+		}
+		if name != "" {
+			kept = append(kept, name)
+			moved[name] = e
 		}
 	}
 	for _, e := range entries {
@@ -569,13 +587,18 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			held := func(_ *os.Root, _ string, moved os.FileInfo) bool {
 				return linkedTo(to, final, moved)
 			}
+			var saved tempEntry
 			save := func(entry tempEntry) error {
+				saved = entry
 				records = append(records, entry)
 				return writeCarryEntries(path, records)
 			}
 			if left, err := dropName(to, e.Name, info, held, false, save); left != "" {
 				log.Printf("Kept %s, left by an interrupted copy: %v", left, err)
 				kept = append(kept, left)
+				if left == saved.Name || filepath.Dir(left) == saved.Name {
+					moved[left] = saved
+				}
 			}
 		} else if err := trashLeft(to, e.Name, e.ID, final, path); err != nil {
 			log.Printf("Kept %s, left by an interrupted copy: %v", e.Name, err)
@@ -588,7 +611,19 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return kept, nil
 	}
 	if len(kept) > 0 || len(copied) > 0 {
+		// A later retry needs the original identity and final name even when
+		// another file temporarily prevents restoration.
+		pending := map[string]bool{}
+		for _, entry := range moved {
+			if original := originals[entry.From]; original.ID == entry.ID && !pending[entry.From] {
+				copied = append(copied, original)
+				pending[entry.From] = true
+			}
+		}
 		for _, name := range kept {
+			if pending[name] {
+				continue
+			}
 			entry, ok := moved[name]
 			if !ok {
 				entry = tempEntry{Name: name, Kept: true}
@@ -603,57 +638,105 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	return kept, nil
 }
 
-// restoreMoved puts a file cleanup moved to a private name before it stopped
-// back under its earlier name, when that is free, so the cleanup checks it
-// again. A file moved into a private directory comes out of it.
-func restoreMoved(to *os.Root, e tempEntry) {
+// recoverMoved reports the surviving private entry. Cleanup restores it without
+// replacement or removes a verified duplicate when the volume cannot restore it.
+func recoverMoved(from, to *os.Root, e tempEntry, final string, clean bool) string {
 	info, err := to.Lstat(e.Name)
-	if err != nil || filepath.Dir(e.Name) != filepath.Dir(e.From) {
-		return
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if err != nil || !fs.ValidPath(e.From) || filepath.Dir(e.From) != filepath.Dir(e.Name) {
+		return e.Name
 	}
 	parent, err := to.OpenRoot(filepath.Dir(e.Name))
 	if err != nil {
-		return
+		return e.Name
 	}
 	defer parent.Close()
 	dir, err := parent.Open(".")
 	if err != nil {
-		return
+		return e.Name
 	}
 	defer dir.Close()
 	base, private := filepath.Base(e.From), filepath.Base(e.Name)
-	if _, err := parent.Lstat(base); !errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	if info.Mode().IsRegular() && FileID(info) == e.ID {
-		if err := dropRename(int(dir.Fd()), private, base); renameUnsupported(err) {
-			renameInto(dir, private, dir, base)
-		}
-		return
+	if e.StageID != "" && (!info.IsDir() || FileID(info) != e.StageID) {
+		return e.Name
 	}
 	if !info.IsDir() {
-		return
+		if clean && info.Mode().IsRegular() && FileID(info) == e.ID && dropRename(int(dir.Fd()), private, base) == nil {
+			return ""
+		}
+		return e.Name
 	}
 	stage, err := parent.OpenRoot(private)
 	if err != nil {
-		return
+		return e.Name
 	}
 	defer stage.Close()
 	inner, err := stage.Open(".")
 	if err != nil {
-		return
+		return e.Name
 	}
 	defer inner.Close()
-	names, err := inner.Readdirnames(-1)
+	opened, err := inner.Stat()
+	if err != nil || !os.SameFile(opened, info) {
+		return e.Name
+	}
+	names, err := inner.Readdirnames(3)
+	if clean && e.StageID != "" && errors.Is(err, io.EOF) && len(names) == 0 {
+		if removeEmptyAt(dir, private) == nil {
+			return ""
+		}
+	}
+	// macOS can store file metadata in a sibling named ._<filename>. Only
+	// the payload is handled here. Any remaining sibling keeps its directory.
+	if len(names) == 2 {
+		if names[0] == "._"+names[1] {
+			names[0], names[1] = names[1], names[0]
+		}
+		if names[1] == "._"+names[0] {
+			names = names[:1]
+		}
+	}
 	if err != nil || len(names) != 1 {
-		return
+		return e.Name
 	}
-	if child, err := stage.Lstat(names[0]); err != nil || !child.Mode().IsRegular() || FileID(child) != e.ID {
-		return
+	child := names[0]
+	left := filepath.Join(e.Name, child)
+	current, err := stage.Lstat(child)
+	if !clean || err != nil || !current.Mode().IsRegular() || FileID(current) != e.ID {
+		return left
 	}
-	if renameInto(inner, names[0], dir, base) == nil {
-		removeEmptyAt(dir, private)
+	err = restoreLinked(parent, stage, inner, private, child, base, current)
+	if err != nil {
+		if !linkUnsupported(err) || !fs.ValidPath(final) || filepath.Dir(final) != filepath.Dir(e.From) {
+			return left
+		}
+		held := func(r *os.Root, file string, info os.FileInfo) bool {
+			return !carriesMetadata(r, file, info) && (heldIn(r, file, to, final) || from != nil && heldIn(r, file, from, final))
+		}
+		if removeHeld(stage, inner, child, current, held, true) != nil {
+			return left
+		}
 	}
+	if removeEmptyAt(dir, private) != nil {
+		return e.Name
+	}
+	return ""
+}
+
+// restoreLinked publishes the file only if its former name is free. Its
+// private link can then be removed while the published link still holds it.
+func restoreLinked(parent, stage *os.Root, dir *os.File, private, child, base string, info os.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return errNotHeld
+	}
+	if err := linkFile(parent, filepath.Join(private, child), base); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return removeHeld(stage, dir, child, info, func(_ *os.Root, _ string, moved os.FileInfo) bool {
+		return linkedTo(parent, base, moved)
+	}, false)
 }
 
 // trashLeft moves name, a file with identity id that a copy left in to, to
@@ -1066,7 +1149,7 @@ func dropName(to *os.Root, name string, info os.FileInfo, held func(*os.Root, st
 	beforeDrop(name, private)
 	if err := dropRename(int(dir.Fd()), base, tmp); err != nil {
 		if renameUnsupported(err) {
-			return dropInDirectory(parent, dir, name, private, info, held, idle)
+			return dropInDirectory(parent, dir, name, private, info, held, idle, save)
 		}
 		return name, err
 	}
@@ -1086,8 +1169,8 @@ var dropRename = renameNoReplaceAt
 
 // dropInDirectory is dropName for a volume without exclusive rename: the file
 // moves into a new private directory and is checked there. One that fails
-// goes back under its name while that is free.
-func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, idle bool) (left string, err error) {
+// returns through a new hard link when the volume supports it.
+func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info os.FileInfo, held func(*os.Root, string, os.FileInfo) bool, idle bool, save func(tempEntry) error) (left string, err error) {
 	base := filepath.Base(name)
 	current, err := parent.Lstat(base)
 	if err != nil {
@@ -1115,6 +1198,13 @@ func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info o
 		return name, err
 	}
 	defer dest.Close()
+	stageInfo, err := dest.Stat()
+	if err != nil {
+		return name, err
+	}
+	if err := save(tempEntry{Name: private, Kept: true, From: name, ID: FileID(info), StageID: FileID(stageInfo)}); err != nil {
+		return name, err
+	}
 	child := "File-" + randomHex(6)
 	beforeDrop(name, filepath.Join(private, child))
 	if _, err := stage.Lstat(child); !errors.Is(err, fs.ErrNotExist) {
@@ -1127,7 +1217,8 @@ func dropInDirectory(parent *os.Root, dir *os.File, name, private string, info o
 		return name, err
 	}
 	if err := removeHeld(stage, dest, child, info, held, idle); err != nil {
-		if _, statErr := parent.Lstat(base); errors.Is(statErr, fs.ErrNotExist) && renameInto(dest, child, dir, base) == nil {
+		moved, statErr := stage.Lstat(child)
+		if statErr == nil && restoreLinked(parent, stage, dest, tmp, child, base, moved) == nil {
 			return name, err
 		}
 		return filepath.Join(private, child), err
@@ -1180,7 +1271,7 @@ func heldIn(a *os.Root, name string, b *os.Root, source string) bool {
 		return false
 	}
 	srcBefore, err := b.Lstat(source)
-	if err != nil || !srcBefore.Mode().IsRegular() || srcBefore.Size() < before.Size() {
+	if err != nil || !srcBefore.Mode().IsRegular() || os.SameFile(before, srcBefore) || srcBefore.Size() < before.Size() {
 		return false
 	}
 	hash := func(r *os.Root, rel string, want os.FileInfo) []byte {

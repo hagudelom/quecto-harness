@@ -1153,3 +1153,162 @@ func TestAFileLeftByACopyIsTrashedWithoutItsOwnerRecord(t *testing.T) {
 		t.Fatalf("The trash holds %q", got)
 	}
 }
+
+func TestUnsupportedRestoreReportsThePrivateFile(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		t.Run(strconv.FormatBool(replay), func(t *testing.T) {
+			oldRename, oldLink := dropRename, linkFile
+			t.Cleanup(func() { dropRename, linkFile = oldRename, oldLink })
+			dropRename = func(int, string, string) error { return syscall.ENOTSUP }
+			linkFile = func(*os.Root, string, string) error { return syscall.ENOTSUP }
+			_, to := openRoots(t, t.TempDir(), t.TempDir())
+			const name = "note"
+			const stage = ".carry-111111111111"
+			var left string
+			if replay {
+				if err := to.Mkdir(stage, 0700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(stage, "File-123456abcdef")
+				writeFile(t, filepath.Join(to.Name(), path), "kept")
+				sidecar := filepath.Join(to.Name(), stage, "._"+filepath.Base(path))
+				writeFile(t, sidecar, "metadata")
+				id := fileID(t, filepath.Join(to.Name(), path))
+				log := journal(t, tempEntry{Name: stage, From: name, Kept: true, ID: id})
+				for range 2 {
+					names, err := ClearCarry(nil, to, log)
+					if err != nil || !slices.Equal(names, []string{path}) {
+						t.Fatalf("Retained %v, %v", names, err)
+					}
+				}
+				if b, err := os.ReadFile(sidecar); err != nil || string(b) != "metadata" {
+					t.Fatalf("Metadata = %q, %v", b, err)
+				}
+				left = path
+			} else {
+				writeFile(t, filepath.Join(to.Name(), name), "kept")
+				info, err := to.Stat(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checks := 0
+				left, err = dropName(to, name, info, func(*os.Root, string, os.FileInfo) bool { checks++; return checks == 1 }, false, (&tempLog{}).add)
+				if left == name || err == nil {
+					t.Fatalf("Unsupported restoration returned %q, %v", left, err)
+				}
+			}
+			if b, err := to.ReadFile(left); err != nil || string(b) != "kept" {
+				t.Fatalf("%q = %q, %v", left, b, err)
+			}
+		})
+	}
+}
+
+func TestBlockedRestoreKeepsTheOriginalCleanupRecord(t *testing.T) {
+	useTrash(t)
+	_, to := openRoots(t, t.TempDir(), t.TempDir())
+	const tmp, private = ".carry-111111111111", ".carry-222222222222"
+	writeFile(t, filepath.Join(to.Name(), "final"), "copied")
+	if err := to.Link("final", private); err != nil {
+		t.Fatal(err)
+	}
+	id := fileID(t, filepath.Join(to.Name(), private))
+	log := journal(t, tempEntry{Name: tmp, ID: id, LinkName: "final"}, tempEntry{Name: private, From: tmp, Kept: true, ID: id})
+	writeFile(t, filepath.Join(to.Name(), tmp), "occupied")
+	if _, err := ClearCarry(nil, to, log); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := to.ReadFile(tmp); err != nil || string(b) != "occupied" {
+		t.Fatal("Lost occupied name", err)
+	}
+	if err := to.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	left, err := ClearCarry(nil, to, log)
+	if err != nil || len(left) != 0 || len(leftTemps(t, to.Name())) != 0 {
+		t.Fatalf("Retained %v, %v", left, err)
+	}
+	proofs, err := copiedEntries(log)
+	if err != nil || proofs["final"].ID != id {
+		t.Fatal("Lost completed copy", proofs, err)
+	}
+}
+
+func TestInterruptedPrivateCopyOnAVolumeWithoutLinks(t *testing.T) {
+	oldRename, oldLink := dropRename, linkFile
+	t.Cleanup(func() { dropRename, linkFile = oldRename, oldLink })
+	dropRename = func(int, string, string) error { return syscall.ENOTSUP }
+	linkFile = func(*os.Root, string, string) error { return syscall.ENOTSUP }
+	from, to := openRoots(t, t.TempDir(), t.TempDir())
+	const tmp, stage = ".carry-111111111111", ".carry-222222222222"
+	if err := to.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(stage, "File-123456abcdef")
+	for _, file := range []string{filepath.Join(from.Name(), "final"), filepath.Join(to.Name(), "final"), filepath.Join(to.Name(), child)} {
+		writeFile(t, file, "copied")
+	}
+	id := fileID(t, filepath.Join(to.Name(), child))
+	log := journal(t, tempEntry{Name: tmp, ID: id, LinkName: "final"}, tempEntry{Name: "final", Copied: true, ID: fileID(t, filepath.Join(to.Name(), "final"))}, tempEntry{Name: stage, From: tmp, Kept: true, ID: id})
+	trash := useTrash(t)
+	c, err := CarryRoots(from, to, log)
+	if err != nil || !c.Complete() || c.Copied != 1 || len(leftTemps(t, to.Name())) != 0 {
+		t.Fatalf("Copy = %+v, %v", c, err)
+	}
+	if names, err := os.ReadDir(trash); err != nil || len(names) != 0 {
+		t.Fatalf("Trash = %v, %v", names, err)
+	}
+}
+
+func TestReplayRetiresOnlyItsOwnEmptyStagingDirectory(t *testing.T) {
+	oldRename, oldLink := dropRename, linkFile
+	t.Cleanup(func() { dropRename, linkFile = oldRename, oldLink })
+	dropRename = func(int, string, string) error { return syscall.ENOTSUP }
+	linkFile = func(*os.Root, string, string) error { return syscall.ENOTSUP }
+	for _, replace := range []bool{false, true} {
+		t.Run(strconv.FormatBool(replace), func(t *testing.T) {
+			_, to := openRoots(t, t.TempDir(), t.TempDir())
+			writeFile(t, filepath.Join(to.Name(), "note"), "saved")
+			info, err := to.Stat("note")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "carry")
+			log, err := openTemps(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks := 0
+			left, _ := dropName(to, "note", info, func(*os.Root, string, os.FileInfo) bool { checks++; return checks == 1 }, true, log.add)
+			if err := log.f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			stage := filepath.Dir(left)
+			if stage == "." {
+				t.Fatal("No staged file", left)
+			}
+			if err := to.Rename(left, "recovered"); err != nil {
+				t.Fatal(err)
+			}
+			if replace {
+				if err := to.Rename(stage, "aside"); err != nil {
+					t.Fatal(err)
+				}
+				if err := to.Mkdir(stage, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			names, err := ClearCarry(nil, to, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := to.Lstat(stage); replace {
+				if err != nil || !slices.Contains(names, stage) {
+					t.Fatalf("Replacement = %v, %v", names, err)
+				}
+			} else if !os.IsNotExist(err) || len(names) != 0 {
+				t.Fatalf("Empty staging directory = %v, %v", names, err)
+			}
+		})
+	}
+}
