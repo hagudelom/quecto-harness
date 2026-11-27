@@ -55,6 +55,9 @@ type Client struct {
 	notify func(string, json.RawMessage)
 	next   atomic.Int64
 	done   chan struct{}
+	// expired is set when the server answered that it no longer knows the
+	// session, which ends this client without the server having failed.
+	expired atomic.Bool
 
 	mu      sync.Mutex
 	pending map[int64]chan message
@@ -204,6 +207,7 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		if errors.Is(err, errSessionExpired) {
 			// A session the server forgot is gone for good: the client ends,
 			// and a new one starts with a new initialize.
+			c.expired.Store(true)
 			go c.t.Close()
 			return fmt.Errorf("%w: %w", ErrClosed, err)
 		}
@@ -245,6 +249,10 @@ func (c *Client) closedErr() error {
 	}
 	return ErrClosed
 }
+
+// Expired reports that the server ended the session, which a new client
+// recovers from at once.
+func (c *Client) Expired() bool { return c.expired.Load() }
 
 // Done closes when the connection ends, for whatever reason.
 func (c *Client) Done() <-chan struct{} { return c.done }

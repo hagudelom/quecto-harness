@@ -235,6 +235,13 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	client, err := in.ensure(ctx, m)
 	if err == nil && (dirty || !known) {
 		fresh, _, lerr := client.ListTools(ctx)
+		if errors.Is(lerr, errSessionExpired) && ctx.Err() == nil {
+			// As in Call: a session the server ended is renewed once.
+			in.forget(client)
+			if client, err = in.ensure(ctx, m); err == nil {
+				fresh, _, lerr = client.ListTools(ctx)
+			}
+		}
 		if lerr == nil {
 			m.keepTools(s.Name, fresh)
 			return fresh, nil
@@ -344,9 +351,12 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 	if errors.Is(err, errSessionExpired) {
 		// The server answered that it no longer knows the session, so the
 		// call never ran there. A new session takes it once, as the
-		// protocol asks of a client whose session expired.
-		<-client.Done()
+		// protocol asks of a client whose session expired. The old client
+		// closes on its own; nothing waits for it.
 		in.forget(client)
+		if cctx.Err() != nil {
+			return Rendered{}, cctx.Err()
+		}
 		if client, err = in.ensure(cctx, m); err != nil {
 			return Rendered{}, fmt.Errorf("MCP server %s is %w: %s", server, ErrNotRunning, err)
 		}
@@ -464,6 +474,11 @@ func (in *instance) watch(c *Client) {
 		return
 	}
 	in.client = nil
+	if c.Expired() {
+		// The server ended the session; that is no failure of the server.
+		in.state, in.lastErr, in.retryAt = StateIdle, "", time.Time{}
+		return
+	}
 	in.state = StateFailed
 	in.lastErr = "it stopped"
 	if err := c.Err(); err != nil {

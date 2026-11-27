@@ -101,6 +101,15 @@ func (h *httpTransport) Send(ctx context.Context, frame []byte) error {
 		h.mu.Unlock()
 	}
 	if err := statusError(resp, session != ""); err != nil {
+		if errors.Is(err, errSessionExpired) {
+			// The server has no such session to end, so Close sends nothing
+			// for it.
+			h.mu.Lock()
+			if h.session == session {
+				h.session = ""
+			}
+			h.mu.Unlock()
+		}
 		resp.Body.Close()
 		release()
 		return err

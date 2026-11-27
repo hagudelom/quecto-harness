@@ -265,3 +265,32 @@ func TestManagerRenewsAnEndedSession(t *testing.T) {
 		t.Errorf("state = %+v, want running with no error", st)
 	}
 }
+
+// A session that ended under a tools/list is renewed there too, and leaves
+// the server ready for the next call rather than failed.
+func TestManagerRenewsASessionEndedUnderAList(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	m := newTestManager(t, Server{
+		Name: "remote", Enabled: true, Transport: TransportHTTP,
+		URL: srv.URL, Headers: map[string]string{"X-Key": "secret"},
+	})
+	ctx := context.Background()
+	if offered, _ := m.Tools(ctx, ""); len(offered) != 4 {
+		t.Fatalf("first list = %d tools", len(offered))
+	}
+	h.mu.Lock()
+	h.session = "forgotten"
+	h.mu.Unlock()
+	m.mu.Lock()
+	m.dirty["remote"] = true
+	m.mu.Unlock()
+	if offered, _ := m.Tools(ctx, ""); len(offered) != 4 {
+		t.Fatalf("list after the session ended = %d tools", len(offered))
+	}
+	if _, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"c"}`), time.Minute); err != nil {
+		t.Fatalf("the call after the list = %v", err)
+	}
+	if st := stateOf(m, "remote"); st.State != StateRunning || st.Error != "" {
+		t.Errorf("state = %+v", st)
+	}
+}
