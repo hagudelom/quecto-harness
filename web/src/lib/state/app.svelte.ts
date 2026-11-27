@@ -59,6 +59,14 @@ import { confirm } from "./confirm.svelte";
 // The panel holds the same window of a command's output the harness sends.
 const TAIL_LINES = 200;
 
+/** Stands in for a project in the sidebar and the empty screen for the
+    conversations started without one. It is not a path, so no route takes it
+    for a folder. */
+export const NO_FOLDER = ":no-folder";
+
+/** What the page calls the place of a conversation started without a project. */
+export const NO_FOLDER_LABEL = "No folder";
+
 // The dock's five sections. They are always there; what the conversation opens
 // joins the one it belongs to.
 export type Section = "files" | "git" | "agents" | "processes" | "context" | "attachments";
@@ -196,7 +204,7 @@ export const app = $state({
 // The artifacts are read from the transcript, so they follow it without being
 // kept in step by hand. Files in the project follow them: the drawings, pages
 // and images a turn wrote, and whatever the reader opened.
-const written = $derived(writtenPreviews(app.items, app.projectPath));
+const written = $derived(writtenPreviews(app.items, workFolder()));
 const projectPaths = $derived.by(() => {
   const paths = [...written.keys()];
   for (const path of app.openFiles) if (!paths.includes(path)) paths.push(path);
@@ -266,10 +274,11 @@ export async function refreshState(): Promise<boolean> {
   return true;
 }
 
-/** Stands in for a project in the sidebar and the empty screen for the
-    conversations started without one. It is not a path, so no route takes it
-    for a folder. */
-export const NO_FOLDER = ":no-folder";
+/** The allowlist of a project. A conversation without one has none. */
+async function loadAllowlist(path: string): Promise<string[]> {
+  if (path === NO_FOLDER) return [];
+  return (await guard(() => api.listAllowlist(path))) ?? [];
+}
 
 /** The project a session is filed under on the page. */
 function placeOf(session: Session): string {
@@ -362,12 +371,18 @@ export function activeSession(): Session | undefined {
   return app.opened?.id === app.sessionId ? app.opened : undefined;
 }
 
+/** The folder the conversation works in. Without a project it is the folder
+    made for the conversation, empty until one is open. */
+export function workFolder(): string {
+  return app.projectPath === NO_FOLDER ? (activeSession()?.project ?? "") : app.projectPath;
+}
+
 /** Chooses the project a new session and a file path go to. With openFirst,
     the project's first conversation is opened; otherwise the screen is
     cleared and left empty, as the new session page wants it. */
 export async function selectProject(path: string, openFirst = true): Promise<void> {
   app.projectPath = path;
-  app.allowlist = path === NO_FOLDER ? [] : ((await guard(() => api.listAllowlist(path))) ?? []);
+  app.allowlist = await loadAllowlist(path);
   const first = sessionsOf(path)[0];
   if (openFirst && first) await selectSession(first.id);
   else clearSession();
@@ -421,7 +436,7 @@ export async function selectSession(id: string): Promise<void> {
   const project = placeOf(t.session);
   if (project && project !== app.projectPath) {
     app.projectPath = project;
-    app.allowlist = project === NO_FOLDER ? [] : ((await guard(() => api.listAllowlist(project))) ?? []);
+    app.allowlist = await loadAllowlist(project);
     if (app.sessionId !== id) return;
   }
   app.opened = t.session;
@@ -492,7 +507,7 @@ export async function pickFolder(): Promise<string | null> {
 
 /** Asks the host for a folder and adds it. Does nothing if the dialog is dismissed. */
 export async function pickAndAddProject(): Promise<void> {
-  const path = await guard(() => api.pickDirectory());
+  const path = await pickFolder();
   if (path) await addProject(path);
 }
 
@@ -564,7 +579,7 @@ export async function pickAttachments(): Promise<string[]> {
 export async function findFiles(q: string): Promise<string[]> {
   // A conversation without a project searches the folder made for it, which
   // exists once the conversation does.
-  const project = app.projectPath === NO_FOLDER ? (activeSession()?.project ?? "") : app.projectPath;
+  const project = workFolder();
   if (!project) return [];
   try {
     return await api.findFiles(project, q);
@@ -742,7 +757,7 @@ export async function decide(
     item.outcome = null;
     return;
   }
-  if (decision.decision === "always") {
+  if (decision.decision === "always" && app.projectPath !== NO_FOLDER) {
     app.allowlist = (await guard(() => api.listAllowlist(app.projectPath))) ?? app.allowlist;
   }
 }
@@ -757,6 +772,7 @@ export async function answer(item: TranscriptItem, chosen: Answer): Promise<void
 }
 
 export async function removeAllowed(prefix: string): Promise<void> {
+  if (app.projectPath === NO_FOLDER) return;
   const list = await guard(() => api.removeAllowed(app.projectPath, prefix));
   if (list) app.allowlist = list;
 }
@@ -1202,7 +1218,7 @@ export function toggleArtifactsWide(): void {
 export async function loadFile(raw: string, loud = false): Promise<ProjectFile | null> {
   const id = app.sessionId;
   if (!id) return null;
-  const path = inProject(raw, app.projectPath);
+  const path = inProject(raw, workFolder());
   try {
     const file = await api.readFile(id, path);
     if (app.sessionId !== id) return null;
@@ -1498,7 +1514,7 @@ function onEvent(event: HarnessEvent): void {
     if (touched) void loadGit();
     // A file the panel holds is read again once a write to it lands.
     if (card?.kind === "tool" && (card.name === "write" || card.name === "edit")) {
-      const path = typeof card.args.path === "string" ? inProject(card.args.path, app.projectPath) : "";
+      const path = typeof card.args.path === "string" ? inProject(card.args.path, workFolder()) : "";
       if (path && (app.files[path] || written.has(path))) void loadFile(path);
       announceArtifacts();
     }
