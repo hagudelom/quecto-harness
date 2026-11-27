@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 	"time"
 
@@ -340,8 +341,13 @@ func CarryScratch(src, dst string) (Carried, error) {
 // cleared first.
 func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	var c Carried
-	if err := clearTemps(from, to, temps); err != nil {
+	left, err := clearTemps(from, to, temps)
+	if err != nil {
 		return c, fmt.Errorf("remove what an earlier copy left: %w", err)
+	}
+	unproven := map[string]bool{}
+	for _, name := range left {
+		unproven[name] = true
 	}
 	log, err := openTemps(temps)
 	if err != nil {
@@ -389,6 +395,10 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		case !d.Type().IsRegular():
 			c.Held++
 			return nil
+		case unproven[rel]:
+			delete(unproven, rel)
+			c.Interrupted++
+			return nil
 		}
 		n, err := copyOne(from, to, rel, carryTotal-total, log)
 		switch {
@@ -406,12 +416,14 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		}
 		return nil
 	})
+	c.Interrupted += len(unproven)
 	if log != nil {
 		log.f.Close()
 		if err == nil {
 			// The names each file used are gone by now unless a removal
 			// failed, which keeps the list for the next copy.
-			err = clearTemps(from, to, temps)
+			left, err = clearTemps(from, to, temps)
+			c.Interrupted += len(left)
 		}
 	}
 	return c, err
@@ -460,19 +472,19 @@ func (l *tempLog) add(e tempEntry) error {
 }
 
 // clearTemps removes the names a list at path records that are still in to
-// with the identity recorded, and then the list. A name with another
-// identity, or a final name marked done, is left. A removal that fails keeps
-// the list for a later try.
-func clearTemps(from, to *os.Root, path string) error {
+// with the identity recorded, and then the list. A file with another
+// identity is kept and returned, since its maker cannot be shown. A removal
+// that fails keeps the list for a later try.
+func clearTemps(from, to *os.Root, path string) ([]string, error) {
 	if path == "" {
-		return nil
+		return nil, nil
 	}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var entries []tempEntry
 	done := map[string]bool{}
@@ -491,6 +503,7 @@ func clearTemps(from, to *os.Root, path string) error {
 		}
 	}
 	var failed error
+	var kept []string
 	for _, e := range entries {
 		if e.ID == "" || (e.Partial && done[e.Name]) {
 			continue
@@ -503,7 +516,13 @@ func clearTemps(from, to *os.Root, path string) error {
 			failed = err
 			continue
 		}
-		if !info.Mode().IsRegular() || FileID(info) != e.ID {
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if FileID(info) != e.ID {
+			if !slices.Contains(kept, e.Name) {
+				kept = append(kept, e.Name)
+			}
 			continue
 		}
 		if e.Partial && !matchesCopyPrefix(from, to, e.Name, info) {
@@ -514,18 +533,18 @@ func clearTemps(from, to *os.Root, path string) error {
 		}
 	}
 	if failed != nil {
-		return failed
+		return nil, failed
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return nil, err
 	}
-	return nil
+	return kept, nil
 }
 
 // A partial file may have been edited in place since the copy stopped.
 // Only discard it if all its bytes can be recovered from the source.
 func matchesCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) bool {
-	if partial.Size() > carryFile {
+	if from == nil || partial.Size() > carryFile {
 		return false
 	}
 	prefix := func(root *os.Root, expected os.FileInfo) ([]byte, bool) {

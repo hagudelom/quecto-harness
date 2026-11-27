@@ -149,3 +149,44 @@ func TestCarryKeepsAnEditedPartialCopy(t *testing.T) {
 		t.Fatalf("Destination = %q, copy = %+v", got, result)
 	}
 }
+
+// On a volume where a file's identity changes once data is written to it, as
+// on FAT and exFAT, the names a copy cut short left no longer match the list.
+// They are kept and counted as left by an interrupted copy, never as files
+// the folder already had.
+func TestAnInterruptedCopyWhoseMakerIsUnknownIsKept(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "half.txt"), "whole")
+	var lines []string
+	for _, e := range []struct {
+		name    string
+		partial bool
+	}{{"half.txt", true}, {".carry-0123456789ab", false}} {
+		path := filepath.Join(dst, e.name)
+		writeFile(t, path, "")
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(tempEntry{Name: e.name, ID: FileID(info), Partial: e.partial})
+		lines = append(lines, string(b))
+		// The data lands under a new identity.
+		writeFile(t, path+".new", "wh")
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	if err := os.WriteFile(temps, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := carryWith(t, src, dst, temps)
+	if c.Interrupted != 2 || c.There != 0 || c.Copied != 0 || c.Complete() {
+		t.Errorf("carried = %+v, want two interrupted and nothing else", c)
+	}
+	for _, name := range []string{"half.txt", ".carry-0123456789ab"} {
+		if b, _ := os.ReadFile(filepath.Join(dst, name)); string(b) != "wh" {
+			t.Errorf("%s = %q, want it kept as it was", name, b)
+		}
+	}
+}

@@ -235,6 +235,9 @@ type Carried struct {
 	There int `json:"there"`
 	// Failed is a file whose copy did not finish.
 	Failed int `json:"failed"`
+	// Interrupted is a name an earlier copy cut short left in the new folder
+	// that cannot be shown to be that copy's, which was kept.
+	Interrupted int `json:"interrupted"`
 	// Attrs is a file copied without the extended attributes or resource fork
 	// it carries.
 	Attrs int `json:"attrs"`
@@ -254,7 +257,7 @@ type Carried struct {
 // Complete reports whether the copy brought every file across, so the folder
 // it came from holds nothing the new one lacks.
 func (c *Carried) Complete() bool {
-	return c != nil && c.There == 0 && c.Failed == 0 && c.Attrs == 0 && c.Held == 0 && c.Dependencies == 0 &&
+	return c != nil && c.There == 0 && c.Failed == 0 && c.Interrupted == 0 && c.Attrs == 0 && c.Held == 0 && c.Dependencies == 0 &&
 		!c.Stopped && !c.Gone && c.Reason == ""
 }
 
