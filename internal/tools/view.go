@@ -73,8 +73,9 @@ func refusal(err error) error {
 }
 
 // shown reports whether a name a reader would be shown leads somewhere it may
-// look: not into the state folder, whichever way.
-func (r *Runner) shown(abs string) bool {
+// look: not into the state folder, whichever way. typ is the entry's type as
+// its folder listed it.
+func (r *Runner) shown(abs string, typ fs.FileMode) bool {
 	if r.Hidden == "" {
 		return true
 	}
@@ -82,9 +83,11 @@ func (r *Runner) shown(abs string) bool {
 		return false
 	}
 	// The names a walk or a listing comes to sit under a resolved folder, so
-	// only a link among them can lead elsewhere.
-	info, err := os.Lstat(abs)
-	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+	// only the folder itself or a link among them can lead elsewhere.
+	if typ.IsDir() {
+		return !r.isHidden(abs)
+	}
+	if typ&fs.ModeSymlink == 0 {
 		return true
 	}
 	// A link is judged by the folder it reaches, not by its name, so another
@@ -187,7 +190,7 @@ func ListDir(root, hidden, p string) (rel string, entries []Entry, err error) {
 	}
 	entries = make([]Entry, 0, len(list))
 	for _, d := range list {
-		if !r.shown(filepath.Join(abs, d.Name())) {
+		if !r.shown(filepath.Join(abs, d.Name()), d.Type()) {
 			continue
 		}
 		e := Entry{Name: d.Name(), Dir: d.IsDir()}
@@ -243,12 +246,12 @@ func FindFiles(root, hidden, q string, limit int) ([]string, error) {
 			if p != r.Root && slices.Contains(skipDirs, d.Name()) {
 				return fs.SkipDir
 			}
-			if !r.shown(p) {
+			if !r.shown(p, d.Type()) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if !r.shown(p) {
+		if !r.shown(p, d.Type()) {
 			return nil
 		}
 		scanned++

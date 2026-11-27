@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -46,6 +47,9 @@ type Runner struct {
 	// Hidden is the harness's own state directory, which no tool reaches even
 	// when the project contains it: it holds the token and the allowlist.
 	Hidden string
+	// hiddenID is Hidden's identity, read when it is set, so a second name for
+	// the same folder is caught.
+	hiddenID os.FileInfo
 
 	// Spill is the folder where a command whose output was cut saves all of
 	// it. read and grep reach it by absolute path; empty saves nothing.
@@ -66,6 +70,7 @@ type Runner struct {
 func (r *Runner) Hide(dir string) {
 	if abs, err := filepath.Abs(dir); err == nil {
 		r.Hidden = realPath(abs)
+		r.hiddenID, _ = os.Stat(r.Hidden)
 	}
 }
 
