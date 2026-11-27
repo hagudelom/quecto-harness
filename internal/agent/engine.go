@@ -921,16 +921,18 @@ var ErrKeptChanged = errors.New("The files this deletion leaves on disk have cha
 
 // Delete removes the session, every run it launched and, when its owner
 // record allows, the scratch folder it worked in.
-func (e *Engine) Delete(id string) error { return e.delete(id, nil, "") }
+func (e *Engine) Delete(id string) error { return e.delete(id, nil) }
 
 // DeleteKeeping is Delete for a person told that kept stays on disk, empty
 // for none. It is refused with ErrKeptChanged when that is no longer so.
-func (e *Engine) DeleteKeeping(id, kept string) error { return e.delete(id, &kept, "") }
+func (e *Engine) DeleteKeeping(id, kept string) error { return e.DeleteConfirmed(id, kept, "") }
 
 // DeleteConfirmed deletes after the person has seen the retained folder and copy remnants.
-func (e *Engine) DeleteConfirmed(id, kept, token string) error { return e.delete(id, &kept, token) }
+func (e *Engine) DeleteConfirmed(id, kept, token string) error {
+	return e.delete(id, &DeletionPreview{Kept: kept, Token: token})
+}
 
-func (e *Engine) delete(id string, told *string, token string) error {
+func (e *Engine) delete(id string, told *DeletionPreview) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
@@ -945,11 +947,11 @@ func (e *Engine) delete(id string, told *string, token string) error {
 		return err
 	}
 	kept := e.keptBy(s, told != nil)
-	if told != nil && *told != kept {
+	if told != nil && told.Kept != kept {
 		release(family)
 		return ErrKeptChanged
 	}
-	if err := e.finishCarryForDelete(s, token); err != nil {
+	if err := e.finishCarryForDelete(s, told); err != nil {
 		release(family)
 		return err
 	}

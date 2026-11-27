@@ -810,25 +810,24 @@ func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 	return n, nil
 }
 
-// finishCarryForDelete requires confirmation of the names that will remain.
-// When the destination is unavailable, its list survives the transcript.
-func (e *Engine) finishCarryForDelete(s *Session, token string) error {
+// An explicit confirmation is checked before cleanup and against its result.
+// Cleanup can remove verified temporary files before a concurrent change is
+// noticed. A refused deletion keeps the transcript, source and pending names.
+func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
 	for _, clean := range []bool{false, true} {
 		notice, err := e.checkCarry(s, clean)
 		if err != nil {
 			return fmt.Errorf("Could not finish the interrupted copy: %w. Check the destination and try again", err)
 		}
-		if notice.token() != token {
+		if told != nil && notice.token() != told.Token {
 			return ErrKeptChanged
 		}
-		if clean && notice != nil && notice.Unavailable {
+		if notice != nil && notice.Unavailable {
 			data, err := json.MarshalIndent(notice, "", "  ")
 			if err != nil {
 				return err
 			}
-			if err := config.WriteAtomic(e.scratchLedger().Temps(s.LeftIn)+".kept.json", data, 0600); err != nil {
-				return err
-			}
+			return config.WriteAtomic(e.scratchLedger().Temps(s.LeftIn)+".kept.json", data, 0600)
 		}
 	}
 	return nil

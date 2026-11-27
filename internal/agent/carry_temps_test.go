@@ -152,7 +152,7 @@ func TestACopyThatFindsItsFolderGoneClearsItsTemporaryFile(t *testing.T) {
 	}
 }
 
-func TestDeleteWaitsForTheInterruptedDestination(t *testing.T) {
+func TestDeleteWithFolderConsentWaitsForTheInterruptedDestination(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		h := scratchHarness(t)
 		s, dir, left := cutOffCopy(t, h)
@@ -166,8 +166,8 @@ func TestDeleteWaitsForTheInterruptedDestination(t *testing.T) {
 			}
 			writeText(t, filepath.Join(h.project, "new.txt"), "replacement")
 		}
-		if err := e.Delete(s.ID); err == nil {
-			t.Fatal("Deleted with the destination unavailable")
+		if err := e.DeleteKeeping(s.ID, dir); !errors.Is(err, ErrKeptChanged) {
+			t.Fatalf("Missing copy confirmation: %v", err)
 		}
 		if _, err := os.Stat(e.scratchLedger().Temps(dir)); err != nil {
 			t.Fatal(err)
@@ -332,4 +332,21 @@ func TestUnreadableCopyRecordLeavesDeletionRetryable(t *testing.T) {
 	if err := h.engine.Delete(s.ID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestBodylessDeleteArchivesAnUnavailableDestination(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	if err := os.Rename(h.project, h.project+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	var record CarryNotice
+	raw, err := os.ReadFile(h.engine.scratchLedger().Temps(dir) + ".kept.json")
+	if err != nil || json.Unmarshal(raw, &record) != nil || record.Destination != h.project || !slices.Equal(record.Names, []string{filepath.Base(left[0]), "new.txt"}) {
+		t.Fatalf("Archived names = %s, %v", raw, err)
+	}
+	assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -214,5 +215,34 @@ func TestDeleteAcceptsOnlyTheConfirmedCopyList(t *testing.T) {
 	body["carry_token"] = p["carry_token"]
 	if w := f.do(t, "DELETE", route, body); w.Code != http.StatusNoContent {
 		t.Fatalf("Confirmed deletion = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBodylessAndProjectDeletesAcceptSavedCopyResults(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		f := newFixture(t)
+		src := t.TempDir()
+		doc := &store.Session{ID: store.NewID(), Project: f.project, LeftIn: src, CarryTo: f.project, Carried: &store.Carried{To: f.project, Interrupted: 1}}
+		if err := f.srv.store.Save(doc); err != nil {
+			t.Fatal(err)
+		}
+		if project {
+			other := f.newSession(t)
+			w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+			if w.Code != http.StatusOK || decode(t, w)["sessions_deleted"] != float64(2) || f.cfg.HasProject(f.project) {
+				t.Errorf("Project deletion = %d %s", w.Code, w.Body)
+			}
+			if _, err := f.srv.store.Load(other); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("Other conversation: %v", err)
+			}
+		} else if w := f.do(t, "DELETE", "/api/sessions/"+doc.ID, nil); w.Code != http.StatusNoContent {
+			t.Errorf("Bodyless deletion = %d %s", w.Code, w.Body)
+		}
+		if _, err := f.srv.store.Load(doc.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Interrupted conversation: %v", err)
+		}
+		if _, err := os.Stat(src); err != nil {
+			t.Errorf("Retained source: %v", err)
+		}
 	}
 }
