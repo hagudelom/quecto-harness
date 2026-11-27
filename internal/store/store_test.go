@@ -473,6 +473,9 @@ func TestARecordWithoutItsOwnIDIsUnread(t *testing.T) {
 		if s.Has("sess_bbbbbbbbbbbbbbbb") {
 			t.Errorf("%s: a record was indexed under an id that is not its file's", body)
 		}
+		if got, err := s.Load("sess_aaaaaaaaaaaaaaaa"); err == nil {
+			t.Errorf("%s: Load returned session %q under another file's name", body, got.ID)
+		}
 	}
 }
 

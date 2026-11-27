@@ -540,18 +540,14 @@ func (s *Sessions) Load(id string) (*Session, error) {
 	lock := s.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()
-	raw, err := os.ReadFile(s.path(id))
+	sess, _, err := readSession(s.path(id))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("Read session %s: %w", id, err)
 	}
-	var sess Session
-	if err := json.Unmarshal(raw, &sess); err != nil {
-		return nil, fmt.Errorf("Read session %s: %w: the file is not valid JSON", id, err)
-	}
-	return &sess, nil
+	return sess, nil
 }
 
 // Save writes the file, flushes it to the disk and refreshes the index.
