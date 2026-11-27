@@ -3,7 +3,7 @@
   import ShieldCheck from "phosphor-svelte/lib/ShieldCheckIcon";
   import type { PermissionDecision, TranscriptItem } from "../api";
   import { app, decide, NO_FOLDER, pickFolder } from "../state/app.svelte";
-  import { mcpOf } from "../steps";
+  import { asksForFolder, mcpOf } from "../steps";
 
   let {
     item,
@@ -34,7 +34,9 @@
 
   // request_directory without a folder asks the user to pick one, which is
   // its own card: the dialog, or no folder at all.
-  const picking = $derived(item.tool === "request_directory" && !item.command.startsWith("/"));
+  const picking = $derived(asksForFolder(item));
+  // A prefix is allowed per project, and a conversation without one has none.
+  const canAlways = $derived(item.tool === "bash" && app.projectPath !== NO_FOLDER);
 
   async function pick(): Promise<void> {
     if (sent) return;
@@ -96,11 +98,6 @@
 
   {#if picking}
     <p class="mx-4 mt-1.5 text-[13px] text-muted">This conversation can then read and write in it.</p>
-  {:else}
-    <pre class="mono-block mx-4 mt-2.5">{shown}</pre>
-  {/if}
-
-  {#if picking}
     <div class="flex flex-wrap items-center gap-2 px-4 py-3">
       <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => void pick()}>Choose folder</button>
       <button
@@ -112,33 +109,33 @@
       </button>
     </div>
   {:else}
-  <div class="flex flex-wrap items-center gap-2 px-4 py-3">
-    <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => send({ decision: "once" })}>
-      {item.tool === "change_directory" ? "Move" : "Allow once"}
-    </button>
-    {#if item.tool === "bash" && app.projectPath !== NO_FOLDER}
+    <pre class="mono-block mx-4 mt-2.5">{shown}</pre>
+    <div class="flex flex-wrap items-center gap-2 px-4 py-3">
+      <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => send({ decision: "once" })}>
+        {item.tool === "change_directory" ? "Move" : "Allow once"}
+      </button>
+      {#if canAlways}
+        <button
+          class="chip chip-tall"
+          disabled={sent}
+          onclick={() => send({ decision: "always", prefix: prefix.trim() })}
+        >
+          Allow always
+        </button>
+        <input class="input input-tall !w-[180px] !rounded-full" bind:value={prefix} aria-label="Allowed prefix" />
+      {:else if mcp}
+        <button class="chip chip-tall" disabled={sent} onclick={() => send({ decision: "always", prefix: "" })}>
+          Allow always
+        </button>
+      {/if}
       <button
-        class="chip chip-tall"
+        class="chip chip-plain chip-tall ml-auto text-muted"
         disabled={sent}
-        onclick={() => send({ decision: "always", prefix: prefix.trim() })}
+        onclick={() => (asking ? send({ decision: "deny", reason: reason.trim() }) : (asking = true))}
       >
-        Allow always
+        Deny
       </button>
-      <input class="input input-tall !w-[180px] !rounded-full" bind:value={prefix} aria-label="Allowed prefix" />
-    {:else if mcp}
-      <button class="chip chip-tall" disabled={sent} onclick={() => send({ decision: "always", prefix: "" })}>
-        Allow always
-      </button>
-    {/if}
-    <button
-      class="chip chip-plain chip-tall ml-auto text-muted"
-      disabled={sent}
-      onclick={() => (asking ? send({ decision: "deny", reason: reason.trim() }) : (asking = true))}
-    >
-      Deny
-    </button>
-  </div>
-
+    </div>
   {/if}
 
   {#if asking}
@@ -159,9 +156,9 @@
     </div>
   {/if}
 
-  {#if (item.tool === "bash" && app.projectPath !== NO_FOLDER) || mcp || (keys && !picking)}
+  {#if canAlways || mcp || (keys && !picking)}
     <p class="flex flex-wrap gap-x-3 px-4 pb-3 text-[11.5px] text-muted">
-      {#if item.tool === "bash" && app.projectPath !== NO_FOLDER}
+      {#if canAlways}
         <span>Always adds the prefix to the allowlist for this project</span>
       {:else if mcp}
         <span>Always lets this tool run without asking in allowlist mode, in every project</span>

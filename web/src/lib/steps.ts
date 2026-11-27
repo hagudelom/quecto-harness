@@ -58,6 +58,12 @@ export function mcpParts(item: TranscriptItem): { server: string; tool: string }
   return mcpOf(item.name, item.meta);
 }
 
+/** A request_directory card without a folder, which asks the user to pick
+    one in a dialog rather than to allow a path. */
+export function asksForFolder(item: TranscriptItem): boolean {
+  return item.kind === "permission" && item.tool === "request_directory" && !item.command.startsWith("/");
+}
+
 export function mcpOf(name: string, meta?: Record<string, unknown> | null): { server: string; tool: string } | null {
   if (!name.startsWith("mcp__")) return null;
   if (typeof meta?.server === "string" && typeof meta?.tool === "string") {

@@ -29,6 +29,7 @@
     renameSession,
     reorderProjects,
     NO_FOLDER,
+    NO_FOLDER_LABEL,
   } from "../state/app.svelte";
   import { keyLabels, SEARCH_EVENT } from "../keys";
   import { tick } from "svelte";
@@ -210,84 +211,84 @@
   }
 </script>
 
+{#snippet tree(path: string)}
+  <div class="side-tree">
+    {#each visible(path) as session (session.id)}
+      {#if renaming === session.id}
+        <input
+          class="input mb-[3px]"
+          bind:value={draft}
+          onkeydown={(e) => {
+            if (e.key === "Enter") {
+              renaming = "";
+              void renameSession(session.id, draft);
+            }
+            if (e.key === "Escape") renaming = "";
+          }}
+          onblur={() => (renaming = "")}
+          aria-label="Session name"
+        />
+      {:else}
+        {@const held = needsYou(session.id)}
+        {@const back = hasBackground(session.id)}
+        <div class="row-wrap">
+          <button
+            class="side-row session-row"
+            class:is-active={session.id === app.sessionId}
+            onclick={() => selectSession(session.id)}
+          >
+            {#if held}
+              <span class="needs-you" role="status" aria-label="Waiting on you"></span>
+            {:else if back}
+              <span class="background" role="status" aria-label="Running in the background"></span>
+            {:else if isWorking(session.id)}
+              <span class="working" role="status" aria-label="Working"></span>
+            {:else if turnFinished(session.id)}
+              <span class="finished" role="status" aria-label="Turn finished"></span>
+            {/if}
+            <span class="min-w-0 flex-1 truncate">{session.title}</span>
+            {#if held}
+              <span class="side-meta text-[11px] text-warn">Pending</span>
+            {:else if back}
+              <span class="side-meta text-[11px] text-tools">Background</span>
+            {/if}
+          </button>
+          <div class="row-act">
+            <RowMenu
+              onrename={() => {
+                draft = session.title;
+                renaming = session.id;
+              }}
+              ondelete={async () => {
+                const ok = await confirm({
+                  title: "Delete this session?",
+                  body:
+                    path === NO_FOLDER
+                      ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+                      : "Its transcript is removed from disk. This cannot be undone.",
+                  confirmLabel: "Delete",
+                });
+                if (ok) await deleteSession(session.id);
+              }}
+            />
+          </div>
+        </div>
+      {/if}
+    {/each}
+    {#if !query.trim() && (expanded.includes(path) ? sessions(path).length > SHOWN : sessions(path).length > visible(path).length)}
+      <button class="side-row session-row side-more" onclick={() => toggleExpanded(path)}>
+        <span class="side-more-mark" class:is-open={expanded.includes(path)}><CaretDown /></span>
+        {expanded.includes(path)
+          ? "Show less"
+          : `Show ${sessions(path).length - visible(path).length} more`}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 <!-- Two edges line everything up: icons, the logo and labels start 20px in,
      and icons, counts and times end 20px from the right. Row backgrounds run
      from 12px in on each side. -->
-{#snippet tree(path: string)}
-            <div class="side-tree">
-              {#each visible(path) as session (session.id)}
-                {#if renaming === session.id}
-                  <input
-                    class="input mb-[3px]"
-                    bind:value={draft}
-                    onkeydown={(e) => {
-                      if (e.key === "Enter") {
-                        renaming = "";
-                        void renameSession(session.id, draft);
-                      }
-                      if (e.key === "Escape") renaming = "";
-                    }}
-                    onblur={() => (renaming = "")}
-                    aria-label="Session name"
-                  />
-              {:else}
-                {@const held = needsYou(session.id)}
-                {@const back = hasBackground(session.id)}
-                <div class="row-wrap">
-                  <button
-                    class="side-row session-row"
-                    class:is-active={session.id === app.sessionId}
-                    onclick={() => selectSession(session.id)}
-                  >
-                    {#if held}
-                      <span class="needs-you" role="status" aria-label="Waiting on you"></span>
-                    {:else if back}
-                      <span class="background" role="status" aria-label="Running in the background"></span>
-                    {:else if isWorking(session.id)}
-                      <span class="working" role="status" aria-label="Working"></span>
-                    {:else if turnFinished(session.id)}
-                      <span class="finished" role="status" aria-label="Turn finished"></span>
-                    {/if}
-                    <span class="min-w-0 flex-1 truncate">{session.title}</span>
-                    {#if held}
-                      <span class="side-meta text-[11px] text-warn">Pending</span>
-                    {:else if back}
-                      <span class="side-meta text-[11px] text-tools">Background</span>
-                    {/if}
-                  </button>
-                  <div class="row-act">
-                    <RowMenu
-                      onrename={() => {
-                        draft = session.title;
-                        renaming = session.id;
-                      }}
-                      ondelete={async () => {
-                        const ok = await confirm({
-                          title: "Delete this session?",
-                          body:
-                            path === NO_FOLDER
-                              ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
-                              : "Its transcript is removed from disk. This cannot be undone.",
-                          confirmLabel: "Delete",
-                        });
-                        if (ok) await deleteSession(session.id);
-                      }}
-                    />
-                  </div>
-                </div>
-              {/if}
-            {/each}
-              {#if !query.trim() && (expanded.includes(path) ? sessions(path).length > SHOWN : sessions(path).length > visible(path).length)}
-                <button class="side-row session-row side-more" onclick={() => toggleExpanded(path)}>
-                  <span class="side-more-mark" class:is-open={expanded.includes(path)}><CaretDown /></span>
-                  {expanded.includes(path)
-                    ? "Show less"
-                    : `Show ${sessions(path).length - visible(path).length} more`}
-                </button>
-              {/if}
-            </div>
-{/snippet}
-
 <aside class="flex w-[276px] shrink-0 flex-col border-r border-hair bg-panel">
     <div class="side-brand flex h-[56px] items-center gap-2 pr-[15px] pl-5">
       <Logo size={24} text={12} />
@@ -416,7 +417,7 @@
               aria-expanded={!isFolded(NO_FOLDER)}
             >
               <span class="folder-glyph" class:is-open={!isFolded(NO_FOLDER)}><ChatCircle /></span>
-              <span class="min-w-0 flex-1 truncate">No folder</span>
+              <span class="min-w-0 flex-1 truncate">{NO_FOLDER_LABEL}</span>
             </button>
           </div>
           {#if !isFolded(NO_FOLDER) && sessions(NO_FOLDER).length > 0}

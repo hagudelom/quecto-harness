@@ -1488,6 +1488,21 @@ function toMode(mode: string | undefined): ServerMode {
   }
 }
 
+/** A list of sessions, each kept as the summary a later snapshot falls back on. */
+async function listed(path: string): Promise<Session[]> {
+  const wire = await call<{ sessions?: WireSummary[] }>(path);
+  const list = (wire.sessions ?? []).map(toSession);
+  for (const s of list) summaries.set(s.id, s);
+  return list;
+}
+
+/** A new session, kept as the summary a later snapshot falls back on. */
+async function created(body: Record<string, unknown>): Promise<Session> {
+  const session = toSession(await call<WireSummary>("/sessions", "POST", body));
+  summaries.set(session.id, session);
+  return session;
+}
+
 class HttpApi implements HarnessApi {
   async getState(): Promise<State> {
     const wire = await call<WireState>("/state");
@@ -1542,33 +1557,19 @@ class HttpApi implements HarnessApi {
   }
 
   async listSessions(project: string): Promise<Session[]> {
-    const wire = await call<{ sessions?: WireSummary[] }>(
-      `/sessions?project=${encodeURIComponent(project)}`,
-    );
-    const list = (wire.sessions ?? []).map(toSession);
-    for (const s of list) summaries.set(s.id, s);
-    return list;
+    return listed(`/sessions?project=${encodeURIComponent(project)}`);
   }
 
   async createSession(project: string): Promise<Session> {
-    const wire = await call<WireSummary>("/sessions", "POST", { project });
-    const session = toSession(wire);
-    summaries.set(session.id, session);
-    return session;
+    return created({ project });
   }
 
   async listScratchSessions(): Promise<Session[]> {
-    const wire = await call<{ sessions?: WireSummary[] }>("/sessions?scratch=1");
-    const list = (wire.sessions ?? []).map(toSession);
-    for (const s of list) summaries.set(s.id, s);
-    return list;
+    return listed("/sessions?scratch=1");
   }
 
   async createScratchSession(): Promise<Session> {
-    const wire = await call<WireSummary>("/sessions", "POST", { scratch: true });
-    const session = toSession(wire);
-    summaries.set(session.id, session);
-    return session;
+    return created({ scratch: true });
   }
 
   async getSession(id: string): Promise<Transcript> {

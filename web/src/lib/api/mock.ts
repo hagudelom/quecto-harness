@@ -928,11 +928,8 @@ export class MockApi implements HarnessApi {
   }
 
   async createScratchSession(): Promise<Session> {
-    const session = await this.createSession(`/Users/jay/Library/Application Support/Quecto Harness/scratch-workspaces/scratch-${nextId("w")}`);
-    session.scratch = true;
-    const kept = this.sessions.find((s) => s.id === session.id);
-    if (kept) kept.scratch = true;
-    return { ...session };
+    const folder = `/Users/jay/Library/Application Support/Quecto Harness/scratch-workspaces/scratch-${nextId("w")}`;
+    return this.createSession(folder, true);
   }
 
   async listSessions(project: string): Promise<Session[]> {
@@ -1264,7 +1261,7 @@ export class MockApi implements HarnessApi {
     return this.config.projects.map((p) => ({ path: p, name: baseName(p) }));
   }
 
-  async createSession(project: string): Promise<Session> {
+  async createSession(project: string, scratch = false): Promise<Session> {
     await this.tick();
     const model = this.active()?.model ?? "";
     const session: Session = {
@@ -1275,7 +1272,7 @@ export class MockApi implements HarnessApi {
       updated: new Date().toISOString(),
       parent: "",
       children: [],
-      scratch: false,
+      scratch,
     };
     // Newest first: a new conversation leads its project's list.
     this.sessions.unshift(session);
