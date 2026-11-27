@@ -169,10 +169,9 @@ func (b *Broker) Evaluate(project, tool, command, path string, outside bool, mod
 	return ActionPrompt
 }
 
-// EvaluateMCP is Evaluate for a tool an MCP server offered, by the server
-// and the tool's name as configured, not the name it was sent under: what an
-// MCP tool does is the server's business, so it is shown before it runs
-// unless the user put it on the server's allow list.
+// EvaluateMCP is Evaluate for an MCP tool, by its server and configured name.
+// Full mode allows the call, and allowlist mode allows it when the tool is on
+// the server's allow list. Anything else is shown before it runs.
 func (b *Broker) EvaluateMCP(server, tool string, mode config.Mode) Action {
 	switch {
 	case mode == config.ModeFull:
