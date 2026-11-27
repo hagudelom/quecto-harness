@@ -52,8 +52,9 @@ type Runner struct {
 	// one is not outside the project.
 	Folders []string
 
-	// Fence is the scratch folders of other conversations, which no tool
-	// reaches even when the project contains them.
+	// Fence is the scratch folders of other conversations, which the path
+	// tools refuse and walks pass over even when the project contains them.
+	// bash is not confined by it.
 	Fence Fence
 
 	// Spill is the folder where a command whose output was cut saves all of
