@@ -145,9 +145,13 @@ func (e *Engine) orderRemoval(dir, id string) (bool, error) {
 
 // removeScratch removes the scratch folder a deleted conversation worked in,
 // on the removal order written for it. It is left while any session names
-// it, while a session file cannot be read, since that one may, and when the
-// order does not hold.
+// it, while a session file cannot be read, since that one may, while the
+// session folder is not the one opened, and when the order does not hold.
 func (e *Engine) removeScratch(dir string) {
+	if err := e.store.Replaced(); err != nil {
+		log.Printf("%s is left behind: %v", dir, err)
+		return
+	}
 	claims, ok := e.claims()
 	if !ok {
 		log.Printf("%s is left behind: a session file could not be read", dir)
@@ -189,8 +193,13 @@ func (e *Engine) Sweep(ctx context.Context) {
 }
 
 // sweepOnce is one pass. Nothing is removed while a session file cannot be
-// read, since that one may hold any folder.
+// read, since that one may hold any folder, or once the session folder is
+// not the one opened.
 func (e *Engine) sweepOnce(now time.Time) []string {
+	if err := e.store.Replaced(); err != nil {
+		log.Printf("Scratch sweep skipped: %v", err)
+		return nil
+	}
 	e.store.Reread()
 	claims, ok := e.claims()
 	if !ok {

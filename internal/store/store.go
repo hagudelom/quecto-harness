@@ -304,8 +304,10 @@ type Summary struct {
 type Sessions struct {
 	dir string
 	// id is the identity of dir when it was opened, which the records of
-	// scratch folders made for these sessions are bound to.
-	id string
+	// scratch folders made for these sessions are bound to; opened is dir as
+	// it was then.
+	id     string
+	opened os.FileInfo
 
 	mu    sync.RWMutex
 	index map[string]Summary
@@ -332,7 +334,7 @@ func Open(dir string) (*Sessions, error) {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
 	}
 	if info, err := os.Stat(dir); err == nil {
-		s.id = FileID(info)
+		s.id, s.opened = FileID(info), info
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -390,6 +392,20 @@ func readSession(path string) (*Session, int64, error) {
 // Identity is the identity of the session folder when it was opened, empty
 // where the system gives none.
 func (s *Sessions) Identity() string { return s.id }
+
+// Replaced reports why the session folder on disk is not the one Open read,
+// or nil when it is. A store whose folder was replaced cannot vouch for which
+// conversations exist.
+func (s *Sessions) Replaced() error {
+	now, err := os.Stat(s.dir)
+	if err != nil {
+		return err
+	}
+	if s.opened == nil || !os.SameFile(now, s.opened) {
+		return fmt.Errorf("%s is not the folder the harness opened", s.dir)
+	}
+	return nil
+}
 
 // List returns the sessions of one project, newest first, or every session
 // when project is empty. Subagent runs stay out of the listing; Children is
