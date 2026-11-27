@@ -126,6 +126,13 @@ func (l *ScratchLedger) Order(folder, session, reason, to string, at time.Time) 
 
 // Withdraw takes back a removal order, so the folder is kept.
 func (l *ScratchLedger) Withdraw(folder string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.withdraw(folder)
+}
+
+// withdraw is Withdraw for a caller holding l.mu.
+func (l *ScratchLedger) withdraw(folder string) error {
 	if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -134,7 +141,14 @@ func (l *ScratchLedger) Withdraw(folder string) error {
 
 // Forget removes both records of a folder that is gone.
 func (l *ScratchLedger) Forget(folder string) {
-	if l.Withdraw(folder) == nil {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.forget(folder)
+}
+
+// forget is Forget for a caller holding l.mu.
+func (l *ScratchLedger) forget(folder string) {
+	if l.withdraw(folder) == nil {
 		os.Remove(l.ownerPath(folder))
 	}
 }
@@ -320,7 +334,7 @@ func (l *ScratchLedger) Keep(folder, session string) error {
 	if order.Folder != folder || order.Session != session {
 		return errors.New("the removal order belongs to another folder or session")
 	}
-	return l.Withdraw(folder)
+	return l.withdraw(folder)
 }
 
 func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
@@ -359,7 +373,7 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	}
 	info, err := os.Lstat(folder)
 	if errors.Is(err, os.ErrNotExist) {
-		l.Forget(folder)
+		l.forget(folder)
 		return err
 	}
 	if err != nil {
@@ -371,18 +385,21 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	if err := order.checkSource(folder); err != nil {
 		return err
 	}
+	if _, latest, err := l.bound(folder); err != nil || latest != order {
+		return errors.New("the removal order changed during the check")
+	}
 	order.Aside = removalPrefix + randomHex(6)
 	if err := writeJSON(l.orderPath(folder), order); err != nil {
 		return err
 	}
 	err = order.removeAside(l.root)
 	if errors.Is(err, errNotTheFolder) {
-		l.Withdraw(folder)
+		l.withdraw(folder)
 	}
 	if err != nil {
 		return err
 	}
-	l.Forget(folder)
+	l.forget(folder)
 	return nil
 }
 
@@ -399,20 +416,20 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (don
 	aside := filepath.Join(filepath.Dir(owner.Folder), order.Aside)
 	if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Lstat(owner.Folder); errors.Is(err, os.ErrNotExist) {
-			l.Forget(owner.Folder)
+			l.forget(owner.Folder)
 			return true, nil
 		}
 		return false, nil
 	}
 	err = order.purgeAside(aside)
 	if errors.Is(err, errNotTheFolder) {
-		l.Withdraw(owner.Folder)
+		l.withdraw(owner.Folder)
 		return true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
 	}
 	if err != nil {
 		return true, err
 	}
-	l.Forget(owner.Folder)
+	l.forget(owner.Folder)
 	return true, nil
 }
 

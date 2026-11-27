@@ -447,6 +447,47 @@ func TestRemovalsOfOneLedgerTakeTurns(t *testing.T) {
 	}
 }
 
+// Taking back an order and forgetting a folder wait for a removal under
+// way, so neither changes the records while it reads and writes them.
+func TestWithdrawAndForgetWaitForARemoval(t *testing.T) {
+	for _, name := range []string{"withdraw", "forget"} {
+		t.Run(name, func(t *testing.T) {
+			root, state := t.TempDir(), t.TempDir()
+			l := NewScratchLedger(state, root, "1:1")
+			dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
+			os.Mkdir(dir, 0o700)
+			info, _ := os.Lstat(dir)
+			if err := l.Own(dir, "s1", info); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Order(dir, "s1", RemoveDeleted, "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			l.mu.Lock()
+			done := make(chan struct{})
+			go func() {
+				if name == "withdraw" {
+					l.Withdraw(dir)
+				} else {
+					l.Forget(dir)
+				}
+				close(done)
+			}()
+			select {
+			case <-done:
+				l.mu.Unlock()
+				t.Fatal("the records changed while a removal held the ledger")
+			case <-time.After(200 * time.Millisecond):
+			}
+			l.mu.Unlock()
+			<-done
+			if _, err := os.Stat(l.orderPath(dir)); !os.IsNotExist(err) {
+				t.Errorf("the order after %s = %v, want it gone", name, err)
+			}
+		})
+	}
+}
+
 func TestResumedCopyRemovalChecksRemainingFiles(t *testing.T) {
 	for _, destination := range []string{"matching", "edited", "unknown"} {
 		t.Run(destination, func(t *testing.T) {
