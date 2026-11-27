@@ -79,31 +79,29 @@ func InScratchRoot(root, path string) bool {
 		config.Within(config.ResolveLinks(root), config.ResolveLinks(path))
 }
 
-// RemoveAside removes the folder dir in root if it has identity id. The
-// identity is written beside a private name before the folder is renamed to
-// it, so the sweep can finish a removal cut short. A folder that fails the
-// check is kept under the private name.
-func RemoveAside(root, dir, id string) error {
+// RemoveAside removes the folder dir in root if it has identity id. It is
+// first renamed to the private name aside, which the caller has recorded, so
+// a removal cut short can be finished. A folder that fails the check is kept
+// under the private name.
+func RemoveAside(root, dir, id, aside string) error {
 	if parent := filepath.Dir(dir); parent != config.ResolveLinks(root) && parent != filepath.Clean(root) {
 		return fmt.Errorf("%s is not in %s", dir, root)
 	}
 	if id == "" {
 		return fmt.Errorf("the identity of %s is not known, so it is kept", dir)
 	}
-	aside := filepath.Join(filepath.Dir(dir), removalPrefix+randomHex(6))
-	if err := os.WriteFile(aside+".id", []byte(id), 0o600); err != nil {
+	if !removalName.MatchString(aside) {
+		return fmt.Errorf("%s is not a private name for a folder being removed", aside)
+	}
+	path := filepath.Join(filepath.Dir(dir), aside)
+	if err := os.Rename(dir, path); err != nil {
 		return err
 	}
-	if err := os.Rename(dir, aside); err != nil {
-		os.Remove(aside + ".id")
-		return err
-	}
-	err := purge(aside, id)
+	err := purge(path, id)
 	if errors.Is(err, errNotTheFolder) {
 		// It stays aside, out of the sweep's reach, rather than go back under a
 		// name something else may hold by now.
-		os.Remove(aside + ".id")
-		return fmt.Errorf("%s was not the folder to remove, and is kept as %s", dir, aside)
+		return fmt.Errorf("%s was not the folder to remove, and is kept as %s: %w", dir, path, err)
 	}
 	return err
 }
@@ -112,7 +110,7 @@ func RemoveAside(root, dir, id string) error {
 var errNotTheFolder = errors.New("the folder is not the one to remove")
 
 // purge empties and removes the folder at path if, opened, it has identity
-// id, then drops the identity file. The folder is opened through its parent,
+// id. The folder is opened through its parent,
 // which refuses a link that leads out of the parent, and what is removed is
 // reached through the open folder, so a swap of the name meanwhile changes
 // nothing. The last step removes the name only if it is an empty folder.
@@ -122,8 +120,8 @@ func purge(path, id string) error {
 		return err
 	}
 	defer parent.Close()
-	// A check that cannot be made is an error, which keeps the identity file
-	// for a later try; only a type or identity seen to differ discards it.
+	// A check that cannot be made is an error, which keeps the removal due
+	// for a later try; only a type or identity seen to differ ends it.
 	info, err := parent.Lstat(filepath.Base(path))
 	if err != nil {
 		return err
@@ -166,11 +164,7 @@ func purge(path, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := removeEmptyDir(path); err != nil {
-		return err
-	}
-	os.Remove(path + ".id")
-	return nil
+	return removeEmptyDir(path)
 }
 
 // removalPrefix starts the private name of a folder being removed.
@@ -185,36 +179,6 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// FinishRemovals finishes the removals RemoveAside began and a crash or a
-// failed check cut short, for the folders whose identity was written down
-// beside them, and returns them. A folder a session claims is left.
-func FinishRemovals(root string, claims []string) []string {
-	real, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil
-	}
-	held := map[string]bool{}
-	for _, c := range claims {
-		held[filepath.Clean(c)] = true
-		held[config.ResolveLinks(c)] = true
-	}
-	entries, err := os.ReadDir(real)
-	if err != nil {
-		return nil
-	}
-	var removed []string
-	for _, e := range entries {
-		dir := filepath.Join(real, e.Name())
-		if !removalName.MatchString(e.Name()) || !e.IsDir() || held[dir] {
-			continue
-		}
-		if id, err := os.ReadFile(dir + ".id"); err == nil && len(id) > 0 && purge(dir, string(id)) == nil {
-			removed = append(removed, dir)
-		}
-	}
-	return removed
 }
 
 // newest is the latest change time of anything under dir, links not followed.

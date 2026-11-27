@@ -198,7 +198,6 @@ func (e *Engine) sweepOnce(now time.Time) []string {
 		return nil
 	}
 	removed := e.scratchLedger().Sweep(claims, now)
-	removed = append(removed, store.FinishRemovals(e.scratch, claims)...)
 	if len(removed) > 0 {
 		log.Printf("Scratch sweep removed %d folders", len(removed))
 	}

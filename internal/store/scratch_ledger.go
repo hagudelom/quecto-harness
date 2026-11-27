@@ -37,7 +37,9 @@ type ScratchOwner struct {
 
 // RemovalOrder is the owner's leave to remove its folder, bound to the same
 // folder, session, identity and store as the owner record. At is when it was
-// given; nothing under the folder may have changed after it.
+// given; nothing under the folder may have changed after it. Aside is the
+// private name the folder is moved to before it is emptied, written before
+// the move, so only a removal this order began is finished later.
 type RemovalOrder struct {
 	Folder  string    `json:"folder"`
 	Session string    `json:"session"`
@@ -45,6 +47,7 @@ type RemovalOrder struct {
 	Store   string    `json:"store"`
 	Reason  string    `json:"reason"`
 	At      time.Time `json:"at"`
+	Aside   string    `json:"aside,omitempty"`
 }
 
 // ScratchLedger keeps the owner records and removal orders of the scratch
@@ -163,6 +166,11 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	default:
 		return fmt.Errorf("the removal order gives no known reason")
 	}
+	if order.Aside != "" {
+		if done, err := l.finishAside(owner, order); done {
+			return err
+		}
+	}
 	info, err := os.Lstat(folder)
 	if errors.Is(err, os.ErrNotExist) {
 		l.Forget(folder)
@@ -177,11 +185,46 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) error {
 	if latest, ok := newest(folder); !ok || latest.After(order.At) {
 		return errors.New("the folder changed after its removal was ordered")
 	}
-	if err := RemoveAside(l.root, folder, owner.ID); err != nil {
+	order.Aside = removalPrefix + randomHex(6)
+	if err := writeJSON(l.orderPath(folder), order); err != nil {
+		return err
+	}
+	err = RemoveAside(l.root, folder, owner.ID, order.Aside)
+	if errors.Is(err, errNotTheFolder) {
+		l.Withdraw(folder)
+	}
+	if err != nil {
 		return err
 	}
 	l.Forget(folder)
 	return nil
+}
+
+// finishAside finishes a removal the order began, whose folder is under the
+// order's private name. done is false when nothing is there, so the folder
+// was never moved and its removal starts afresh.
+func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (done bool, err error) {
+	if !removalName.MatchString(order.Aside) {
+		return true, errors.New("the removal order names no private folder")
+	}
+	aside := filepath.Join(filepath.Dir(owner.Folder), order.Aside)
+	if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(owner.Folder); errors.Is(err, os.ErrNotExist) {
+			l.Forget(owner.Folder)
+			return true, nil
+		}
+		return false, nil
+	}
+	err = purge(aside, owner.ID)
+	if errors.Is(err, errNotTheFolder) {
+		l.Withdraw(owner.Folder)
+		return true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
+	}
+	if err != nil {
+		return true, err
+	}
+	l.Forget(owner.Folder)
+	return true, nil
 }
 
 // Sweep removes the folders whose removal orders hold and that no session

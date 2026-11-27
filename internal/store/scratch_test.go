@@ -220,27 +220,26 @@ func TestCarryKeepsPermissionsAndLongNames(t *testing.T) {
 	}
 }
 
-// A folder that is not the one meant is put back under its name, and the one
-// meant is removed with nothing left beside it.
+// A folder that is not the one meant is kept aside, and the one meant is
+// removed with nothing left beside it.
 func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
 	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
-	if err := RemoveAside(root, dir, "0:0"); err == nil {
+	if err := RemoveAside(root, dir, "0:0", removalPrefix+"aaaaaaaaaaaa"); err == nil {
 		t.Error("a folder with another identity was removed")
 	}
 	// The refused folder is kept aside, whole, and out of the sweep's reach.
 	kept, _ := filepath.Glob(filepath.Join(root, removalPrefix+"*", "sub", "a.txt"))
-	ids, _ := filepath.Glob(filepath.Join(root, "*.id"))
-	if len(kept) != 1 || len(ids) != 0 {
-		t.Fatalf("kept = %v, identity files = %v", kept, ids)
+	if len(kept) != 1 {
+		t.Fatalf("kept = %v", kept)
 	}
 	os.RemoveAll(filepath.Dir(filepath.Dir(kept[0])))
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
 	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
 	info, _ := os.Lstat(dir)
-	if err := RemoveAside(root, dir, FileID(info)); err != nil {
+	if err := RemoveAside(root, dir, FileID(info), removalPrefix+"bbbbbbbbbbbb"); err != nil {
 		t.Fatal(err)
 	}
 	if entries, _ := os.ReadDir(root); len(entries) != 0 {
@@ -275,42 +274,52 @@ func TestRereadDoesNotBringBackASettledFile(t *testing.T) {
 	}
 }
 
-// A removal cut short is finished by the next sweep for the folder whose
-// identity was written down; one without it, one only named like it, and one
-// a session names stay. A candidate that is not a folder is kept aside rather
-// than put back over whatever took its name.
+// A removal cut short after its folder was set aside is finished by the next
+// sweep, on the order that names the aside folder. A folder set aside that no
+// order names is kept, whatever lies beside it. A candidate that is not a
+// folder is kept aside rather than put back over whatever took its name.
 func TestARemovalCutShortIsFinished(t *testing.T) {
-	root := t.TempDir()
-	left := filepath.Join(root, removalPrefix+"aaaaaaaaaaaa")
-	os.MkdirAll(filepath.Join(left, "sub"), 0o700)
-	writeFile(t, filepath.Join(left, "sub", "a.txt"), "x")
-	info, _ := os.Lstat(left)
-	writeFile(t, left+".id", FileID(info))
-	unconfirmed := filepath.Join(root, removalPrefix+"dddddddddddd")
-	foreign := filepath.Join(root, ".removal-notas")
-	claimed := filepath.Join(root, removalPrefix+"cccccccccccc")
-	for _, d := range []string{unconfirmed, foreign, claimed} {
-		os.Mkdir(d, 0o700)
+	root, state := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(state, root, "1:1")
+	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
+	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
+	info, _ := os.Lstat(dir)
+	if err := l.Own(dir, "s1", info); err != nil {
+		t.Fatal(err)
 	}
-	cinfo, _ := os.Lstat(claimed)
-	writeFile(t, claimed+".id", FileID(cinfo))
-	FinishRemovals(root, []string{claimed})
+	if err := l.Order(dir, "s1", RemoveDeleted, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// What a crash after the folder was set aside leaves.
+	var order RemovalOrder
+	readJSON(l.orderPath(dir), &order)
+	order.Aside = removalPrefix + "aaaaaaaaaaaa"
+	writeJSON(l.orderPath(dir), order)
+	left := filepath.Join(root, order.Aside)
+	if err := os.Rename(dir, left); err != nil {
+		t.Fatal(err)
+	}
+	unbound := filepath.Join(root, removalPrefix+"bbbbbbbbbbbb")
+	os.Mkdir(unbound, 0o700)
+	uinfo, _ := os.Lstat(unbound)
+	writeFile(t, unbound+".id", FileID(uinfo))
+
+	l.Sweep(nil, time.Now().Add(time.Minute))
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
 		t.Errorf("a removal cut short was not finished: %v", err)
 	}
-	if _, err := os.Stat(left + ".id"); !os.IsNotExist(err) {
-		t.Errorf("its identity file was left: %v", err)
+	if _, err := os.Stat(l.orderPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("the order outlived the removal: %v", err)
 	}
-	for _, d := range []string{unconfirmed, foreign, claimed} {
-		if _, err := os.Stat(d); err != nil {
-			t.Errorf("%s was removed: %v", filepath.Base(d), err)
-		}
+	if _, err := os.Stat(unbound); err != nil {
+		t.Errorf("a folder set aside with no order was removed: %v", err)
 	}
 
 	file := filepath.Join(root, "scratch-2026-11-26-bbbbbb")
 	writeFile(t, file, "x")
 	finfo, _ := os.Lstat(file)
-	if err := RemoveAside(root, file, FileID(finfo)); err == nil {
+	if err := RemoveAside(root, file, FileID(finfo), removalPrefix+"cccccccccccc"); err == nil {
 		t.Error("a file was taken for a folder to remove")
 	}
 	if _, err := os.Lstat(file); err == nil {
@@ -338,30 +347,37 @@ func TestPurgeDoesNotFollowALinkOut(t *testing.T) {
 	}
 }
 
-// A folder that cannot be checked for now keeps its removal due, and the
+// A folder that cannot be checked for now keeps its removal order, and the
 // sweep finishes it once it can be.
 func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
-	root := t.TempDir()
+	root, state := t.TempDir(), t.TempDir()
+	l := NewScratchLedger(state, root, "1:1")
 	dir := filepath.Join(root, "scratch-2026-11-26-ffffff")
-	os.Mkdir(dir, 0o700)
-	writeFile(t, filepath.Join(dir, "a.txt"), "x")
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
+	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
 	info, _ := os.Lstat(dir)
-	os.Chmod(dir, 0o400)
+	if err := l.Own(dir, "s1", info); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Order(dir, "s1", RemoveDeleted, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(filepath.Join(dir, "sub"), 0o500)
 	t.Cleanup(func() {
-		matches, _ := filepath.Glob(filepath.Join(root, "*"))
+		matches, _ := filepath.Glob(filepath.Join(root, "*", "sub"))
 		for _, m := range matches {
 			os.Chmod(m, 0o700)
 		}
 	})
-	if err := RemoveAside(root, dir, FileID(info)); err == nil {
+	if err := l.Remove(dir, time.Now().Add(time.Minute)); err == nil {
 		t.Fatal("a folder that could not be opened was reported removed")
 	}
-	ids, _ := filepath.Glob(filepath.Join(root, removalPrefix+"*.id"))
-	if len(ids) != 1 {
-		t.Fatalf("identity files = %v, want the one kept for a retry", ids)
+	var order RemovalOrder
+	if err := readJSON(l.orderPath(dir), &order); err != nil || order.Aside == "" {
+		t.Fatalf("order = %+v, %v, want it kept with the folder set aside", order, err)
 	}
-	os.Chmod(strings.TrimSuffix(ids[0], ".id"), 0o700)
-	FinishRemovals(root, nil)
+	os.Chmod(filepath.Join(root, order.Aside, "sub"), 0o700)
+	l.Sweep(nil, time.Now().Add(time.Minute))
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Errorf("the root still holds %d entries after the sweep", len(left))
 	}
