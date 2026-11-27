@@ -335,7 +335,11 @@ func Open(dir string) (*Sessions, error) {
 		s.id = FileID(info)
 	}
 	for _, e := range entries {
-		if e.IsDir() || !namePattern.MatchString(e.Name()) {
+		if e.IsDir() {
+			s.dropOrphan(e.Name())
+			continue
+		}
+		if !namePattern.MatchString(e.Name()) {
 			continue
 		}
 		sess, size, err := readSession(filepath.Join(dir, e.Name()))
@@ -347,6 +351,22 @@ func Open(dir string) (*Sessions, error) {
 		s.index[sess.ID] = summarise(sess, size)
 	}
 	return s, nil
+}
+
+// dropOrphan removes the side folder name of a session whose file is gone,
+// what is left of a delete that could not finish. It runs before any session
+// is in use, so no session can be writing its first output there.
+func (s *Sessions) dropOrphan(name string) {
+	id, ok := strings.CutSuffix(name, ".files")
+	if !ok || !namePattern.MatchString(id+".json") {
+		return
+	}
+	if _, err := os.Lstat(s.path(id)); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(s.dir, name)); err != nil {
+		log.Printf("sessions/%s: %v: the folder is left behind", name, err)
+	}
 }
 
 // readSession reads and decodes one session file, and returns its size. A
@@ -562,18 +582,21 @@ func (s *Sessions) SpillDir(id string) string {
 	return filepath.Join(s.filesDir(id), "spill")
 }
 
+// Delete removes the session file, then its side folder of saved tool output.
+// A file that stays keeps the folder with it. A folder that stays is removed
+// by the next Open, since no record names it then.
 func (s *Sessions) Delete(id string) error {
 	lock := s.lockFor(id)
 	lock.Lock()
 	err := os.Remove(s.path(id))
-	// The session's side folder holds its saved tool output, and goes with it.
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		lock.Unlock()
+		return fmt.Errorf("Delete session %s: %w", id, err)
+	}
 	rmErr := os.RemoveAll(s.filesDir(id))
 	lock.Unlock()
 	if rmErr != nil {
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
 	s.mu.Lock()
 	delete(s.index, id)

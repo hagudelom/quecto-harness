@@ -475,3 +475,30 @@ func TestARecordWithoutItsOwnIDIsUnread(t *testing.T) {
 		}
 	}
 }
+
+// Saved output whose session file is gone, what a delete that could not
+// remove it leaves, is removed when the store is opened again. Output beside
+// a session file stays.
+func TestOpenRemovesOutputLeftByADelete(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	kept := sample(NewID(), time.Now())
+	if err := s.Save(kept); err != nil {
+		t.Fatal(err)
+	}
+	gone := NewID()
+	for _, id := range []string{kept.ID, gone} {
+		if err := os.MkdirAll(s.SpillDir(id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, gone+".files")); !os.IsNotExist(err) {
+		t.Errorf("the output of a deleted session is still there: %v", err)
+	}
+	if _, err := os.Stat(s.SpillDir(kept.ID)); err != nil {
+		t.Errorf("the output of a live session was removed: %v", err)
+	}
+}
