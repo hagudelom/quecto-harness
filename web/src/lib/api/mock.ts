@@ -1192,6 +1192,11 @@ export class MockApi implements HarnessApi {
       .slice(0, 30);
   }
 
+  async keptFolder(_id: string): Promise<string> {
+    await this.tick();
+    return "";
+  }
+
   async listDir(id: string, path: string): Promise<ProjectDir> {
     await this.tick();
     if (!this.transcripts.has(id)) throw new Error(`session ${id} not found`);

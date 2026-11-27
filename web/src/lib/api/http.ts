@@ -1708,6 +1708,11 @@ class HttpApi implements HarnessApi {
     return (wire.files ?? []).filter((f): f is string => typeof f === "string" && f !== "");
   }
 
+  async keptFolder(id: string): Promise<string> {
+    const wire = await call<{ kept?: string }>(`/sessions/${encodeURIComponent(id)}/kept`);
+    return typeof wire.kept === "string" ? wire.kept : "";
+  }
+
   async listDir(id: string, path: string): Promise<ProjectDir> {
     const wire = await call<{
       root?: string;

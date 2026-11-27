@@ -85,3 +85,23 @@ func TestStateSaysWhetherFoldersAreRemoved(t *testing.T) {
 		t.Errorf("removes_folders = %v, want %v", body["removes_folders"], store.KnowsFileID)
 	}
 }
+
+// The delete dialog asks which folder stays. A scratch folder its owner
+// record lets go is not named; one with no owner record is.
+func TestKeptRouteNamesTheFolderThatStays(t *testing.T) {
+	f := newFixture(t)
+	f.engine.SetScratchRoot(filepath.Join(t.TempDir(), "scratch-workspaces"))
+	body := decode(t, f.do(t, "POST", "/api/sessions", map[string]any{"scratch": true}))
+	id, _ := body["id"].(string)
+	dir, _ := body["project"].(string)
+	if got := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/kept", nil)); got["kept"] != "" {
+		t.Errorf("kept = %v, want none", got)
+	}
+	os.Remove(filepath.Join(f.cfg.Paths().Home, "scratch-owners", filepath.Base(dir)+".owner.json"))
+	if got := decode(t, f.do(t, "GET", "/api/sessions/"+id+"/kept", nil)); got["kept"] != dir {
+		t.Errorf("kept = %v, want %s", got, dir)
+	}
+	if w := f.do(t, "GET", "/api/sessions/sess_aaaaaaaaaaaaaaaa/kept", nil); w.Code != http.StatusNotFound {
+		t.Errorf("an unknown session = %d, want 404", w.Code)
+	}
+}

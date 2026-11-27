@@ -691,6 +691,17 @@ func (s *Server) getProjectDir(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// getKept names the folder that stays on disk when the session is deleted,
+// for the delete dialog. Empty is none.
+func (s *Server) getKept(w http.ResponseWriter, r *http.Request) {
+	kept, err := s.engine.Kept(r.PathValue("id"))
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"kept": kept})
+}
+
 // getProjectFiles finds files in a project by name, for the composer's @
 // mentions. It takes the project rather than a session, since the message
 // that mentions a file may be the one that creates the session. A folder

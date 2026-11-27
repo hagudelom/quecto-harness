@@ -26,6 +26,7 @@
     sessionsOf,
     removeProject,
     deleteSession,
+    keptFolder,
     renameSession,
     reorderProjects,
     NO_FOLDER,
@@ -260,16 +261,18 @@
                 renaming = session.id;
               }}
               ondelete={async () => {
+                const scratch = path === NO_FOLDER;
+                const fallback = scratch ? session.project : (session.kept ?? "");
+                const kept = scratch && !app.removesFolders ? session.project : await keptFolder(session.id, fallback);
                 const ok = await confirm({
                   title: "Delete this session?",
-                  body:
-                    path === NO_FOLDER
-                      ? app.removesFolders
-                        ? "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
-                        : `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${session.project}, is not removed.`
-                      : session.kept
-                        ? `Its transcript is removed from disk. This cannot be undone. Files the move to this project did not copy stay in ${session.kept}, which is not removed.`
-                        : "Its transcript is removed from disk. This cannot be undone.",
+                  body: scratch
+                    ? kept
+                      ? `Its transcript is removed from disk. This cannot be undone. The folder made for it, ${kept}, is not removed.`
+                      : "Its transcript and the folder made for it, with every file in it, are removed from disk. This cannot be undone."
+                    : kept
+                      ? `Its transcript is removed from disk. This cannot be undone. The folder it worked in before the move, ${kept}, is not removed.`
+                      : "Its transcript is removed from disk. This cannot be undone.",
                   confirmLabel: "Delete",
                 });
                 if (ok) await deleteSession(session.id);

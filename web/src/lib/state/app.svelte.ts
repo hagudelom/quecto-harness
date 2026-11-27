@@ -555,6 +555,17 @@ export async function renameSession(id: string, title: string): Promise<void> {
   await loadSessions();
 }
 
+/** The folder that stays on disk when the session is deleted. A question the
+    harness does not answer is taken as the folder staying, so the dialog never
+    promises a removal. */
+export async function keptFolder(id: string, fallback: string): Promise<string> {
+  try {
+    return await api.keptFolder(id);
+  } catch {
+    return fallback;
+  }
+}
+
 export async function deleteSession(id: string): Promise<void> {
   if ((await guard(() => api.deleteSession(id))) === null) return;
   const wasActive = app.sessionId === id;

@@ -143,6 +143,35 @@ func (e *Engine) orderRemoval(dir, id string) (bool, error) {
 	return true, nil
 }
 
+// Kept is the folder that stays on disk when the conversation id is deleted,
+// empty when none does. A scratch folder stays unless its owner record lets
+// the conversation order it removed. A folder a move left stays when the copy
+// was not whole, or when it changed after the copy.
+func (e *Engine) Kept(id string) (string, error) {
+	s, err := e.Get(id)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	project, scratch, parent, leftIn := s.Project, s.Scratch, s.Parent, s.LeftIn
+	keeps := (&store.Session{Parent: s.Parent, LeftIn: s.LeftIn, Carried: s.Carried}).Keeps()
+	s.mu.Unlock()
+	switch {
+	case parent != "":
+		return "", nil
+	case scratch && store.IsScratch(e.scratch, project):
+		if e.scratchLedger().Owns(project, id) {
+			return "", nil
+		}
+		return project, nil
+	case keeps != "":
+		return keeps, nil
+	case leftIn != "" && !e.scratchLedger().Goes(leftIn):
+		return leftIn, nil
+	}
+	return "", nil
+}
+
 // removeScratch removes the scratch folder a deleted conversation worked in,
 // on the removal order written for it. It is left while any session names
 // it, while a session file cannot be read, since that one may, while the

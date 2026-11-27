@@ -879,6 +879,9 @@ export interface HarnessApi {
   findFiles(project: string, q: string, session?: string): Promise<string[]>;
   /** One folder in the session's project, folders first. */
   listDir(id: string, path: string): Promise<ProjectDir>;
+  /** The folder that stays on disk when the session is deleted, empty when
+      none does. */
+  keptFolder(id: string): Promise<string>;
   /** Where an image in the session's project is served from. */
   fileUrl(id: string, path: string): string;
   /** Where a file chosen in the file dialog is served from, for a preview. */

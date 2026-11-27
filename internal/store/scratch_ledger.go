@@ -127,6 +127,49 @@ func (l *ScratchLedger) Forget(folder string) {
 	}
 }
 
+// bound reads the owner record and removal order of folder, and reports why
+// the order does not hold for it when it does not.
+func (l *ScratchLedger) bound(folder string) (ScratchOwner, RemovalOrder, error) {
+	var order RemovalOrder
+	owner, err := l.owner(folder)
+	if err != nil {
+		return owner, order, fmt.Errorf("no owner record: %w", err)
+	}
+	if err := readJSON(l.orderPath(folder), &order); err != nil {
+		return owner, order, fmt.Errorf("no removal order: %w", err)
+	}
+	switch {
+	case l.store == "" || owner.ID == "":
+		err = errors.New("the folder's identity is not known")
+	case order.Folder != owner.Folder || order.Session != owner.Session || order.ID != owner.ID:
+		err = errors.New("the removal order is not bound to the owner record")
+	case order.Store != l.store || owner.Store != l.store:
+		err = errors.New("the records belong to another session store")
+	}
+	return owner, order, err
+}
+
+// Owns reports whether folder may be ordered removed for session: its owner
+// record names that session and this store, with an identity.
+func (l *ScratchLedger) Owns(folder, session string) bool {
+	owner, err := l.owner(folder)
+	return err == nil && owner.Session == session && owner.ID != "" && l.store != "" && owner.Store == l.store
+}
+
+// Goes reports whether folder is on its way out: gone already, or under a
+// removal order that holds and with nothing in it changed since the order.
+func (l *ScratchLedger) Goes(folder string) bool {
+	if _, err := os.Lstat(folder); errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	_, order, err := l.bound(folder)
+	if err != nil {
+		return false
+	}
+	latest, ok := newest(folder)
+	return ok && !latest.After(order.At)
+}
+
 func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 	var o ScratchOwner
 	err := readJSON(l.ownerPath(folder), &o)
@@ -141,21 +184,9 @@ func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 // the identity recorded when it was made, and nothing under it changed after
 // the order. Otherwise the folder is kept and the reason returned.
 func (l *ScratchLedger) Remove(folder string, now time.Time) error {
-	owner, err := l.owner(folder)
+	owner, order, err := l.bound(folder)
 	if err != nil {
-		return fmt.Errorf("no owner record: %w", err)
-	}
-	var order RemovalOrder
-	if err := readJSON(l.orderPath(folder), &order); err != nil {
-		return fmt.Errorf("no removal order: %w", err)
-	}
-	switch {
-	case l.store == "" || owner.ID == "":
-		return errors.New("the folder's identity is not known")
-	case order.Folder != owner.Folder || order.Session != owner.Session || order.ID != owner.ID:
-		return errors.New("the removal order is not bound to the owner record")
-	case order.Store != l.store || owner.Store != l.store:
-		return errors.New("the records belong to another session store")
+		return err
 	}
 	switch order.Reason {
 	case RemoveDeleted:
