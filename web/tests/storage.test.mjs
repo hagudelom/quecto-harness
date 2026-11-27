@@ -47,6 +47,8 @@ test("Storage says what each kind of notice means", async (t) => {
   assert.equal(damaged.status, "Move failed (permission denied, and its record could not be read).");
   assert.match(damaged.record, /inspect or repair/);
   assert.equal(damaged.advice, undefined);
+  const unreadable = notice({ path: "/b", reason: "its notice could not be read", waiting: true, record: "/r" });
+  assert.match(unreadable.status, /^Move awaiting verification/);
 
   const held = notice({ path: "/c", reason: "it changed", kept: true, record: "/order" });
   assert.equal(held.advice, undefined);

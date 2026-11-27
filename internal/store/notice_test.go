@@ -297,3 +297,100 @@ func TestAFolderWithItsOwnerAndNoticeDamagedIsListed(t *testing.T) {
 		t.Fatalf("Notice = %+v", notice)
 	}
 }
+
+func TestForgetMissingPreservesAnUnverifiedDestinationWithoutItsOrder(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := pendingMove(t, l, root)
+	if err := os.Remove(l.orderPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	l.ForgetMissing(dir, "s1")
+	if l.Missing(dir) || onlyNotice(t, l).Trash == "" {
+		t.Fatal("Lost the pending move")
+	}
+}
+
+func TestKeptFolderOutlivesItsRemovedNotice(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(-time.Minute))
+	writeFile(t, filepath.Join(dir, "later"), "kept")
+	l.Sweep(nil, time.Now())
+	if err := os.Remove(l.failurePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	l = NewScratchLedger(l.dir, root, "store")
+	if f := onlyNotice(t, l); !f.Kept || f.Path != dir {
+		t.Fatal(f)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	l.Sweep(nil, time.Now())
+	if _, err := os.Lstat(l.ownerPath(dir)); !os.IsNotExist(err) {
+		t.Fatal("Stale owner", err)
+	}
+}
+
+func TestPendingTrashLocationSurvivesAnIncompleteRecord(t *testing.T) {
+	for _, broken := range []string{"owner", "order"} {
+		t.Run(broken, func(t *testing.T) {
+			useTrash(t)
+			root := t.TempDir()
+			l := NewScratchLedger(t.TempDir(), root, "store")
+			dir := pendingMove(t, l, root)
+			before := onlyNotice(t, l)
+			record := l.orderPath(dir)
+			if broken == "owner" {
+				record = l.ownerPath(dir)
+			}
+			writeFile(t, record, "{}")
+			l.ForgetMissing(dir, "s1")
+			l.Sweep(nil, time.Now().Add(time.Hour))
+			f := onlyNotice(t, l)
+			if !f.Waiting || f.Trash != before.Trash || f.Record != record {
+				t.Fatalf("Pending move = %+v", f)
+			}
+		})
+	}
+}
+
+func TestMissingAsideKeepsItsUnreadableTrashNotice(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(-time.Minute))
+	var order RemovalOrder
+	if err := readJSON(l.orderPath(dir), &order); err != nil {
+		t.Fatal(err)
+	}
+	order.Aside = ".removal-aaaaaaaaaaaa"
+	if err := writeJSON(l.orderPath(dir), order); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, filepath.Join(root, order.Aside)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "occupied")
+	onLstatMoved(t, func(string) (os.FileInfo, error) { return nil, os.ErrPermission })
+	if _, err := l.Remove(dir, time.Now()); err == nil {
+		t.Fatal("Expected an unverified move")
+	}
+	if f := onlyNotice(t, l); !f.Waiting || f.Trash == "" {
+		t.Fatal(f)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	unreadable(t, l.failurePath(dir))
+	if err := l.Keep(dir, "s1"); err == nil {
+		t.Fatal("Cleared an unverified move")
+	}
+	l.Sweep(nil, time.Now().Add(time.Hour))
+	if f := onlyNotice(t, l); !f.Waiting || f.Record != l.failurePath(dir) {
+		t.Fatal(f)
+	}
+}

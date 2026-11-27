@@ -37,6 +37,7 @@ type ScratchOwner struct {
 	ID      string    `json:"id"`
 	Store   string    `json:"store"`
 	Made    time.Time `json:"made"`
+	Kept    string    `json:"kept,omitempty"`
 }
 
 // RemovalOrder is leave to move a folder to the trash, bound to its owner
@@ -52,6 +53,10 @@ type RemovalOrder struct {
 	Aside   string    `json:"aside,omitempty"`
 	// To is the folder a copy put the files in, for an order after a copy.
 	To string `json:"to,omitempty"`
+}
+
+func (o RemovalOrder) complete() bool {
+	return o.Folder != "" && o.Session != "" && o.ID != "" && o.Store != "" && o.Reason != "" && !o.At.IsZero()
 }
 
 // ScratchLedger keeps the owner records and removal orders of the scratch
@@ -116,6 +121,12 @@ func (l *ScratchLedger) Order(folder, session, reason, to string, at time.Time) 
 	if owner.Session != session {
 		return fmt.Errorf("%s was made for session %s, not %s", folder, owner.Session, session)
 	}
+	if owner.Kept != "" {
+		owner.Kept = ""
+		if err := writeJSON(l.ownerPath(folder), owner); err != nil {
+			return fmt.Errorf("%w: %w", ErrOrderNotWritten, err)
+		}
+	}
 	err = writeJSON(l.orderPath(folder), RemovalOrder{
 		Folder: folder, Session: session, ID: owner.ID, Store: owner.Store, Reason: reason, At: at.UTC(), To: to,
 	})
@@ -135,6 +146,12 @@ func (l *ScratchLedger) Withdraw(folder string) error {
 
 // withdraw is Withdraw for a caller holding l.mu.
 func (l *ScratchLedger) withdraw(folder string) error {
+	if owner, err := l.owner(folder); err == nil && owner.Store == l.store && owner.Kept != "" {
+		owner.Kept = ""
+		if err := writeJSON(l.ownerPath(folder), owner); err != nil {
+			return err
+		}
+	}
 	if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -192,19 +209,21 @@ func (l *ScratchLedger) Missing(folder string) bool {
 		return false
 	}
 	var order RemovalOrder
-	err := readJSON(l.orderPath(folder), &order)
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	if err != nil || order.Aside != "" {
+	orderErr := readJSON(l.orderPath(folder), &order)
+	if orderErr != nil && !errors.Is(orderErr, fs.ErrNotExist) || order.Aside != "" {
 		return false
 	}
 	var record trashFailureRecord
 	if err := readJSON(l.failurePath(folder), &record); err != nil {
-		// A notice that cannot be read may hold where the folder went.
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	return record.Order != order || !record.Failure.Waiting || record.Failure.Trash == ""
+	if record.Order.Folder == "" || record.Failure.Path == "" {
+		return false
+	}
+	if record.Order.Folder == folder && record.Order.Store == l.store && record.Failure.Waiting && record.Failure.Trash != "" {
+		return orderErr == nil && order.complete() && record.Order != order
+	}
+	return true
 }
 
 // ForgetMissing releases the session's own records once its source is gone.
@@ -384,7 +403,11 @@ func (l *ScratchLedger) Keep(folder, session string) error {
 		if err != nil {
 			return err
 		}
-		if _, done, err := l.finishAside(owner, bound, time.Now()); done {
+		now := time.Now()
+		if _, done, err := l.checkUnchecked(owner, bound, now); done {
+			return err
+		}
+		if _, done, err := l.finishAside(owner, bound, now); done {
 			if errors.Is(err, errFolderRestored) {
 				return nil
 			}
@@ -453,7 +476,7 @@ func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 	}
 	if err := order.checkSource(folder); err != nil {
 		if errors.Is(err, errChangedSinceOrder) {
-			return "", l.settleKept(order, folder, errors.New(order.changedReason()))
+			return "", l.settleKept(owner, order, folder, errors.New(order.changedReason()))
 		}
 		return "", l.recordWaiting(order, folder, err)
 	}
@@ -651,7 +674,17 @@ func entryNoticeBase(name string) string {
 // the trash no longer holds anything under that name.
 func (l *ScratchLedger) checkUnchecked(owner ScratchOwner, order RemovalOrder, now time.Time) (trash string, done bool, err error) {
 	var record trashFailureRecord
-	if readJSON(l.failurePath(order.Folder), &record) != nil || record.Order != order || !record.Failure.Waiting || record.Failure.Trash == "" {
+	path := l.failurePath(order.Folder)
+	err = readJSON(path, &record)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil || record.Order.Folder == "" || record.Failure.Path == "" {
+		cause := fmt.Errorf("inspect %s before retrying the move", path)
+		failure := TrashFailure{Path: order.Folder, Record: path, Waiting: true, Reason: "its trash notice could not be read"}
+		return "", true, &failedTrashMove{failure: failure, cause: errors.Join(cause, err)}
+	}
+	if record.Order != order || !record.Failure.Waiting || record.Failure.Trash == "" {
 		return "", false, nil
 	}
 	info, err := lstatMoved(record.Failure.Trash)
@@ -681,14 +714,35 @@ func (l *ScratchLedger) checkUnchecked(owner ScratchOwner, order RemovalOrder, n
 
 // settleKept withdraws an order that can no longer hold for folder and
 // records why the folder is kept, for as long as its owner record stands.
-func (l *ScratchLedger) settleKept(order RemovalOrder, folder string, cause error) error {
+func (l *ScratchLedger) settleKept(owner ScratchOwner, order RemovalOrder, folder string, cause error) error {
 	failure := TrashFailure{Path: folder, Reason: cause.Error(), Kept: true}
+	owner.Kept = failure.Reason
 	if err := writeJSON(l.failurePath(folder), trashFailureRecord{Order: order, Failure: failure}); err != nil {
+		cause = errors.Join(cause, fmt.Errorf("record why %s is kept: %w", folder, err))
+	} else if err := writeJSON(l.ownerPath(folder), owner); err != nil {
 		cause = errors.Join(cause, fmt.Errorf("record why %s is kept: %w", folder, err))
 	} else if err := os.Remove(l.orderPath(folder)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		cause = errors.Join(cause, fmt.Errorf("withdraw the order for %s: %w", folder, err))
 	}
 	return &failedTrashMove{failure: failure, cause: cause}
+}
+
+// retainedOwner identifies a retained folder after its notice was removed.
+func (l *ScratchLedger) retainedOwner(name string) (ScratchOwner, bool) {
+	base, ok := strings.CutSuffix(name, ".owner.json")
+	if !ok || !scratchName.MatchString(base) {
+		return ScratchOwner{}, false
+	}
+	if _, err := os.Lstat(l.failurePath(base)); !errors.Is(err, fs.ErrNotExist) {
+		return ScratchOwner{}, false
+	}
+	var owner ScratchOwner
+	if readJSON(l.ownerPath(base), &owner) != nil || owner.Kept == "" || owner.Store != l.store ||
+		filepath.Base(owner.Folder) != base || !inRoot(l.root, owner.Folder) {
+		return ScratchOwner{}, false
+	}
+	_, err := os.Lstat(l.orderPath(base))
+	return owner, errors.Is(err, fs.ErrNotExist)
 }
 
 // TrashFailures lists refused moves still bound to the same folder and removal order.
@@ -702,6 +756,12 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
+		if owner, ok := l.retainedOwner(entry.Name()); ok {
+			if owner.matchesFolder(owner.Folder) {
+				failures = append(failures, TrashFailure{Path: owner.Folder, Reason: owner.Kept, Kept: true})
+			}
+			continue
+		}
 		if failure, _ := l.entryNotice(entry.Name()); failure != nil {
 			failures = append(failures, *failure)
 			continue
@@ -726,7 +786,9 @@ func (l *ScratchLedger) TrashFailures() ([]TrashFailure, error) {
 			if record.Failure.Reason != "" {
 				reason = record.Failure.Reason + ", and its record could not be read"
 			}
-			failures = append(failures, TrashFailure{Path: record.Failure.Path, Reason: reason, Kept: record.Failure.Kept, Record: damaged})
+			failure := record.Failure
+			failure.Reason, failure.Record = reason, damaged
+			failures = append(failures, failure)
 			continue
 		}
 		if failure := l.standing(record); failure != nil {
@@ -821,16 +883,17 @@ func (l *ScratchLedger) damagedNotice(base string) *TrashFailure {
 	return &TrashFailure{Path: path, Kept: !waiting, Waiting: waiting, Record: l.failurePath(base), Reason: "its trash notice could not be read"}
 }
 
-// damagedRecord is the owner record or removal order of the folder a failure
-// record names that exists but cannot be read, when that folder is still in
-// place. Empty when there is none.
+// damagedRecord identifies an incomplete owner or order for a folder still in
+// place or a move awaiting verification in the trash.
 func (l *ScratchLedger) damagedRecord(record trashFailureRecord) string {
 	folder, path := record.Order.Folder, record.Failure.Path
 	if path != folder && !(removalName.MatchString(record.Order.Aside) && path == filepath.Join(filepath.Dir(folder), record.Order.Aside)) {
 		return ""
 	}
-	if info, err := os.Lstat(path); err != nil || !isEntry(info, record.Order.ID, true) {
-		return ""
+	if !record.Failure.Waiting || record.Failure.Trash == "" {
+		if info, err := os.Lstat(path); err != nil || !isEntry(info, record.Order.ID, true) {
+			return ""
+		}
 	}
 	var owner ScratchOwner
 	ownerPath := l.ownerPath(folder)
@@ -849,7 +912,7 @@ func (l *ScratchLedger) damagedRecord(record trashFailureRecord) string {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return ""
-	case err != nil, order.Folder == "", order.Session == "", order.Store == "", order.ID == "", order.Reason == "", order.At.IsZero():
+	case err != nil, !order.complete():
 		return orderPath
 	}
 	return ""
@@ -873,9 +936,6 @@ func (l *ScratchLedger) standing(record trashFailureRecord) *TrashFailure {
 		for _, r := range []struct{ path, name string }{{l.ownerPath(folder), "owner record"}, {l.orderPath(folder), "removal order"}} {
 			if _, statErr := os.Lstat(r.path); errors.Is(statErr, fs.ErrNotExist) {
 				failure.Reason += ", and its " + r.name + " is missing"
-				return &failure
-			} else if readJSON(r.path, &map[string]any{}) != nil {
-				failure.Record = r.path
 				return &failure
 			}
 		}
@@ -1062,7 +1122,7 @@ func (l *ScratchLedger) Sweep(claims []string, now time.Time) []string {
 // records go once it is gone. A notice that may say where a folder went stays.
 func (l *ScratchLedger) renewKeptNotice(base string) {
 	var owner ScratchOwner
-	if readJSON(l.ownerPath(base), &owner) != nil || owner.Store != l.store || filepath.Base(owner.Folder) != base || owner.Session == "" {
+	if readJSON(l.ownerPath(base), &owner) != nil || owner.Store != l.store || filepath.Base(owner.Folder) != base || owner.Session == "" || !inRoot(l.root, owner.Folder) {
 		return
 	}
 	if _, err := os.Lstat(l.orderPath(base)); !errors.Is(err, fs.ErrNotExist) || !owner.matchesFolder(owner.Folder) {
@@ -1071,6 +1131,15 @@ func (l *ScratchLedger) renewKeptNotice(base string) {
 	record := trashFailureRecord{
 		Order:   RemovalOrder{Folder: owner.Folder, Session: owner.Session, ID: owner.ID, Store: owner.Store},
 		Failure: TrashFailure{Path: owner.Folder, Kept: true, Reason: "it is kept, and its earlier notice could not be read"},
+	}
+	if owner.Kept == "" {
+		owner.Kept = record.Failure.Reason
+		if err := writeJSON(l.ownerPath(base), owner); err != nil {
+			log.Printf("Could not save why %s is kept: %v", owner.Folder, err)
+			return
+		}
+	} else {
+		record.Failure.Reason = owner.Kept
 	}
 	if err := writeJSON(l.failurePath(base), record); err != nil {
 		log.Printf("Could not write the notice of %s again: %v", owner.Folder, err)
@@ -1083,6 +1152,12 @@ func (l *ScratchLedger) forgetGone(entries []os.DirEntry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, e := range entries {
+		if owner, ok := l.retainedOwner(e.Name()); ok {
+			if l.Missing(owner.Folder) {
+				l.forget(owner.Folder)
+			}
+			continue
+		}
 		if _, settled := l.entryNotice(e.Name()); settled {
 			os.Remove(filepath.Join(l.dir, e.Name()))
 			continue
@@ -1091,8 +1166,6 @@ func (l *ScratchLedger) forgetGone(entries []os.DirEntry) {
 		if !ok || !scratchName.MatchString(base) || l.root == "" {
 			continue
 		}
-		// A notice that cannot be read names its folder only by its base, so
-		// the folder must be missing under the root by either spelling.
 		var record trashFailureRecord
 		if readJSON(filepath.Join(l.dir, e.Name()), &record) != nil || record.Order.Folder == "" || record.Failure.Path == "" {
 			l.renewKeptNotice(base)

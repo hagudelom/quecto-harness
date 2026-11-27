@@ -239,9 +239,10 @@ tree that cannot be read, a trash entry not yet checked), and a folder kept for 
 change in the folder after its order cannot be undone, so that order is settled: it is
 withdrawn and the folder is kept, with a reason that names what the change came after, the
 delete of its conversation or the start of its copy. `GET /api/storage` lists every notice
-with `path` and `reason`, and `kept`, `waiting`, `foreign`, `trash` and `record` where they
-apply. `record` names a ledger record that holds the folder: a damaged owner record, order
-or notice, or an order a settled notice could not withdraw. Removing an owner record or an
+with `path` and `reason`. Optional fields include `kept`, `waiting`, `foreign`, `trash`,
+`record` and `file`. The owner record also stores why a folder was kept, so Storage
+can list it if its notice is removed. The `record` field names a damaged owner record,
+order or notice, or an order a settled notice could not withdraw. Removing an owner record or an
 order keeps the folder, which is then listed as kept while it is on disk. The sweep forgets
 the records of a listed folder once it is gone, and the notice of another entry once it has
 left the trash. Copy cleanup records each file it sends to the trash beside the scratch copy

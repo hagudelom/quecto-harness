@@ -15,7 +15,7 @@ export interface Notice {
 
 export function notice(failure: TrashFailure): Notice {
   let status = failure.kept ? "Kept" : "Move failed";
-  if (failure.waiting) status = failure.trash ? "Move awaiting verification" : "Not moved yet";
+  if (failure.waiting) status = failure.trash || failure.record ? "Move awaiting verification" : "Not moved yet";
   if (failure.foreign) status = "Another entry went to the trash in its place";
   const out: Notice = {
     status: `${status} (${failure.reason}).`,
