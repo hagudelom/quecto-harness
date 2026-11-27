@@ -308,7 +308,7 @@
   });
 
   /** The offered tools, and those of them that run without asking. Before any
-      list is known, the saved allowlist stands in for both. */
+      list is known, only the allowed tools are known to be offered. */
   const offeredNames = $derived(
     listed ? tools.map((t) => t.name).filter(offered) : (draft?.allow ?? []).filter(offered),
   );
@@ -606,7 +606,9 @@
               </span>
             {/if}
           </div>
-          {#if tools.length === 0}
+          {#if tools.length === 0 && listed}
+            <p class="text-[12px] text-muted">This server lists no tools.</p>
+          {:else if tools.length === 0}
             <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
           {:else}
             <span class="text-[11.5px] text-muted">
@@ -628,7 +630,11 @@
             <div class="flex items-center justify-between gap-4">
               <h4 class="field-head">Tools</h4>
               <span class="text-[12px] text-muted">
-                {unasked} of {offeredNames.length} offered run without asking
+                {#if listed}
+                  {unasked} of {offeredNames.length} offered run without asking
+                {:else}
+                  {unasked} allowed without asking
+                {/if}
               </span>
             </div>
             <span class="text-[11.5px] text-muted">
