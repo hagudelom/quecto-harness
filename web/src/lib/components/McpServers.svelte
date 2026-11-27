@@ -67,7 +67,7 @@
 
   // A snapshot, since a server read back from state is a proxy.
   function record(s: McpServer): McpServerRecord {
-    const { problem: _p, state: _s, error: _e, tools: _t, running: _r, ...rest } = $state.snapshot(s);
+    const { problem: _p, state: _s, error: _e, tools: _t, listed: _l, listed_project: _project, running: _r, ...rest } = $state.snapshot(s);
     return rest;
   }
 
@@ -270,6 +270,10 @@
     if (probe?.ok && probe.tools) return probe.tools;
     return (stored?.tools ?? []).map((t) => ({ name: t, description: "" }));
   });
+
+  const listed = $derived.by(() => probe?.ok === true || stored?.listed === true);
+  const listedProject = $derived.by(() => probe?.ok ? probe.listed_project : stored?.listed_project);
+  const allowedCount = $derived(listed ? tools.filter((tool) => draft?.allow.includes(tool.name)).length : (draft?.allow.length ?? 0));
 
   /** The word on a server's row, for the states worth reading at a glance. */
   function railWord(s: McpServer): string {
@@ -556,12 +560,18 @@
           <div class="flex items-center justify-between gap-4">
             <h4 class="field-head">Tools</h4>
             <span class="text-[12px] text-muted">
-              {draft.allow.length} of {tools.length || draft.allow.length} run without asking
+              {allowedCount} of {listed ? tools.length : draft.allow.length} run without asking
             </span>
           </div>
-          {#if tools.length === 0 && draft.allow.length === 0}
-            <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
-          {:else}
+          {#if listedProject}
+            <p class="break-all text-[12px] text-muted">Last listed for {listedProject}</p>
+          {/if}
+          {#if tools.length === 0}
+            <p class="text-[12px] text-muted">
+              {listed ? "The server listed no tools." : "Press Test, or send a message, to list what this server offers."}
+            </p>
+          {/if}
+          {#if tools.length || draft.allow.length}
             <span class="text-[11.5px] text-muted">
               A highlighted tool runs without a card in allowlist mode. Ask mode still shows every call.
             </span>
