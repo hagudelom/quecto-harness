@@ -57,7 +57,7 @@
       confirmLabel: archive ? "Delete archive" : "Delete output",
     }))) return;
     try {
-      await api.deleteRetained(item.name);
+      await api.deleteRetained(item.name, item.generation);
       await checkTranscripts();
     } catch (err) {
       feedback = err instanceof Error ? err.message : "Could not delete the item.";
@@ -147,6 +147,8 @@
         <span>Run without a launcher <code>{item.id}</code></span>
         <button class="btn btn-sm btn-ghost" onclick={() => onopen(item.id)}>Open run</button>
         <button class="btn btn-sm btn-ghost" onclick={() => deleteRun(item.id)}>Delete run</button>
+      {:else if item.kind === "record"}
+        <span>Inspect in the sessions directory <code>{item.name}</code></span>
       {:else}
         <code>{item.name}</code>
         <button class="btn btn-sm btn-ghost" onclick={() => deleteRetained(item)}>

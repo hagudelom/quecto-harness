@@ -4,7 +4,8 @@
 export interface RecoveryItem {
   name: string;
   id: string;
-  kind: "archive" | "output" | "run";
+  kind: "archive" | "output" | "run" | "record";
+  generation?: string;
 }
 
 export interface UnreadableSession {
@@ -871,7 +872,7 @@ export interface HarnessApi {
   /** Where a file the harness stored for a message is served from. */
   attachmentUrl(file: string): string;
   recoveryItems(): Promise<RecoveryItem[]>;
-  deleteRetained(name: string): Promise<void>;
+  deleteRetained(name: string, generation?: string): Promise<void>;
   unreadableSessions(): Promise<UnreadableSession[]>;
   archiveUnreadable(id: string): Promise<string>;
   deleteSession(id: string): Promise<void>;

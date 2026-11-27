@@ -19,7 +19,7 @@ func lockDirectoryEntry(dir, name string) (release func(), err error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			if name == ".sessions.lock" {
+			if name == sessionsLockName {
 				return nil, fmt.Errorf("Another quecto-harness is using the sessions directory %s: stop it or choose a separate sessions directory", dir)
 			}
 			return nil, fmt.Errorf("Another quecto-harness is already running on the state in %s: stop it first, or pass --home to use another state directory", dir)

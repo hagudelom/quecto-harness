@@ -1,12 +1,16 @@
 package store
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
@@ -93,7 +97,7 @@ func (s *Sessions) clearFailedRemoval(id string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("remove the failed cleanup order for %s: %w", id, err)
+		return fmt.Errorf("move %s aside and retry: %w", filepath.Join(s.dir, id+".cleanup"), err)
 	}
 	return nil
 }
@@ -122,30 +126,57 @@ func (s *Sessions) recoverFailedRemovals(entries []os.DirEntry) ledger {
 	return l
 }
 
+// syncRecords commits directory changes before recovery evidence is released.
+func (s *Sessions) syncRecords() error {
+	dir, err := os.Open(s.dir)
+	if err == nil {
+		err = dir.Sync()
+		dir.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("Sync %s: check the sessions volume and retry: %w", s.dir, err)
+	}
+	return nil
+}
+
+func (s *Sessions) preserveMarker(id string) error {
+	path := filepath.Join(s.dir, id+".cleanup")
+	aside, err := numberedName(path + ".ambiguous")
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(path, aside); err != nil {
+		return fmt.Errorf("Preserve %s: check permissions and retry: %w", path, err)
+	}
+	log.Printf("Preserved ambiguous cleanup record at %s", aside)
+	return s.syncRecords()
+}
+
 // An empty primary can be a cancellation. Only a matching failure marker
 // confirms a backup order. Keep the original backup for manual recovery.
 func (s *Sessions) reconcileEmptyLedger(path string, entries []os.DirEntry) error {
 	backup := path + ".backup"
 	l, err := readLedgerCopy(backup)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if len(l.Cleanup) == 0 && len(l.Parents) == 0 && l.Archiving == "" {
-		return nil
+	if len(l.Cleanup) > 0 || len(l.Parents) > 0 || l.Archiving != "" {
+		data, err := readRecord(backup)
+		if err != nil {
+			return fmt.Errorf("Read backup %s: %w", backup, err)
+		}
+		if err := preserveDivergent(backup, data, entries); err != nil {
+			return err
+		}
 	}
-	data, err := readRecord(backup)
-	if err != nil {
-		return fmt.Errorf("Read backup %s: %w", backup, err)
-	}
-	saved, err := numberedName(backup + ".divergent")
-	if err != nil {
-		return err
-	}
-	if err := config.WriteAtomic(saved, data, 0600); err != nil {
-		return fmt.Errorf("Preserve backup %s: %w", backup, err)
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if rel, recorded := l.Parents[id]; ok && recorded {
+			if s.led.Parents == nil {
+				s.led.Parents = map[string]relation{}
+			}
+			s.led.Parents[id] = rel
+		}
 	}
 	s.led.Archiving = l.Archiving
 	for id, marker := range s.recoverFailedRemovals(entries).Cleanup {
@@ -154,26 +185,103 @@ func (s *Sessions) reconcileEmptyLedger(path string, entries []os.DirEntry) erro
 				s.led.Cleanup = map[string]relation{}
 			}
 			s.led.Cleanup[id] = rel
+		} else if err := s.preserveMarker(id); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+var divergentRecord = regexp.MustCompile(`^ledger\.json\.backup\.divergent-[1-9][0-9]*$`)
+var ambiguousMarker = regexp.MustCompile(`^(sess_[a-z2-7]{16})\.cleanup\.ambiguous-[1-9][0-9]*$`)
+
+func preserveDivergent(backup string, data []byte, entries []os.DirEntry) error {
+	for _, e := range entries {
+		if e.Type().IsRegular() && divergentRecord.MatchString(e.Name()) {
+			old, err := os.ReadFile(filepath.Join(filepath.Dir(backup), e.Name()))
+			if err == nil && bytes.Equal(old, data) {
+				return nil
+			}
+		}
+	}
+	saved, err := numberedName(backup + ".divergent")
+	if err != nil {
+		return err
+	}
+	if err := config.WriteAtomic(saved, data, 0600); err != nil {
+		return fmt.Errorf("Preserve backup %s: %w", backup, err)
+	}
+	log.Printf("Preserved divergent ledger at %s", saved)
+	return nil
+}
+
 // RecoveryItem names one retained artifact or a readable run whose launcher is gone.
 type RecoveryItem struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
+	Name       string `json:"name"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Generation string `json:"generation,omitempty"`
 }
 
 func retainedItem(name string) (RecoveryItem, bool) {
 	if match := archivePattern.FindStringSubmatch(name); match != nil {
-		return RecoveryItem{name, match[1], "archive"}, true
+		return RecoveryItem{Name: name, ID: match[1], Kind: "archive"}, true
 	}
 	if id, ok := strings.CutSuffix(name, ".files"); ok && ValidID(id) {
-		return RecoveryItem{name, id, "output"}, true
+		return RecoveryItem{Name: name, ID: id, Kind: "output"}, true
 	}
 	return RecoveryItem{}, false
+}
+
+var outputMarker = regexp.MustCompile(`^\.recovery-([A-Z2-7]{26,})$`)
+
+var errOutputChanged = errors.New("The saved output has changed: refresh the list before deleting it")
+
+// The marker belongs to this output directory and goes away with it.
+// A directory without a marker receives one when first listed for recovery.
+func outputGeneration(path string, create bool) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errOutputChanged
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	current, err := root.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(info, current) {
+		return "", errOutputChanged
+	}
+	names, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return "", err
+	}
+	var token string
+	for _, e := range names {
+		if match := outputMarker.FindStringSubmatch(e.Name()); match != nil && e.Type().IsRegular() {
+			if token != "" {
+				return "", errors.New("The output has multiple recovery markers")
+			}
+			token = match[1]
+		}
+	}
+	if token == "" && create {
+		token = strings.ToUpper(rand.Text())
+		f, err := root.OpenFile(".recovery-"+token, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return "", err
+		}
+		err = f.Close()
+		return token, err
+	}
+	return token, nil
 }
 
 func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
@@ -186,22 +294,36 @@ func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
 		present[entry.Name()] = true
 	}
 	items := []RecoveryItem{}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	for _, entry := range entries {
 		name := entry.Name()
 		if item, ok := retainedItem(name); ok {
 			if item.Kind == "archive" || !present[item.ID+".json"] {
+				if item.Kind == "output" {
+					lock := s.lockFor(item.ID)
+					lock.Lock()
+					item.Generation, err = outputGeneration(filepath.Join(s.dir, name), true)
+					lock.Unlock()
+					if err != nil {
+						item.Kind = "record"
+					}
+				}
 				items = append(items, item)
 			}
+			continue
+		}
+		if divergentRecord.MatchString(name) || ambiguousMarker.MatchString(name) {
+			items = append(items, RecoveryItem{Name: name, Kind: "record"})
 			continue
 		}
 		id, ok := strings.CutSuffix(name, ".json")
 		if !ok {
 			continue
 		}
-		if run := s.index[id]; !run.unreadable && run.Parent != "" && !present[run.Parent+".json"] {
-			items = append(items, RecoveryItem{name, id, "run"})
+		s.mu.RLock()
+		run := s.index[id]
+		s.mu.RUnlock()
+		if !run.unreadable && run.Parent != "" && !present[run.Parent+".json"] {
+			items = append(items, RecoveryItem{Name: name, ID: id, Kind: "run"})
 		}
 	}
 	return items, nil
@@ -209,7 +331,7 @@ func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
 
 // DeleteRetained removes only the named artifact. A current transcript always
 // keeps the output shared with its archived copies.
-func (s *Sessions) DeleteRetained(name string) error {
+func (s *Sessions) DeleteRetained(name, generation string) error {
 	item, ok := retainedItem(name)
 	if !ok {
 		return ErrNotFound
@@ -228,6 +350,22 @@ func (s *Sessions) DeleteRetained(name string) error {
 		return fmt.Errorf("Check %s: verify access to the sessions folder: %w", name, err)
 	}
 	if item.Kind == "archive" {
+		s.ledMu.Lock()
+		defer s.ledMu.Unlock()
+		if s.led.Archiving == name {
+			if err := s.clearFailedRemoval(item.ID); err != nil {
+				return fmt.Errorf("Finish archiving %s: %w", item.ID, err)
+			}
+			s.led.Archiving = ""
+		}
+		// Both copies must reflect the current orders before the archive
+		// that witnessed the rename can be removed.
+		if err := s.writeLedgerLocked(true); err != nil {
+			return fmt.Errorf("Save cleanup records before deleting %s: %w", name, err)
+		}
+		if err := s.syncRecords(); err != nil {
+			return err
+		}
 		if err := os.RemoveAll(path); err != nil {
 			return fmt.Errorf("Delete %s: check its permissions and retry: %w", name, err)
 		}
@@ -239,7 +377,11 @@ func (s *Sessions) DeleteRetained(name string) error {
 		}
 		return fmt.Errorf("Session %s has a transcript again: check transcripts before deleting its output", item.ID)
 	}
-	if err := s.markPending(item.ID); err != nil {
+	current, err := outputGeneration(path, false)
+	if err != nil || generation == "" || current != generation {
+		return errOutputChanged
+	}
+	if err := s.orderOutput(item.ID, generation); err != nil {
 		return fmt.Errorf("Record removal of %s: %w", name, err)
 	}
 	return s.removeOutput(item.ID)

@@ -437,7 +437,7 @@ func (s *Server) deleteRetained(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "The session is open: restart the harness and check again")
 		return
 	}
-	err := s.store.DeleteRetained(name)
+	err := s.store.DeleteRetained(name, r.URL.Query().Get("generation"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "The item is gone: refresh the list")
 		return

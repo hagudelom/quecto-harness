@@ -3303,10 +3303,24 @@ func TestRetainedOutputAndArchivesCanBeRemovedIndependently(t *testing.T) {
 	if list.Code != 200 || !strings.Contains(list.Body.String(), id+".json.unreadable-1") || !strings.Contains(list.Body.String(), id+".files") {
 		t.Fatalf("Recovery list = %d %s", list.Code, list.Body.String())
 	}
+	var items []store.RecoveryItem
+	if err := json.Unmarshal(list.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	var generation string
+	for _, item := range items {
+		if item.Kind == "output" {
+			generation = item.Generation
+		}
+	}
+	if generation == "" {
+		t.Fatal("Missing output generation")
+	}
+	outputURL := base + "/" + id + ".files?generation=" + generation
 	if err := os.WriteFile(path, []byte("{restored"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.do(t, "DELETE", base+"/"+id+".files", nil); w.Code != 409 {
+	if w := f.do(t, "DELETE", outputURL, nil); w.Code != 409 {
 		t.Fatalf("Delete restored output = %d", w.Code)
 	}
 	if w := f.do(t, "DELETE", base+"/"+id+".json.unreadable-1", nil); w.Code != 204 {
@@ -3320,7 +3334,7 @@ func TestRetainedOutputAndArchivesCanBeRemovedIndependently(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.do(t, "DELETE", base+"/"+id+".files", nil); w.Code != 204 {
+	if w := f.do(t, "DELETE", outputURL, nil); w.Code != 204 {
 		t.Fatalf("Delete output = %d %s", w.Code, w.Body.String())
 	}
 	if _, err := os.Stat(st.SpillDir(id)); !os.IsNotExist(err) {
@@ -3329,6 +3343,16 @@ func TestRetainedOutputAndArchivesCanBeRemovedIndependently(t *testing.T) {
 	if _, err := os.Stat(path + ".unreadable-2"); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(st.SpillDir(id), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", outputURL, nil); w.Code != 409 {
+		t.Fatalf("Reused output confirmation = %d", w.Code)
+	}
+	if _, err := os.Stat(st.SpillDir(id)); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 func TestRepairedLegacyRunCanBeOpenedAndDeleted(t *testing.T) {

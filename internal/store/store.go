@@ -60,8 +60,9 @@ type ledger struct {
 }
 
 type relation struct {
-	Parent  string `json:"parent"`
-	Project string `json:"project"`
+	OutputGeneration string `json:"output_generation,omitempty"`
+	Parent           string `json:"parent"`
+	Project          string `json:"project"`
 }
 
 // Entry is one row of a session. Kind drives rendering; InContext drives what
@@ -316,13 +317,8 @@ func Open(dir string) (*Sessions, error) {
 			if _, ok := s.led.Cleanup[id]; !ok {
 				continue
 			}
-			marker := filepath.Join(dir, id+".cleanup")
-			aside, err := numberedName(marker + ".ambiguous")
-			if err == nil {
-				err = os.Rename(marker, aside)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("Preserve the cleanup record for %s: %w", id, err)
+			if err := s.preserveMarker(id); err != nil {
+				return nil, err
 			}
 			delete(s.led.Cleanup, id)
 		}
@@ -598,13 +594,13 @@ func decodeLedger(raw []byte, l *ledger) error {
 	return json.Unmarshal(file.Cleanup, &l.Cleanup)
 }
 
-// numberedName returns the first free numbered name for a saved ledger copy.
+// numberedName finds an unused sibling for a recovery record.
 func numberedName(prefix string) (string, error) {
 	for n := 1; ; n++ {
 		aside := fmt.Sprintf("%s-%d", prefix, n)
 		if _, err := os.Lstat(aside); !errors.Is(err, os.ErrNotExist) {
 			if err != nil {
-				return "", err
+				return "", fmt.Errorf("Inspect %s: check access to the sessions directory: %w", aside, err)
 			}
 			continue
 		}
@@ -661,12 +657,17 @@ func (s *Sessions) PendingIn(project string) []string {
 // markPending records that the session's side folder is to be removed, before
 // anything is. A failed write records nothing.
 func (s *Sessions) markPending(id string) error {
+	return s.orderOutput(id, "")
+}
+
+func (s *Sessions) orderOutput(id, generation string) error {
 	s.mu.RLock()
 	sum := s.index[id]
 	s.mu.RUnlock()
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
-	if _, ok := s.led.Cleanup[id]; ok {
+	previous, ordered := s.led.Cleanup[id]
+	if ordered && (generation == "" || generation == previous.OutputGeneration) {
 		return nil
 	}
 	if s.led.Cleanup == nil {
@@ -676,6 +677,7 @@ func (s *Sessions) markPending(id string) error {
 	if !ok {
 		rel = relation{Parent: sum.Parent, Project: sum.Project}
 	}
+	rel.OutputGeneration = generation
 	s.led.Cleanup[id] = rel
 	archive := s.led.Archiving
 	if match := archivePattern.FindStringSubmatch(archive); match != nil && match[1] == id {
@@ -683,7 +685,11 @@ func (s *Sessions) markPending(id string) error {
 	}
 	if err := s.writeLedgerLocked(false); err != nil {
 		s.led.Archiving = archive
-		delete(s.led.Cleanup, id)
+		if ordered {
+			s.led.Cleanup[id] = previous
+		} else {
+			delete(s.led.Cleanup, id)
+		}
 		return err
 	}
 	return nil
@@ -983,6 +989,7 @@ func (s *Sessions) archive(id, aside string) error {
 	}
 	s.led.Archiving = ""
 	if err := s.writeLedgerLocked(false); err != nil {
+		s.led.Archiving = filepath.Base(aside)
 		log.Printf("sessions/%s: %v: the archived transcript keeps its output", id, err)
 	}
 	return nil
@@ -1078,7 +1085,26 @@ func (s *Sessions) Delete(id string) error {
 }
 
 func (s *Sessions) removeOutput(id string) error {
-	if rmErr := s.removeFolder(id); rmErr != nil {
+	s.ledMu.Lock()
+	generation := s.led.Cleanup[id].OutputGeneration
+	s.ledMu.Unlock()
+	absent := false
+	if generation != "" {
+		current, err := outputGeneration(s.filesDir(id), false)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			absent = true
+		case errors.Is(err, errOutputChanged), err == nil && current != generation:
+			return errors.Join(errOutputChanged, s.settle(id, true))
+		case err != nil:
+			return fmt.Errorf("Check the saved output for %s before retrying: %w", id, err)
+		}
+	}
+	var rmErr error
+	if !absent {
+		rmErr = s.removeFolder(id)
+	}
+	if rmErr != nil {
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
 		if err := s.recordFailedRemoval(id); err != nil {
 			log.Printf("sessions/%s: could not record the failed output removal: %v", id, err)

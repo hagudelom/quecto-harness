@@ -1686,8 +1686,9 @@ class HttpApi implements HarnessApi {
     return call<RecoveryItem[]>("/recovery/items");
   }
 
-  async deleteRetained(name: string): Promise<void> {
-    await call<unknown>(`/recovery/items/${encodeURIComponent(name)}`, "DELETE");
+  async deleteRetained(name: string, generation?: string): Promise<void> {
+    const query = generation ? `?generation=${encodeURIComponent(generation)}` : "";
+    await call<unknown>(`/recovery/items/${encodeURIComponent(name)}${query}`, "DELETE");
   }
 
   async unreadableSessions(): Promise<UnreadableSession[]> {

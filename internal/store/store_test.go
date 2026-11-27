@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1151,7 +1152,7 @@ func TestCheckTranscriptsFindsDamageAndRepairedRuns(t *testing.T) {
 			t.Fatalf("Repaired = %v, %v", ids, err)
 		}
 		items, err := s.RecoveryItems()
-		if err != nil || !slices.Contains(items, RecoveryItem{id + ".json", id, "run"}) {
+		if err != nil || !slices.Contains(items, RecoveryItem{Name: id + ".json", ID: id, Kind: "run"}) {
 			t.Fatalf("Recovery = %v, %v", items, err)
 		}
 		s, err = Open(dir)
@@ -1342,7 +1343,7 @@ func TestLostLedgersDoNotApplyAnAmbiguousMarkerToArchivedOutput(t *testing.T) {
 	if err != nil || st.Pending(id) {
 		t.Fatalf("Ambiguous cleanup: %v", err)
 	}
-	if err := st.DeleteRetained(id + ".json.unreadable-1"); err != nil {
+	if err := st.DeleteRetained(id+".json.unreadable-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	st, err = Open(st.dir)
@@ -1379,6 +1380,12 @@ func TestArchiveRetriesThePreviousMarker(t *testing.T) {
 	archive, err := s.ArchiveUnreadable(first)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := s.DeleteRetained(filepath.Base(archive), ""); err == nil || !strings.Contains(err.Error(), marker) {
+		t.Fatalf("Delete with unresolved marker = %v", err)
+	}
+	if _, err := Open(s.dir); err == nil || !strings.Contains(err.Error(), "move "+marker+" aside") {
+		t.Fatalf("Startup with unresolved marker = %v", err)
 	}
 	if _, err := s.ArchiveUnreadable(second); err == nil || !strings.Contains(err.Error(), first) {
 		t.Fatalf("Second archive = %v", err)
@@ -1428,5 +1435,202 @@ func TestNewCleanupSupersedesArchiveOfTheSameSession(t *testing.T) {
 	}
 	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("Output remains", err)
+	}
+}
+
+func TestEmptyLedgerQuarantinesAContradictedMarker(t *testing.T) {
+	dir := t.TempDir()
+	id, parent := NewID(), NewID()
+	path := filepath.Join(dir, ledgerFile)
+	put := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(path, "{}")
+	put(path+".backup", fmt.Sprintf(`{"parents":{"%s":{"parent":"%s"}},"cleanup":{"%s":{"parent":"%s"}}}`, id, parent, id, parent))
+	put(filepath.Join(dir, id+".cleanup"), fmt.Sprintf(`{"id":"%s"}`, id))
+	put(filepath.Join(dir, id+".json"), "{")
+	if err := os.Mkdir(filepath.Join(dir, id+".files"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.RecoveryItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{id + ".cleanup.ambiguous-1", ledgerFile + ".backup.divergent-1"} {
+		if !slices.Contains(items, RecoveryItem{Name: name, Kind: "record"}) {
+			t.Fatalf("Missing %s in %v", name, items)
+		}
+	}
+	for _, p := range []string{path, path + ".backup", filepath.Join(dir, id+".json")} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, id+".files")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchiveDeletionWaitsForBothLedgerCopies(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := os.WriteFile(s.path(id), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s.filesDir(id), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.markPending(id); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(s.dir, id+".cleanup")
+	if err := os.Mkdir(marker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	block := filepath.Join(marker, "occupied")
+	if err := os.WriteFile(block, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.ArchiveUnreadable(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(path)
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	primary := filepath.Join(s.dir, ledgerFile)
+	if err := os.Rename(primary, primary+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(primary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRetained(name, ""); err == nil {
+		t.Fatal("Deleted archive before saving the ledger")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(primary); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(primary+".saved", primary); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRetained(name, ""); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Pending(id) {
+		t.Fatal("Archive deletion rearmed cleanup")
+	}
+	if _, err := os.Stat(s.filesDir(id)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetainedOutputGenerationPersistsAcrossOpen(t *testing.T) {
+	dir := t.TempDir()
+	id := NewID()
+	if err := os.Mkdir(filepath.Join(dir, id+".files"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var generation string
+	for range 2 {
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := s.RecoveryItems()
+		if err != nil || len(items) != 1 || items[0].Kind != "output" || items[0].Generation == "" {
+			t.Fatalf("Items = %v, %v", items, err)
+		}
+		if generation != "" && generation != items[0].Generation {
+			t.Fatal("Output generation changed on reopen")
+		}
+		generation = items[0].Generation
+	}
+}
+
+func TestDivergentLedgerIsPreservedOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ledgerFile)
+	raw := []byte(fmt.Sprintf(`{"cleanup":["%s"]}`, NewID()))
+	for range 2 {
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+".backup", raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(path + ".backup.divergent-1"); err != nil || !bytes.Equal(raw, data) {
+		t.Fatalf("Recovery copy = %s, %v", data, err)
+	}
+	if _, err := os.Lstat(path + ".backup.divergent-2"); !os.IsNotExist(err) {
+		t.Fatalf("Duplicate recovery copy: %v", err)
+	}
+}
+
+func TestNumberedRecordNamesThePathToRepair(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(file, "record")
+	if _, err := numberedName(prefix); err == nil || !strings.Contains(err.Error(), prefix+"-1") || !strings.Contains(err.Error(), "check access") {
+		t.Fatalf("Repair instructions = %v", err)
+	}
+}
+
+func TestPendingOutputConfirmationCannotRemoveAReplacement(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	path := s.filesDir(id)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.RecoveryItems()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("Recovery = %v, %v", items, err)
+	}
+	if err := s.orderOutput(id, items[0].Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(s.dir)
+	if err != nil || s.Pending(id) {
+		t.Fatalf("Pending after replacement: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
 	}
 }
