@@ -301,6 +301,13 @@
     return (stored?.tools ?? []).map((t) => ({ name: t, description: "" }));
   });
 
+  /** The offered tools, and those of them that run without asking. Before any
+      list is known, the saved allowlist stands in for both. */
+  const offeredNames = $derived(
+    tools.length ? tools.map((t) => t.name).filter(offered) : (draft?.allow ?? []).filter(offered),
+  );
+  const unasked = $derived(offeredNames.filter((t) => draft?.allow.includes(t)).length);
+
   /** The word on a server's row, for the states worth reading at a glance. */
   function railWord(s: McpServer): string {
     if (!s.enabled) return "Off";
@@ -615,7 +622,7 @@
             <div class="flex items-center justify-between gap-4">
               <h4 class="field-head">Tools</h4>
               <span class="text-[12px] text-muted">
-                {draft.allow.length} of {tools.length || draft.allow.length} run without asking
+                {unasked} of {offeredNames.length} offered run without asking
               </span>
             </div>
             <span class="text-[11.5px] text-muted">
