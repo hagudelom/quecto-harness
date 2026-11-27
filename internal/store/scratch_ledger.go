@@ -269,7 +269,16 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (don
 		}
 		return false, nil
 	}
-	err = purge(aside, owner.ID)
+	var check func(*os.Root) error
+	if order.Reason == RemoveCopied {
+		check = func(root *os.Root) error {
+			if err := checkCopy(root, order.To); err != nil {
+				return fmt.Errorf("files kept in %s: %v", aside, err)
+			}
+			return nil
+		}
+	}
+	err = purge(aside, owner.ID, check)
 	if errors.Is(err, errNotTheFolder) {
 		l.Withdraw(owner.Folder)
 		return true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)

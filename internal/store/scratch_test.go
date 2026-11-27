@@ -340,7 +340,7 @@ func TestPurgeDoesNotFollowALinkOut(t *testing.T) {
 	if err := os.Symlink(dir, aside); err != nil {
 		t.Fatal(err)
 	}
-	if err := purge(aside, FileID(info)); err == nil {
+	if err := purge(aside, FileID(info), nil); err == nil {
 		t.Error("a link out of the root was purged")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
@@ -441,5 +441,75 @@ func TestRemovalsOfOneLedgerTakeTurns(t *testing.T) {
 	l.mu.Unlock()
 	if err := <-done; err != nil {
 		t.Errorf("the removal that waited failed: %v", err)
+	}
+}
+
+func TestResumedCopyRemovalChecksRemainingFiles(t *testing.T) {
+	for _, destination := range []string{"matching", "edited", "unknown"} {
+		t.Run(destination, func(t *testing.T) {
+			root, dst := t.TempDir(), t.TempDir()
+			ledger := NewScratchLedger(t.TempDir(), root, "store")
+			dir, err := MintScratch(root, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "note"), "original")
+			writeFile(t, filepath.Join(dst, "note"), "original")
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.Own(dir, "session", info); err != nil {
+				t.Fatal(err)
+			}
+			to := dst
+			if destination == "unknown" {
+				to = ""
+			}
+			if err := ledger.Order(dir, "session", RemoveCopied, to, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			_, order, err := ledger.bound(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			order.Aside = removalPrefix + "aaaaaaaaaaaa"
+			if err := writeJSON(ledger.orderPath(dir), order); err != nil {
+				t.Fatal(err)
+			}
+			aside := filepath.Join(root, order.Aside)
+			if err := os.Rename(dir, aside); err != nil {
+				t.Fatal(err)
+			}
+			if destination == "edited" {
+				writeFile(t, filepath.Join(dst, "note"), "changed")
+			}
+			err = ledger.Remove(dir, time.Now().AddDate(1, 0, 0))
+			if destination == "matching" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(aside); !os.IsNotExist(err) {
+					t.Fatalf("Aside remains: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), aside) {
+				t.Errorf("Missing retained path in error: %v", err)
+			}
+			if got, err := os.ReadFile(filepath.Join(aside, "note")); err != nil || string(got) != "original" {
+				t.Fatalf("Original = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCopyRequiresItsEmptyDirectories(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := sameCopy(src, dst); err == nil {
+		t.Fatal("A missing empty directory matched")
 	}
 }

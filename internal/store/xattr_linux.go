@@ -1,7 +1,6 @@
 package store
 
 import (
-	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -20,6 +19,5 @@ func flistxattr(fd uintptr, buf []byte) (int, error) {
 	return int(n), nil
 }
 
-// systemAttr reports whether name is a security label, which the system puts
-// on the copy as well.
-func systemAttr(name string) bool { return strings.HasPrefix(name, "security.") }
+// Security attributes can differ between the source and the new inode.
+func systemAttr(string) bool { return false }

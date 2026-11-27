@@ -99,7 +99,7 @@ func RemoveAside(root, dir, id, aside string) error {
 	if err := os.Rename(dir, path); err != nil {
 		return err
 	}
-	err := purge(path, id)
+	err := purge(path, id, nil)
 	if errors.Is(err, errNotTheFolder) {
 		// It stays aside, out of the sweep's reach, rather than go back under a
 		// name something else may hold by now.
@@ -123,7 +123,7 @@ var errNotTheFolder = errors.New("the folder is not the one to remove")
 // which refuses a link that leads out of the parent, and what is removed is
 // reached through the open folder, so a swap of the name meanwhile changes
 // nothing. The last step removes the name only if it is an empty folder.
-func purge(path, id string) error {
+func purge(path, id string, check func(*os.Root) error) error {
 	parent, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -160,6 +160,12 @@ func purge(path, id string) error {
 	if !entry.IsDir() || !os.SameFile(entry, info) {
 		r.Close()
 		return errNotTheFolder
+	}
+	if check != nil {
+		if err := check(r); err != nil {
+			r.Close()
+			return err
+		}
 	}
 	entries, err := fs.ReadDir(r.FS(), ".")
 	if err == nil {
@@ -221,24 +227,46 @@ func newest(dir string) (time.Time, bool) {
 // sameCopy checks that every file under src is in dst at the same path with
 // the same bytes, and that src holds nothing but folders and files.
 func sameCopy(src, dst string) error {
-	if dst == "" {
-		return errors.New("the removal order does not name where the files went")
-	}
 	from, err := os.OpenRoot(src)
 	if err != nil {
 		return err
 	}
 	defer from.Close()
+	return checkCopy(from, dst)
+}
+
+func checkCopy(from *os.Root, dst string) error {
+	if dst == "" {
+		return errors.New("the removal order does not name where the files went")
+	}
 	to, err := os.OpenRoot(dst)
 	if err != nil {
 		return err
 	}
 	defer to.Close()
+	source, err := from.Stat(".")
+	if err != nil {
+		return err
+	}
+	target, err := to.Stat(".")
+	if err != nil {
+		return err
+	}
+	if os.SameFile(source, target) {
+		return errors.New("the copy refers to the source folder")
+	}
 	return fs.WalkDir(from.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
 		case d.IsDir():
+			info, err := to.Lstat(rel)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() || directoryAttrs(from, rel) {
+				return fmt.Errorf("%s does not match its directory copy", rel)
+			}
 			return nil
 		case !d.Type().IsRegular():
 			return fmt.Errorf("%s is not a file the copy took", rel)
@@ -248,6 +276,16 @@ func sameCopy(src, dst string) error {
 		}
 		return nil
 	})
+}
+
+// directoryAttrs reports metadata that creating the destination directory leaves behind.
+func directoryAttrs(root *os.Root, rel string) bool {
+	f, err := root.Open(rel)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	return hasAttrs(f)
 }
 
 // sameFile reports whether rel is a regular file in both roots with the same
@@ -357,6 +395,9 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	entries := 0
 	err = fs.WalkDir(from.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if rel == "." {
+			if err == nil && directoryAttrs(from, rel) {
+				c.Attrs++
+			}
 			return err
 		}
 		if err != nil {
@@ -378,6 +419,9 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 			c.Dependencies++
 			return fs.SkipDir
 		case d.IsDir():
+			if directoryAttrs(from, rel) {
+				c.Attrs++
+			}
 			perm := fs.FileMode(0o700)
 			if info, err := d.Info(); err == nil {
 				perm = info.Mode().Perm() | 0o700
