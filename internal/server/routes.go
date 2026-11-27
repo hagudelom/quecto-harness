@@ -793,8 +793,8 @@ func (s *Server) putEffort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "effort": body.Effort})
 }
 
-// deleteSession removes a session. A body naming kept, the folder the person
-// was told stays on disk, makes the delete refuse with 409 when that changed.
+// deleteSession removes a session. A body carries kept and carry_token from
+// the preview the person saw, and the delete answers 409 when either changed.
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.session(w, r)
 	if !ok {

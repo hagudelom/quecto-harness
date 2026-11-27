@@ -923,11 +923,9 @@ var ErrKeptChanged = errors.New("The files this deletion leaves on disk have cha
 // record allows, the scratch folder it worked in.
 func (e *Engine) Delete(id string) error { return e.delete(id, nil) }
 
-// DeleteKeeping is Delete for a person told that kept stays on disk, empty
-// for none. It is refused with ErrKeptChanged when that is no longer so.
-func (e *Engine) DeleteKeeping(id, kept string) error { return e.DeleteConfirmed(id, kept, "") }
-
-// DeleteConfirmed deletes after the person has seen the retained folder and copy remnants.
+// DeleteConfirmed deletes after the person has seen what stays on disk. kept
+// and token are the Kept and Token of the PreviewDelete they saw, the token
+// empty only when it was; any change since is refused with ErrKeptChanged.
 func (e *Engine) DeleteConfirmed(id, kept, token string) error {
 	return e.delete(id, &DeletionPreview{Kept: kept, Token: token})
 }

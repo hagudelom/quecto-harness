@@ -166,7 +166,7 @@ func TestDeleteWithFolderConsentWaitsForTheInterruptedDestination(t *testing.T) 
 			}
 			writeText(t, filepath.Join(h.project, "new.txt"), "replacement")
 		}
-		if err := e.DeleteKeeping(s.ID, dir); !errors.Is(err, ErrKeptChanged) {
+		if err := e.DeleteConfirmed(s.ID, dir, ""); !errors.Is(err, ErrKeptChanged) {
 			t.Fatalf("Missing copy confirmation: %v", err)
 		}
 		if _, err := os.Stat(e.scratchLedger().Temps(dir)); err != nil {
@@ -292,7 +292,7 @@ func TestDeletePreviewListsPartialsBeforeAndAfterRetry(t *testing.T) {
 	}
 	p := preview(h.engine)
 	assertScratchNote(t, left[0], "ne")
-	if err := h.engine.DeleteKeeping(s.ID, p.Kept); !errors.Is(err, ErrKeptChanged) {
+	if err := h.engine.DeleteConfirmed(s.ID, p.Kept, ""); !errors.Is(err, ErrKeptChanged) {
 		t.Fatalf("Delete without names: %v", err)
 	}
 	if !h.engine.carry(s) {

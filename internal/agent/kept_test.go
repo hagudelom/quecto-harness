@@ -117,10 +117,10 @@ func TestADeleteKeepsTheFolderItWasToldStays(t *testing.T) {
 		}
 		if restored {
 			os.WriteFile(owner, record, 0o600)
-			if err := h.engine.DeleteKeeping(s.ID, told); !errors.Is(err, ErrKeptChanged) {
+			if err := h.engine.DeleteConfirmed(s.ID, told, ""); !errors.Is(err, ErrKeptChanged) {
 				t.Errorf("restored: delete = %v, want ErrKeptChanged", err)
 			}
-		} else if err := h.engine.DeleteKeeping(s.ID, told); err != nil {
+		} else if err := h.engine.DeleteConfirmed(s.ID, told, ""); err != nil {
 			t.Fatal(err)
 		}
 		h.engine.sweepOnce(time.Now().AddDate(1, 0, 0))
@@ -160,7 +160,7 @@ func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
 	if err != nil || told != dir {
 		t.Fatalf("kept with a run unread = %q, %v, want %s", told, err, dir)
 	}
-	if err := e.DeleteKeeping(s.ID, told); err != nil {
+	if err := e.DeleteConfirmed(s.ID, told, ""); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(file, record, 0o600)
@@ -175,7 +175,7 @@ func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
 	if got, err := e.Kept(run.ID); err != nil || got != "" {
 		t.Errorf("kept for the run = %q, %v, want none", got, err)
 	}
-	if err := e.DeleteKeeping(run.ID, ""); err != nil {
+	if err := e.DeleteConfirmed(run.ID, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	e.sweepOnce(time.Now())
@@ -218,10 +218,10 @@ func TestConfirmedDeleteKeepsTheFolderLeftByAMove(t *testing.T) {
 			if kept, err := e.Kept(s.ID); err != nil || kept != from {
 				t.Fatalf("Kept folder = %q, %v", kept, err)
 			}
-			if err := e.DeleteKeeping(s.ID, ""); !errors.Is(err, ErrKeptChanged) {
+			if err := e.DeleteConfirmed(s.ID, "", ""); !errors.Is(err, ErrKeptChanged) {
 				t.Fatalf("Stale confirmation = %v", err)
 			}
-			if err := e.DeleteKeeping(s.ID, from); err != nil {
+			if err := e.DeleteConfirmed(s.ID, from, ""); err != nil {
 				t.Fatal(err)
 			}
 			order := filepath.Join(h.paths.Home, "scratch-owners", filepath.Base(from)+".remove.json")
@@ -244,7 +244,7 @@ func TestStaleConfirmationLeavesTheInterruptedCopyAlone(t *testing.T) {
 	h := scratchHarness(t)
 	s, dir, left := cutOffCopy(t, h)
 	e := h.reopen(t)
-	if err := e.DeleteKeeping(s.ID, "obsolete"); !errors.Is(err, ErrKeptChanged) {
+	if err := e.DeleteConfirmed(s.ID, "obsolete", ""); !errors.Is(err, ErrKeptChanged) {
 		t.Fatal(err)
 	}
 	for _, path := range left {
@@ -278,13 +278,13 @@ func TestOrphanedRunsShareTheirLaunchersFolder(t *testing.T) {
 	if kept, err := e.Kept(ids[0]); err != nil || kept != dir {
 		t.Fatalf("First run would keep %q, %v", kept, err)
 	}
-	if err := e.DeleteKeeping(ids[0], dir); err != nil {
+	if err := e.DeleteConfirmed(ids[0], dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := e.Kept(ids[1]); err != nil || kept != "" {
 		t.Fatalf("Last run would keep %q, %v", kept, err)
 	}
-	if err := e.DeleteKeeping(ids[1], ""); err != nil {
+	if err := e.DeleteConfirmed(ids[1], "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
