@@ -120,3 +120,32 @@ func TestCarryRemovesTheTempsOfACopyCutShort(t *testing.T) {
 		}
 	}
 }
+
+func TestCarryKeepsAnEditedPartialCopy(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	name := "notes.txt"
+	writeFile(t, filepath.Join(src, name), "original text")
+	path := filepath.Join(dst, name)
+	writeFile(t, path, "orig")
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := json.Marshal(tempEntry{Name: name, ID: FileID(info), Partial: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	temps := filepath.Join(t.TempDir(), "carry.log")
+	if err := os.WriteFile(temps, append(entry, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "my edit")
+	result := carryWith(t, src, dst, temps)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.There != 1 || string(got) != "my edit" {
+		t.Fatalf("Destination = %q, copy = %+v", got, result)
+	}
+}

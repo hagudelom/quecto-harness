@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -244,7 +245,7 @@ func CarryScratch(src, dst string) (Carried, error) {
 // cleared first.
 func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 	var c Carried
-	if err := clearTemps(to, temps); err != nil {
+	if err := clearTemps(from, to, temps); err != nil {
 		return c, fmt.Errorf("remove what an earlier copy left: %w", err)
 	}
 	log, err := openTemps(temps)
@@ -311,7 +312,7 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		if err == nil {
 			// The names each file used are gone by now unless a removal
 			// failed, which keeps the list for the next copy.
-			err = clearTemps(to, temps)
+			err = clearTemps(from, to, temps)
 		}
 	}
 	return c, err
@@ -363,7 +364,7 @@ func (l *tempLog) add(e tempEntry) error {
 // with the identity recorded, and then the list. A name with another
 // identity, or a final name marked done, is left. A removal that fails keeps
 // the list for a later try.
-func clearTemps(to *os.Root, path string) error {
+func clearTemps(from, to *os.Root, path string) error {
 	if path == "" {
 		return nil
 	}
@@ -406,6 +407,9 @@ func clearTemps(to *os.Root, path string) error {
 		if !info.Mode().IsRegular() || FileID(info) != e.ID {
 			continue
 		}
+		if e.Partial && !matchesCopyPrefix(from, to, e.Name, info) {
+			continue
+		}
 		if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failed = err
 		}
@@ -417,6 +421,40 @@ func clearTemps(to *os.Root, path string) error {
 		return err
 	}
 	return nil
+}
+
+// A partial file may have been edited in place since the copy stopped.
+// Only discard it if all its bytes can be recovered from the source.
+func matchesCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) bool {
+	if partial.Size() > carryFile {
+		return false
+	}
+	prefix := func(root *os.Root, expected os.FileInfo) ([]byte, bool) {
+		info, err := root.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, false
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return nil, false
+		}
+		defer f.Close()
+		info, err = f.Stat()
+		if err != nil || !info.Mode().IsRegular() || (expected != nil && !os.SameFile(info, expected)) {
+			return nil, false
+		}
+		h := sha256.New()
+		_, err = io.CopyN(h, f, partial.Size())
+		return h.Sum(nil), err == nil
+	}
+	source, ok := prefix(from, nil)
+	if !ok {
+		return false
+	}
+	dest, ok := prefix(to, partial)
+	now, err := to.Lstat(name)
+	return ok && bytes.Equal(source, dest) && err == nil && os.SameFile(partial, now) &&
+		partial.Size() == now.Size() && partial.ModTime().Equal(now.ModTime())
 }
 
 // errTooLarge is a file past what is left of the copy limits.
