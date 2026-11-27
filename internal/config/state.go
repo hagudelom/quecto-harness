@@ -8,9 +8,8 @@ import (
 	"strings"
 )
 
-// ErrStateOverlap is a project that holds the harness's own state folder or
-// lies inside it. Every way of reading a project would then reach the token,
-// the allowlist and the sessions, so nothing works on such a project.
+// ErrStateOverlap is a project inside the harness state folder, or a
+// repository that holds it, which Git is not run on.
 var ErrStateOverlap = errors.New("the project overlaps the harness state folder")
 
 // overlapError says which way a project overlaps the state folder, and is
@@ -21,13 +20,11 @@ func (e overlapError) Error() string        { return e.msg }
 func (e overlapError) Is(target error) bool { return target == ErrStateOverlap }
 
 // CheckProject refuses a project inside the state folder. A project that
-// holds it, such as the home folder, is allowed: the file tools never reach
-// the state, and Git is checked apart by CheckRepo. A
-// folder that cannot be resolved is an error of its own, since it proves
-// nothing either way.
+// holds it is allowed, since the file tools never reach the state. A folder
+// that cannot be resolved is an error.
 func (s *Store) CheckProject(dir string) error {
 	home := s.paths.Home
-	in, err := under(dir, home)
+	in, err := Under(dir, home)
 	if err != nil {
 		return fmt.Errorf("Check %s against the harness state folder: %w", dir, err)
 	}
@@ -37,11 +34,9 @@ func (s *Store) CheckProject(dir string) error {
 	return nil
 }
 
-// CheckRepo refuses a repository folder that overlaps the state folder
-// either way. A stash, a discard or a branch switch reaches the whole tree,
-// and the harness reaches its state by the path it was given, so a tree
-// holding any name that path goes through, a link or a folder, could cut it
-// off.
+// CheckRepo refuses Git on a repository that holds the state folder, or any
+// folder or link on the way to it, since a stash, discard or branch switch
+// reaches the whole tree. It also applies CheckProject.
 func (s *Store) CheckRepo(dir string) error {
 	home := s.paths.Home
 	dirs, err := usedDirs(home)
@@ -49,7 +44,7 @@ func (s *Store) CheckRepo(dir string) error {
 		return fmt.Errorf("Check %s against the harness state folder: %w", dir, err)
 	}
 	for _, d := range dirs {
-		in, err := under(d, dir)
+		in, err := Under(d, dir)
 		if err != nil {
 			return fmt.Errorf("Check %s against the harness state folder: %w", dir, err)
 		}
@@ -63,7 +58,7 @@ func (s *Store) CheckRepo(dir string) error {
 // InState reports whether a path, its links followed, lands in the state
 // folder. A path that cannot be resolved is an error.
 func (s *Store) InState(path string) (bool, error) {
-	return under(path, s.paths.Home)
+	return Under(path, s.paths.Home)
 }
 
 // usedDirs lists the folders whose entries reaching path goes through, the
@@ -118,14 +113,10 @@ func usedDirs(path string) ([]string, error) {
 	return out, nil
 }
 
-// Under reports whether path, its links followed, is dir or lies inside it,
-// comparing folders by identity.
-func Under(path, dir string) (bool, error) { return under(path, dir) }
-
-// under reports whether path, its links followed, is dir or lies inside it.
+// Under reports whether path, its links followed, is dir or lies inside it.
 // Folders are compared by identity rather than by name, so a volume that
 // ignores case, or a second name for the same folder, cannot hide a match.
-func under(path, dir string) (bool, error) {
+func Under(path, dir string) (bool, error) {
 	realPath, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return false, err
