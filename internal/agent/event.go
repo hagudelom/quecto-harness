@@ -21,8 +21,8 @@ type Publisher interface {
 	Publish(sessionID string, ev Event)
 }
 
-// Dropper is a Publisher that keeps state for each session, let go of when a
-// session is deleted.
+// Dropper is implemented by a publisher that keeps state for each session.
+// Drop lets go of that state once the session is deleted.
 type Dropper interface {
 	Drop(sessionID string)
 }

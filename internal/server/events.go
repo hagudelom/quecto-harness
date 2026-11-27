@@ -48,10 +48,9 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, agent.ErrNotFound.Error())
 		return
 	}
-	// A deleted session has nothing more to say. 204 is the answer that stops
-	// an event source from reconnecting. A session counts when it is live or
-	// on the index, asked without loading it, so a stale tab keeps nothing
-	// alive for an id that is gone; the hub answers for a delete under way.
+	// A deleted session answers 204, which stops an event source reconnecting.
+	// Existence is asked without loading the session; the hub answers for a
+	// delete under way.
 	if !s.engine.IsLive(session) && !s.store.Has(session) {
 		w.WriteHeader(http.StatusNoContent)
 		return

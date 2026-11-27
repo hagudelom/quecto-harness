@@ -339,10 +339,8 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "No project at that path: it may have been removed already")
 		return
 	}
-	// A project that is gone has no conversations, so its sessions go with it.
-	// A running one is left alone and reported rather than killed underfoot.
-	// A session that could not be deleted for any other reason keeps the
-	// project, so the removal can be tried again.
+	// The project's sessions go with it. A running one is kept and reported;
+	// one that fails for another reason keeps the project for a retry.
 	removed, busy := 0, 0
 	for _, sum := range s.store.List(project) {
 		err := s.engine.Delete(sum.ID)
