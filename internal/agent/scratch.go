@@ -715,12 +715,17 @@ func (e *Engine) carry(s *Session) bool {
 	return true
 }
 
-// forgetCarry releases the names retained until the copy result or deletion is on disk.
+// forgetCarry releases the names retained until the copy result or deletion
+// is on disk. A record that cannot be read is kept for the person to check.
 func (e *Engine) forgetCarry(from string) {
 	if from == "" {
 		return
 	}
 	path := e.scratchLedger().Temps(from)
+	if _, err := store.InspectCarry(nil, nil, path); errors.Is(err, store.ErrCarryRecord) {
+		log.Printf("The copy record %s is kept: %v", path, err)
+		return
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("Could not remove the copy record %s: %v", path, err)
 	}
@@ -734,6 +739,8 @@ type CarryNotice struct {
 	Count         int      `json:"count"`
 	Unavailable   bool     `json:"unavailable,omitempty"`
 	Recovery      string   `json:"recovery,omitempty"`
+	Record        string   `json:"record,omitempty"`
+	Unreadable    bool     `json:"unreadable,omitempty"`
 }
 
 type DeletionPreview struct {
@@ -788,16 +795,22 @@ func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 			}
 		}
 	} else {
-		if _, err := os.Lstat(temps); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, nil
-			}
-			return nil, err
+		_, err := os.Lstat(temps)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
 		}
-		names, err := checkPendingCarry(from, to, temps, clean)
+		var names []string
+		if err == nil {
+			names, err = checkPendingCarry(from, to, temps, clean)
+		} else {
+			err = fmt.Errorf("%w: %w", store.ErrCarryRecord, err)
+		}
 		if errors.Is(err, store.ErrCarryDestination) {
 			n.Unavailable = true
 			names, err = store.InspectCarry(nil, nil, temps)
+		}
+		if errors.Is(err, store.ErrCarryRecord) {
+			return &CarryNotice{Destination: to.path, DestinationID: to.id, Record: temps, Unreadable: true}, nil
 		}
 		if err != nil {
 			return nil, err
@@ -856,6 +869,12 @@ func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
 		}
 		if told != nil && notice.token() != told.Token {
 			return ErrKeptChanged
+		}
+		if notice != nil && notice.Unreadable {
+			if told == nil {
+				return fmt.Errorf("The record of an interrupted copy, %s, could not be read. Check its permissions, or delete this conversation on its own to keep the record", notice.Record)
+			}
+			return nil
 		}
 		if notice != nil && (clean || notice.Unavailable) {
 			data, err := json.MarshalIndent(notice, "", "  ")

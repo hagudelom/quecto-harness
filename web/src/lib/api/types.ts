@@ -40,7 +40,16 @@ export interface DeletionPreview {
   kept: string;
   /** kept goes once every session file can be read. */
   deferred?: boolean;
-  carry?: { destination: string; count: number; names?: string[]; unavailable?: boolean; recovery?: string };
+  carry?: {
+    destination: string;
+    count: number;
+    names?: string[];
+    unavailable?: boolean;
+    recovery?: string;
+    /** The copy's record, which could not be read and is kept. */
+    record?: string;
+    unreadable?: boolean;
+  };
   carry_token?: string;
 }
 

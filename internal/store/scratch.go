@@ -526,6 +526,9 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 // ErrCarryDestination marks a read failure in the destination of an interrupted copy.
 var ErrCarryDestination = errors.New("could not read the copy destination")
 
+// ErrCarryRecord marks a copy's list of names that could not be read.
+var ErrCarryRecord = errors.New("could not read the copy record")
+
 // InspectCarry lists unresolved names without changing the journal or its files.
 // With the destination unavailable, every outstanding name is reported.
 func InspectCarry(from, to *os.Root, path string) ([]string, error) {
@@ -541,7 +544,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrCarryRecord, err)
 	}
 	var entries []tempEntry
 	done := map[string]bool{}
@@ -560,7 +563,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w %s: %w", ErrCarryRecord, path, err)
 	}
 	var kept []string
 	for _, e := range entries {

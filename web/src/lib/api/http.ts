@@ -1721,7 +1721,8 @@ class HttpApi implements HarnessApi {
   async previewDelete(id: string): Promise<DeletionPreview> {
     const wire = await call<DeletionPreview>(`/sessions/${encodeURIComponent(id)}/kept`);
     if (typeof wire.kept !== "string") throw new Error("The harness did not identify which folder stays on disk");
-    if (wire.carry && (!wire.carry_token || !wire.carry.destination || !(wire.carry.count > 0))) {
+    const counted = wire.carry?.unreadable ? !!wire.carry.record : (wire.carry?.count ?? 0) > 0;
+    if (wire.carry && (!wire.carry_token || !wire.carry.destination || !counted)) {
       throw new Error("The harness did not identify the interrupted copy");
     }
     return wire;

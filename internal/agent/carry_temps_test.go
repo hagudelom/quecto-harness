@@ -316,11 +316,8 @@ func TestUnreadableCopyRecordLeavesDeletionRetryable(t *testing.T) {
 	if err := os.Mkdir(journal, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, previewErr := h.engine.PreviewDelete(s.ID)
-	for _, err := range []error{previewErr, h.engine.Delete(s.ID)} {
-		if err == nil || !strings.HasPrefix(err.Error(), "Could not") || strings.Count(err.Error(), journal) != 1 {
-			t.Fatalf("Copy error = %v", err)
-		}
+	if err := h.engine.Delete(s.ID); err == nil || strings.Count(err.Error(), journal) != 1 || strings.Contains(err.Error(), "destination") {
+		t.Fatalf("Copy error = %v, want it to name the record", err)
 	}
 	assertScratchNote(t, left[0], "ne")
 	if err := os.Remove(journal); err != nil {
@@ -448,4 +445,37 @@ func TestDeleteWithUnreadableSourceKeepsThePartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
+}
+
+// A confirmed delete of a conversation whose copy record cannot be read goes
+// ahead, keeping the record and the folder the copy came from.
+func TestAnUnreadableCopyRecordIsKeptByAConfirmedDelete(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	journal := h.engine.scratchLedger().Temps(dir)
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(journal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := h.engine.PreviewDelete(s.ID)
+	if err != nil || p.Kept != dir || p.Carry == nil || !p.Carry.Unreadable || p.Carry.Record != journal || p.Token == "" {
+		t.Fatalf("preview = %+v, carry = %+v, %v", p, p.Carry, err)
+	}
+	if err := h.engine.DeleteConfirmed(s.ID, DeletionPreview{Kept: p.Kept}); !errors.Is(err, ErrKeptChanged) {
+		t.Fatalf("a delete not told of the record = %v, want ErrKeptChanged", err)
+	}
+	if err := h.engine.DeleteConfirmed(s.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.Get(s.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the session after the delete = %v", err)
+	}
+	for _, path := range []string{journal, filepath.Join(dir, "new.txt")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s went with the delete: %v", path, err)
+		}
+	}
+	assertScratchNote(t, left[0], "ne")
 }
