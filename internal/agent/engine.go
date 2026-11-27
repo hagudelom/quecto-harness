@@ -1060,17 +1060,18 @@ const drainTimeout = 10 * time.Second
 // The launcher comes first in what it returns.
 func (e *Engine) reserve(s *Session) ([]*Session, error) {
 	// A run only on disk is loaded, so its one instance is what is reserved.
+	// One whose file cannot be read refuses the delete by name.
 	var kids []*Session
-	for _, sum := range e.store.Children(s.ID) {
+	for _, id := range e.store.Family(s.ID) {
 		// A run with output left behind is finished first, or its launcher
 		// would go while the run still waits on a fix.
-		if e.store.Pending(sum.ID) {
-			if err := e.store.Delete(sum.ID); err != nil {
+		if e.store.Pending(id) {
+			if err := e.store.Delete(id); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		kid, err := e.Get(sum.ID)
+		kid, err := e.Get(id)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}

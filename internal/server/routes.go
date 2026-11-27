@@ -350,7 +350,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrStillRunning):
 			busy++
 		case errors.Is(err, agent.ErrNotFound):
-		case errors.Is(err, store.ErrLeftBehind):
+		case errors.Is(err, store.ErrLeftBehind), errors.Is(err, store.ErrUnreadable):
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		default:
@@ -759,7 +759,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrStillRunning), errors.Is(err, agent.ErrNotFound):
 		writeEngineError(w, err)
 		return
-	case errors.Is(err, store.ErrLeftBehind):
+	case errors.Is(err, store.ErrLeftBehind), errors.Is(err, store.ErrUnreadable):
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	default:

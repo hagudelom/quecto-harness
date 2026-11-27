@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,10 @@ var ErrNotFound = errors.New("No session with that id")
 // folder. The folder is removed again by a later delete or the next start.
 var ErrLeftBehind = errors.New("session folder left behind")
 
+// ErrUnreadable marks a session file that cannot be read or does not hold the
+// session its name gives.
+var ErrUnreadable = errors.New("session file unreadable")
+
 // fileError is a failure the person clears by fixing a file. Kind is the
 // sentinel it matches; the message names the file and what to do.
 type fileError struct {
@@ -42,10 +47,18 @@ func (e *fileError) Is(target error) bool { return target == e.kind }
 // never reads it as one.
 const ledgerFile = "ledger.json"
 
-// ledger is what the session files alone cannot record. Cleanup holds the
-// sessions whose side folder a delete could not remove.
+// ledger is what the session files alone cannot record. Parents holds each
+// subagent run's launcher as last read from its file, so a run whose file
+// turns unreadable is still known. Cleanup holds the sessions whose side
+// folder a delete could not remove.
 type ledger struct {
-	Cleanup []string `json:"cleanup,omitempty"`
+	Parents map[string]relation `json:"parents,omitempty"`
+	Cleanup []string            `json:"cleanup,omitempty"`
+}
+
+type relation struct {
+	Parent  string `json:"parent"`
+	Project string `json:"project"`
 }
 
 // Entry is one row of a session. Kind drives rendering; InContext drives what
@@ -282,19 +295,24 @@ func Open(dir string) (*Sessions, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
 	}
+	s.led = readLedger(filepath.Join(dir, ledgerFile))
+	parents := map[string]relation{}
 	for _, e := range entries {
 		if e.IsDir() || !namePattern.MatchString(e.Name()) {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
+		id := strings.TrimSuffix(e.Name(), ".json")
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
+			keepRelation(parents, s.led.Parents, id)
 			continue
 		}
 		var sess Session
 		if err := json.Unmarshal(raw, &sess); err != nil {
 			log.Printf("sessions/%s: %v: the file is skipped", e.Name(), err)
+			keepRelation(parents, s.led.Parents, id)
 			continue
 		}
 		if sess.ID == "" {
@@ -302,13 +320,85 @@ func Open(dir string) (*Sessions, error) {
 		}
 		if sess.ID+".json" != e.Name() {
 			log.Printf("sessions/%s: the file names session %q: the file is skipped", e.Name(), sess.ID)
+			keepRelation(parents, s.led.Parents, id)
 			continue
 		}
 		s.index[sess.ID] = summarise(&sess, int64(len(raw)))
+		if sess.Parent != "" {
+			parents[sess.ID] = relation{Parent: sess.Parent, Project: sess.Project}
+		}
 	}
-	s.led = readLedger(filepath.Join(dir, ledgerFile))
+	// A relation is kept for a file read now or one that could not be, and
+	// dropped for a file that is gone.
+	if !maps.Equal(parents, s.led.Parents) {
+		s.led.Parents = parents
+		if err := s.writeLedgerLocked(); err != nil {
+			log.Printf("sessions/%s: %v", ledgerFile, err)
+		}
+	}
 	s.retryCleanup("")
 	return s, nil
+}
+
+// keepRelation carries a run's recorded launcher over when its file cannot be
+// read, since the file no longer says.
+func keepRelation(into, from map[string]relation, id string) {
+	if r, ok := from[id]; ok {
+		into[id] = r
+	}
+}
+
+// Family returns every run known to belong to a launcher: those indexed and
+// those whose file could not be read since their launcher was recorded.
+func (s *Sessions) Family(parent string) []string {
+	if parent == "" {
+		return nil
+	}
+	var out []string
+	s.mu.RLock()
+	for _, v := range s.index {
+		if v.Parent == parent {
+			out = append(out, v.ID)
+		}
+	}
+	s.mu.RUnlock()
+	s.ledMu.Lock()
+	for id, r := range s.led.Parents {
+		if r.Parent == parent && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	s.ledMu.Unlock()
+	sort.Strings(out)
+	return out
+}
+
+// relate records a run's launcher before its file is written, so the file is
+// never on disk without it.
+func (s *Sessions) relate(sess *Session) error {
+	if sess.Parent == "" {
+		return nil
+	}
+	r := relation{Parent: sess.Parent, Project: sess.Project}
+	s.ledMu.Lock()
+	defer s.ledMu.Unlock()
+	old, had := s.led.Parents[sess.ID]
+	if had && old == r {
+		return nil
+	}
+	if s.led.Parents == nil {
+		s.led.Parents = map[string]relation{}
+	}
+	s.led.Parents[sess.ID] = r
+	if err := s.writeLedgerLocked(); err != nil {
+		if had {
+			s.led.Parents[sess.ID] = old
+		} else {
+			delete(s.led.Parents, sess.ID)
+		}
+		return fmt.Errorf("Save session %s: %w", sess.ID, err)
+	}
+	return nil
 }
 
 // readLedger reads the ledger, or starts an empty one where there is none or
@@ -346,19 +436,32 @@ func (s *Sessions) Pending(id string) bool {
 	return slices.Contains(s.led.Cleanup, id)
 }
 
-// setPending records whether the session's side folder is still to be
-// removed, and reports whether it was.
-func (s *Sessions) setPending(id string, pending bool) bool {
+// markPending records that the session's side folder is still to be removed.
+func (s *Sessions) markPending(id string) {
+	s.ledMu.Lock()
+	defer s.ledMu.Unlock()
+	if slices.Contains(s.led.Cleanup, id) {
+		return
+	}
+	s.led.Cleanup = append(s.led.Cleanup, id)
+	if err := s.writeLedgerLocked(); err != nil {
+		log.Printf("sessions/%s: %v", ledgerFile, err)
+	}
+}
+
+// settle drops the session's pending cleanup, and its launcher too once the
+// session is gone. It reports whether a cleanup was pending.
+func (s *Sessions) settle(id string, gone bool) bool {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
 	was := slices.Contains(s.led.Cleanup, id)
-	if was == pending {
-		return was
+	_, related := s.led.Parents[id]
+	if !was && !(gone && related) {
+		return false
 	}
-	if pending {
-		s.led.Cleanup = append(s.led.Cleanup, id)
-	} else {
-		s.led.Cleanup = slices.DeleteFunc(s.led.Cleanup, func(v string) bool { return v == id })
+	s.led.Cleanup = slices.DeleteFunc(s.led.Cleanup, func(v string) bool { return v == id })
+	if gone {
+		delete(s.led.Parents, id)
 	}
 	if err := s.writeLedgerLocked(); err != nil {
 		log.Printf("sessions/%s: %v", ledgerFile, err)
@@ -388,7 +491,7 @@ func (s *Sessions) retryCleanup(skip string) {
 		if err != nil {
 			continue
 		}
-		s.setPending(id, false)
+		s.settle(id, !back)
 		if !back {
 			s.mu.Lock()
 			delete(s.index, id)
@@ -460,18 +563,29 @@ func (s *Sessions) Load(id string) (*Session, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrNotFound
 		}
-		return nil, fmt.Errorf("Read session %s: %w", id, err)
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return nil, s.unreadable(id, err.Error())
 	}
 	var sess Session
 	if err := json.Unmarshal(raw, &sess); err != nil {
-		return nil, fmt.Errorf("Read session %s: %w: the file is not valid JSON", id, err)
+		return nil, s.unreadable(id, "it is not valid JSON")
 	}
 	// What is done to a session is done by its id, so a file that names
 	// another one is not taken at its word.
 	if sess.ID != id {
-		return nil, fmt.Errorf("Read session %s: the file names session %q", id, sess.ID)
+		return nil, s.unreadable(id, fmt.Sprintf("it names session %q", sess.ID))
 	}
 	return &sess, nil
+}
+
+// unreadable names a session file that cannot be used and what clears it.
+func (s *Sessions) unreadable(id, why string) error {
+	return &fileError{kind: ErrUnreadable, msg: fmt.Sprintf(
+		"Session %s cannot be read from %s (%s): fix the file's permissions or remove the file, then try again",
+		id, s.path(id), why)}
 }
 
 // Save writes the file, flushes it to the disk and refreshes the index.
@@ -497,6 +611,9 @@ func (s *Sessions) save(sess *Session, sync bool) error {
 	write := config.WriteAtomicNoSync
 	if sync {
 		write = config.WriteAtomic
+	}
+	if err := s.relate(sess); err != nil {
+		return err
 	}
 	lock := s.lockFor(sess.ID)
 	lock.Lock()
@@ -539,13 +656,14 @@ func (s *Sessions) Delete(id string) error {
 	missing := err != nil
 	rmErr := os.RemoveAll(s.filesDir(id))
 	lock.Unlock()
-	was := s.setPending(id, rmErr != nil)
 	if rmErr != nil {
+		s.markPending(id)
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
 		return &fileError{kind: ErrLeftBehind, msg: fmt.Sprintf(
 			"Session %s is deleted, but its saved output in %s could not be removed: check the permissions on that folder, then delete the session again",
 			id, s.filesDir(id))}
 	}
+	was := s.settle(id, true)
 	s.mu.Lock()
 	delete(s.index, id)
 	delete(s.locks, id)

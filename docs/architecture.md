@@ -336,7 +336,8 @@ too late to be picked up starts a turn of its own.
 - **Deleting** reserves the session and every subagent run under it, live or only on disk,
   in one step under the engine's lock: if any of them is working, holds a queued message or
   is already reserved, none is, and the delete is refused as busy. A run on disk that cannot
-  be read fails the delete rather than being left without its launcher. Every way of
+  be read fails the delete by name rather than being left without its launcher, also when
+  its file was already unreadable at start. Every way of
   starting work (a message, a queued message, a resend, a compaction) takes the engine's lock
   and then the session's, and refuses a reserved session or an instance that is no longer
   the live one; a queued message comes off the queue under that same lock. `Get` does not keep
@@ -381,6 +382,12 @@ shows the card in its answered state.
   corrupt file, or one that names a session other than its own, is skipped and named, not
   fatal; `Load` refuses such a file, since paths and deletes go by the id. `Save`
   atomic-replaces with indented JSON.
+- `ledger.json` beside the sessions records each subagent run's launcher and project as
+  last read, written before the run's file, so a run whose file turns unreadable is still
+  known to its launcher. A file never read is known to nobody and blocks no delete. It
+  also holds the sessions whose side folder a delete could not remove: such a delete
+  fails, the session stays listed, and a later delete or the next start removes the
+  folder.
 - **Size.** Tool output is capped at `output_limit_bytes`, but `write` content lives in
   the assistant's arguments, because a truncated argument makes the history unusable for a
   resend. A session that writes many large files grows large; the mitigation is a new
@@ -556,8 +563,9 @@ Also settled:
   allowlist routes.
 - Deleting a session removes the file, the live entry and the subagent runs under it,
   behind a confirmation. There is no undo. It answers 204, 409 when the session is busy or
-  reserved by another delete, 404 when it is unknown, and 500 when the store cannot read
-  or remove it.
+  reserved by another delete, 404 when it is unknown, 409 naming the file when a session
+  in it cannot be read or its saved output cannot be removed, and 500 when the store
+  cannot remove the file.
 - Each session a delete removes, a run or a project's session included, has its hub
   channel dropped for good. A late event or a reconnecting tab cannot make it again, and
   its event stream answers 204.

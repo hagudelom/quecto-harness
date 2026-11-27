@@ -6,11 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
+	"github.com/jesdga95/quecto-harness/internal/llm"
+	"github.com/jesdga95/quecto-harness/internal/search"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
@@ -144,8 +147,8 @@ func TestAnUnreadableSubagentKeepsItsLauncher(t *testing.T) {
 	}
 
 	err := h.engine.Delete(parent.ID)
-	if err == nil || errors.Is(err, ErrNotFound) {
-		t.Fatalf("Delete = %v, want the read error", err)
+	if !errors.Is(err, store.ErrUnreadable) || !strings.Contains(err.Error(), child.ID) {
+		t.Fatalf("Delete = %v, want the run named as unreadable", err)
 	}
 	if !onDisk(h, parent.ID) || !onDisk(h, child.ID) {
 		t.Error("a file went although a run could not be read")
@@ -753,5 +756,83 @@ func TestADeleteThatLeavesTheOutputCanBeFinished(t *testing.T) {
 	}
 	if h.store.Has(s.ID) {
 		t.Error("the session is still indexed")
+	}
+}
+
+// restart opens the sessions again with a new engine, as the next start does.
+func restart(t *testing.T, h *harness) {
+	t.Helper()
+	st, err := store.Open(h.paths.Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := store.OpenFiles(h.paths.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := NewEngine(ctx, h.cfg, st, blobs, Clients{Pool: llm.NewPool()}, search.NewProviders(), h.broker, h.rec)
+	t.Cleanup(func() {
+		cancel()
+		e.Wait(5 * time.Second)
+	})
+	h.engine, h.store = e, st
+}
+
+// A run whose file was already unreadable at start is still known to belong to
+// its launcher: deleting the launcher names the run and removes nothing.
+func TestARunUnreadableAtStartKeepsItsLauncher(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	child := subagentOf(t, h, parent)
+	path := filepath.Join(h.paths.Sessions, child.ID+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw[:len(raw)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restart(t, h)
+
+	err = h.engine.Delete(parent.ID)
+	if !errors.Is(err, store.ErrUnreadable) || !strings.Contains(err.Error(), child.ID) {
+		t.Fatalf("Delete = %v, want the run named as unreadable", err)
+	}
+	if !onDisk(h, parent.ID) || !onDisk(h, child.ID) {
+		t.Error("a file went although a run could not be read")
+	}
+	if n := reserved(h); n != 0 {
+		t.Errorf("%d ids left reserved", n)
+	}
+
+	// Removing the unreadable file is the way out the error names.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(parent.ID); err != nil {
+		t.Fatalf("the delete after the file went = %v", err)
+	}
+}
+
+// A file that cannot be read and was never known as anyone's run blocks no
+// delete.
+func TestAnUnknownUnreadableFileBlocksNoDelete(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	h.engine.save(parent)
+	subagentOf(t, h, parent)
+	stray := store.NewID()
+	if err := os.WriteFile(filepath.Join(h.paths.Sessions, stray+".json"), []byte(`{"id":"`+stray+`","parent":"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restart(t, h)
+
+	if err := h.engine.Delete(parent.ID); err != nil {
+		t.Fatalf("Delete = %v, want the family deleted", err)
+	}
+	if !onDisk(h, stray) {
+		t.Error("the unknown file went")
 	}
 }

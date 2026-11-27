@@ -634,8 +634,8 @@ func TestProjectRoutes(t *testing.T) {
 	}
 }
 
-// Deleting a session the store cannot read is a server failure, an unknown
-// one is not found, and neither removes anything.
+// Deleting a session the store cannot read is a conflict that names the file,
+// an unknown one is not found, and neither removes anything.
 func TestDeletingASessionAnswersByCause(t *testing.T) {
 	f := newFixture(t)
 	if w := f.do(t, "DELETE", "/api/sessions/sess_aaaaaaaaaaaaaaaa", nil); w.Code != http.StatusNotFound {
@@ -646,8 +646,8 @@ func TestDeletingASessionAnswersByCause(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != http.StatusInternalServerError {
-		t.Errorf("unreadable session = %d %s, want 500", w.Code, w.Body.String())
+	if w := f.do(t, "DELETE", "/api/sessions/"+id, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), path) {
+		t.Errorf("unreadable session = %d %s, want 409 naming the file", w.Code, w.Body.String())
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("the unreadable file went: %v", err)
@@ -2989,5 +2989,44 @@ func TestDeletingASessionWhoseOutputStaysIsAConflict(t *testing.T) {
 	}
 	if w := f.do(t, "DELETE", "/api/sessions/"+sess.ID, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("the delete after the fix = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// A run that became unreadable after start keeps its launcher and its project.
+// Both deletes answer 409 naming the run's file, and work once it is removed.
+func TestAnUnreadableRunIsAConflictThatNamesIt(t *testing.T) {
+	f := newFixture(t)
+	parent, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	child := &store.Session{ID: store.NewID(), Project: f.project, Parent: parent.ID,
+		Created: now, Updated: now, Entries: []store.Entry{}}
+	if err := f.srv.store.Save(child); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.cfg.Paths().Sessions, child.ID+".json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := f.do(t, "DELETE", "/api/sessions/"+parent.ID, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), path) {
+		t.Errorf("delete launcher = %d %s, want 409 naming the run", w.Code, w.Body.String())
+	}
+	w = f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), path) {
+		t.Errorf("remove project = %d %s, want 409 naming the run", w.Code, w.Body.String())
+	}
+	if !slices.Contains(f.cfg.Config().Projects, f.project) {
+		t.Error("the project went although a session in it was kept")
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project}); w.Code != http.StatusOK {
+		t.Fatalf("remove project after the fix = %d %s", w.Code, w.Body.String())
 	}
 }
