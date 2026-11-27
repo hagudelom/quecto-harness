@@ -341,6 +341,17 @@ func (m *Manager) Call(ctx context.Context, project, server, tool string, args j
 		defer cancel()
 	}
 	res, err := client.CallTool(cctx, tool, args)
+	if errors.Is(err, errSessionExpired) {
+		// The server answered that it no longer knows the session, so the
+		// call never ran there. A new session takes it once, as the
+		// protocol asks of a client whose session expired.
+		<-client.Done()
+		in.forget(client)
+		if client, err = in.ensure(cctx, m); err != nil {
+			return Rendered{}, fmt.Errorf("MCP server %s is %w: %s", server, ErrNotRunning, err)
+		}
+		res, err = client.CallTool(cctx, tool, args)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrClosed):
@@ -460,6 +471,20 @@ func (in *instance) watch(c *Client) {
 	}
 	in.retryAt = time.Now().Add(backoff[min(in.failures, len(backoff)-1)])
 	in.failures++
+}
+
+// forget drops a client whose session the server ended. That is not the
+// server failing, so the next call starts a new session at once rather than
+// wait out a backoff.
+func (in *instance) forget(c *Client) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.client == c {
+		in.client = nil
+	}
+	if in.client == nil && in.starting == nil && !in.stopping {
+		in.state, in.lastErr, in.retryAt = StateIdle, "", time.Time{}
+	}
 }
 
 // openLog opens the server's stderr log, moving a full one aside first so

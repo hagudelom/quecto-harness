@@ -241,3 +241,27 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A server that forgot the session, as after its own restart, gets a new one
+// and the call still runs, without the server being counted as failed.
+func TestManagerRenewsAnEndedSession(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	m := newTestManager(t, Server{
+		Name: "remote", Enabled: true, Transport: TransportHTTP,
+		URL: srv.URL, Headers: map[string]string{"X-Key": "secret"},
+	})
+	ctx := context.Background()
+	if _, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"a"}`), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.session = "forgotten"
+	h.mu.Unlock()
+	r, err := m.Call(ctx, "", "remote", "echo", json.RawMessage(`{"text":"b"}`), time.Minute)
+	if err != nil || r.Text != `{"text":"b"}` {
+		t.Fatalf("after the server forgot the session: %+v, %v", r, err)
+	}
+	if st := stateOf(m, "remote"); st.State != StateRunning || st.Error != "" {
+		t.Errorf("state = %+v, want running with no error", st)
+	}
+}

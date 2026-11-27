@@ -202,6 +202,9 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	}()
 	if err := c.send(ctx, message{ID: json.RawMessage(strconv.FormatInt(id, 10)), Method: method, Params: raw}); err != nil {
 		if errors.Is(err, errSessionExpired) {
+			// A session the server forgot is gone for good: the client ends,
+			// and a new one starts with a new initialize.
+			go c.t.Close()
 			return fmt.Errorf("%w: %w", ErrClosed, err)
 		}
 		return err
