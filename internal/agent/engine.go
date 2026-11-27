@@ -1080,7 +1080,8 @@ func release(members []*Session) {
 	}
 }
 
-// deleteOne removes one session reserve has marked.
+// deleteOne removes one session reserve has marked. keepRecord keeps the
+// record of its copy out of a scratch folder, which a delete otherwise drops.
 func (e *Engine) deleteOne(s *Session, keepRecord bool) error {
 	id := s.ID
 	s.forget()
