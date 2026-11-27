@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -35,15 +36,7 @@ func TestSlowCacheReadsLeaveTheManagerAvailable(t *testing.T) {
 					offered, _ = m.Tools(context.Background(), "")
 				}
 			}()
-			var writer *os.File
-			waitFor(t, func() bool {
-				var err error
-				writer, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-				if err != nil && !errors.Is(err, syscall.ENXIO) {
-					t.Fatal(err)
-				}
-				return err == nil
-			})
+			writer := fifoWriter(t, path)
 			available := make(chan struct{})
 			go func() {
 				m.Server(s.Name)
@@ -57,7 +50,6 @@ func TestSlowCacheReadsLeaveTheManagerAvailable(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Error("A cache read blocked the configuration lookup")
 			}
-			defer writer.Close()
 			if _, err := fmt.Fprintf(writer, `{"launch":"%s","tools":[{"name":"old"}]}`, m.launchDigest(s, keyFor(s, ""))); err != nil {
 				t.Fatal(err)
 			}
@@ -76,5 +68,59 @@ func TestSlowCacheReadsLeaveTheManagerAvailable(t *testing.T) {
 				t.Fatal("Configuration lookup did not finish")
 			}
 		})
+	}
+}
+
+func fifoWriter(t *testing.T, path string) *os.File {
+	t.Helper()
+	var writer *os.File
+	waitFor(t, func() bool {
+		var err error
+		writer, err = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil && !errors.Is(err, syscall.ENXIO) {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
+
+	t.Cleanup(func() { writer.Close() })
+	return writer
+}
+
+func TestSlowCatalogPreparationDoesNotDelayRemoval(t *testing.T) {
+	srv := fakeServer("remote")
+	m := newTestManager(t, srv)
+	if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(m.cacheDir, ".catalog-key")
+	if err := syscall.Mkfifo(keyPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	in := m.instanceFor(srv, "")
+	done := make(chan error, 1)
+	go func() { done <- m.publishList(in, []Tool{{Name: "old"}}, 0) }()
+	writer := fifoWriter(t, keyPath)
+	removed := make(chan struct{})
+	go func() { m.Configure(nil); close(removed) }()
+	select {
+	case <-removed:
+	case <-time.After(time.Second):
+		t.Error("Configuration waited for catalog preparation")
+	}
+	if _, err := writer.Write(make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errConfigChanged) {
+			t.Fatalf("Publish = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Catalog publication did not finish")
+	}
+	if _, err := os.Stat(m.cachePath(srv.Name)); !os.IsNotExist(err) {
+		t.Fatalf("Removed catalog reappeared: %v", err)
 	}
 }
