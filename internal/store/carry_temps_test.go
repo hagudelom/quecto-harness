@@ -190,3 +190,44 @@ func TestAnInterruptedCopyWhoseMakerIsUnknownIsKept(t *testing.T) {
 		}
 	}
 }
+
+func TestPartialChangesDuringVerificationAreLocal(t *testing.T) {
+	for _, change := range []string{"truncated", "removed", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			name := "note.txt"
+			writeFile(t, filepath.Join(src, name), "original")
+			path := filepath.Join(dst, name)
+			writeFile(t, path, "orig")
+			partial, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "truncated":
+				err = os.Truncate(path, 1)
+			case "removed":
+				err = os.Remove(path)
+			case "replaced":
+				writeFile(t, path+".new", "orig")
+				err = os.Rename(path+".new", path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			from, err := os.OpenRoot(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer from.Close()
+			to, err := os.OpenRoot(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer to.Close()
+			if got, err := compareCopyPrefix(from, to, name, partial); err != nil || got != partialUnknown {
+				t.Fatalf("Changed partial = %v, %v", got, err)
+			}
+		})
+	}
+}

@@ -762,7 +762,7 @@ func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 	if c != nil {
 		n.Names, n.Count, n.Unavailable = c.InterruptedNames, c.Interrupted, c.DestinationUnavailable
 		if n.Count > 0 && !n.Unavailable {
-			if dst := to.openDestination(); dst != nil {
+			if dst := to.openOriginal(); dst != nil {
 				dst.Close()
 			} else {
 				n.Unavailable = true
@@ -788,9 +788,7 @@ func (e *Engine) checkCarry(s *Session, clean bool) (*CarryNotice, error) {
 	if n.Count == 0 {
 		return nil, nil
 	}
-	if n.Unavailable {
-		n.Recovery = temps + ".kept.json"
-	}
+	n.Recovery = temps + ".kept.json"
 	return n, nil
 }
 
@@ -799,8 +797,8 @@ type carryFolder struct {
 	seen     os.FileInfo
 }
 
-// openDestination returns the original directory when its identity can still be checked.
-func (folder carryFolder) openDestination() *os.Root {
+// openOriginal returns the original directory when its identity can still be checked.
+func (folder carryFolder) openOriginal() *os.Root {
 	root, err := os.OpenRoot(folder.path)
 	if err != nil {
 		return nil
@@ -813,19 +811,14 @@ func (folder carryFolder) openDestination() *os.Root {
 }
 
 func checkPendingCarry(from, to carryFolder, temps string, clean bool) ([]string, error) {
-	dst := to.openDestination()
+	dst := to.openOriginal()
 	if dst == nil {
 		return nil, store.ErrCarryDestination
 	}
 	defer dst.Close()
-	var src *os.Root
-	if r, err := os.OpenRoot(from.path); err == nil {
-		defer r.Close()
-		if sameFolder(r, from.seen, from.id) {
-			src = r
-		}
-	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return nil, err
+	src := from.openOriginal()
+	if src != nil {
+		defer src.Close()
 	}
 	if clean {
 		return store.ClearCarry(src, dst, temps)
@@ -845,7 +838,7 @@ func (e *Engine) finishCarryForDelete(s *Session, told *DeletionPreview) error {
 		if told != nil && notice.token() != told.Token {
 			return ErrKeptChanged
 		}
-		if notice != nil && notice.Unavailable {
+		if notice != nil && (clean || notice.Unavailable) {
 			data, err := json.MarshalIndent(notice, "", "  ")
 			if err != nil {
 				return err

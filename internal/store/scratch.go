@@ -562,7 +562,6 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	var failed error
 	var kept []string
 	for _, e := range entries {
 		if (!e.Kept && e.ID == "") || (e.Partial && done[e.Name]) {
@@ -584,14 +583,15 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			continue
 		}
 		if e.Partial {
-			match, err := matchesCopyPrefix(from, to, e.Name, info)
+			match, err := compareCopyPrefix(from, to, e.Name, info)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrCarryDestination, err)
 			}
-			if !match {
-				if from == nil {
-					kept = append(kept, e.Name)
-				}
+			switch match {
+			case partialUnknown:
+				kept = append(kept, e.Name)
+				continue
+			case partialDifferent:
 				continue
 			}
 		}
@@ -599,11 +599,8 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			continue
 		}
 		if err := to.Remove(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			failed = err
+			kept = append(kept, e.Name)
 		}
-	}
-	if failed != nil {
-		return nil, failed
 	}
 	slices.Sort(kept)
 	kept = slices.Compact(kept)
@@ -626,11 +623,19 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 	return kept, nil
 }
 
+type partialMatch uint8
+
+const (
+	partialUnknown partialMatch = iota
+	partialDifferent
+	partialMatches
+)
+
 // A partial file may have been edited in place since the copy stopped.
 // Only discard it if all its bytes can be recovered from the source.
-func matchesCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (bool, error) {
+func compareCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (partialMatch, error) {
 	if from == nil || partial.Size() > carryFile {
-		return false, nil
+		return partialUnknown, nil
 	}
 	prefix := func(root *os.Root, expected os.FileInfo) ([]byte, error) {
 		info, err := root.Lstat(name)
@@ -653,15 +658,30 @@ func matchesCopyPrefix(from, to *os.Root, name string, partial os.FileInfo) (boo
 		return h.Sum(nil), nil
 	}
 	dest, err := prefix(to, partial)
-	if err != nil || dest == nil {
-		return false, err
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return partialUnknown, nil
 	}
-	source, _ := prefix(from, nil)
-	if !bytes.Equal(source, dest) {
-		return false, nil
+	if err != nil || dest == nil {
+		return partialUnknown, err
+	}
+	source, err := prefix(from, nil)
+	if err != nil || source == nil {
+		return partialUnknown, nil
 	}
 	now, err := to.Lstat(name)
-	return err == nil && os.SameFile(partial, now) && partial.Size() == now.Size() && partial.ModTime().Equal(now.ModTime()), err
+	if errors.Is(err, fs.ErrNotExist) {
+		return partialUnknown, nil
+	}
+	if err != nil {
+		return partialUnknown, err
+	}
+	if !os.SameFile(partial, now) || partial.Size() != now.Size() || !partial.ModTime().Equal(now.ModTime()) {
+		return partialUnknown, nil
+	}
+	if !bytes.Equal(source, dest) {
+		return partialDifferent, nil
+	}
+	return partialMatches, nil
 }
 
 // errTooLarge is a file past what is left of the copy limits.

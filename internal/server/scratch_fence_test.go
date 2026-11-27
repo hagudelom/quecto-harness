@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -244,5 +245,101 @@ func TestBodylessAndProjectDeletesAcceptSavedCopyResults(t *testing.T) {
 		if _, err := os.Stat(src); err != nil {
 			t.Errorf("Retained source: %v", err)
 		}
+	}
+}
+
+func TestDeleteKeepsNamesTheProjectRefusesToRemove(t *testing.T) {
+	for _, route := range []string{"session", "project", "confirmed"} {
+		t.Run(route, func(t *testing.T) {
+			f := newFixture(t)
+			src := t.TempDir()
+			blocked := filepath.Join(f.project, "locked")
+			if err := os.Mkdir(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			// The first temporary file can be removed. The second directory refuses unlink.
+			names := []string{".carry-first", "locked/.carry-second"}
+			var lines []string
+			for _, name := range names {
+				p := filepath.Join(f.project, name)
+				writeFileT(t, p, "partial")
+				info, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row, err := json.Marshal(map[string]string{"name": name, "id": store.FileID(info)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines = append(lines, string(row))
+			}
+			parent, err := os.Stat(f.project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin, err := os.Stat(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := &store.Session{ID: store.NewID(), Project: f.project, LeftIn: src, LeftInID: store.FileID(origin), CarryTo: f.project, CarryToID: store.FileID(parent)}
+			if err := f.srv.store.Save(doc); err != nil {
+				t.Fatal(err)
+			}
+			ledger := filepath.Join(f.cfg.Paths().Home, "scratch-owners")
+			if err := os.MkdirAll(ledger, 0700); err != nil {
+				t.Fatal(err)
+			}
+			journal := filepath.Join(ledger, filepath.Base(src)+".carry")
+			writeFileT(t, journal, strings.Join(lines, "\n")+"\n")
+			if err := os.Chmod(blocked, 0500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(blocked, 0700) })
+			if probe, err := os.CreateTemp(blocked, "probe"); err == nil {
+				probe.Close()
+				t.Skip("Directory allows writes with mode 0500")
+			} else if !errors.Is(err, os.ErrPermission) {
+				t.Fatal(err)
+			}
+			endpoint := "/api/sessions/" + doc.ID
+			switch route {
+			case "project":
+				if w := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project}); w.Code != http.StatusOK || f.cfg.HasProject(f.project) {
+					t.Fatalf("Remove project = %d %s", w.Code, w.Body)
+				}
+			case "session":
+				if w := f.do(t, "DELETE", endpoint, nil); w.Code != http.StatusNoContent {
+					t.Fatalf("Bodyless delete = %d %s", w.Code, w.Body)
+				}
+			case "confirmed":
+				preview := decode(t, f.do(t, "GET", endpoint+"/kept", nil))
+				if _, err := os.Stat(filepath.Join(f.project, names[0])); err != nil {
+					t.Fatal("Preview modified the project", err)
+				}
+				w := f.do(t, "DELETE", endpoint, preview)
+				if w.Code != http.StatusConflict || decode(t, w)["code"] != "kept_changed" {
+					t.Fatalf("First confirmation = %d %s", w.Code, w.Body)
+				}
+				p := decode(t, f.do(t, "GET", endpoint+"/kept", nil))
+				notice, ok := p["carry"].(map[string]any)
+				if !ok || notice["recovery"] != journal+".kept.json" || notice["unavailable"] == true || p["carry_token"] == "" {
+					t.Fatalf("Updated preview = %v", p)
+				}
+				if w := f.do(t, "DELETE", endpoint, map[string]any{"kept": p["kept"], "carry_token": p["carry_token"]}); w.Code != http.StatusNoContent {
+					t.Fatalf("Second confirmation = %d %s", w.Code, w.Body)
+				}
+			}
+			var record agent.CarryNotice
+			raw, err := os.ReadFile(journal + ".kept.json")
+			if err != nil || json.Unmarshal(raw, &record) != nil || !slices.Equal(record.Names, names[1:]) || record.Count != 1 {
+				t.Fatalf("Recovery record = %s, %v", raw, err)
+			}
+			if _, err := os.Stat(filepath.Join(f.project, names[0])); !os.IsNotExist(err) {
+				t.Errorf("Writable file remains: %v", err)
+			}
+			if got, err := os.ReadFile(filepath.Join(f.project, names[1])); err != nil || string(got) != "partial" {
+				t.Errorf("Retained file = %q, %v", got, err)
+			}
+		})
 	}
 }

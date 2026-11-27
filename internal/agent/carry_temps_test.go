@@ -422,3 +422,30 @@ func TestBodylessDeleteArchivesACopyThatLostItsDestination(t *testing.T) {
 	}
 	assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
 }
+
+func TestDeleteWithUnreadableSourceKeepsThePartial(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0700) })
+	if _, err := os.ReadFile(filepath.Join(dir, "new.txt")); !errors.Is(err, os.ErrPermission) {
+		t.Skip("Source still permits reads")
+	}
+	p, err := h.engine.PreviewDelete(s.ID)
+	if err != nil || p.Carry == nil || p.Carry.Unavailable || !slices.Equal(p.Carry.Names, []string{"new.txt"}) {
+		t.Fatalf("Notice = %+v, %v", p.Carry, err)
+	}
+	if err := h.engine.DeleteConfirmed(s.ID, p.Kept, p.Token); err != nil {
+		t.Fatal(err)
+	}
+	assertScratchNote(t, left[1], "ne")
+	if _, err := os.Stat(left[0]); !os.IsNotExist(err) {
+		t.Fatalf("Temporary file remains: %v", err)
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	assertScratchNote(t, filepath.Join(dir, "new.txt"), "new")
+}
