@@ -254,17 +254,18 @@ type ContextBase struct {
 
 // Summary is what the sidebar needs, cheap enough to keep for every session.
 type Summary struct {
-	checked  os.FileInfo
-	ID       string    `json:"id"`
-	Project  string    `json:"project"`
-	Agent    string    `json:"agent"`
-	Parent   string    `json:"parent,omitempty"`
-	Model    string    `json:"model"`
-	Title    string    `json:"title"`
-	Created  time.Time `json:"created"`
-	Updated  time.Time `json:"updated"`
-	Messages int       `json:"messages"`
-	Bytes    int64     `json:"bytes"`
+	unreadable bool
+	checked    os.FileInfo
+	ID         string    `json:"id"`
+	Project    string    `json:"project"`
+	Agent      string    `json:"agent"`
+	Parent     string    `json:"parent,omitempty"`
+	Model      string    `json:"model"`
+	Title      string    `json:"title"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
+	Messages   int       `json:"messages"`
+	Bytes      int64     `json:"bytes"`
 	// Fill is the context after the last call the server reported on, and zero
 	// where it never reported one.
 	Fill int `json:"fill,omitempty"`
@@ -285,7 +286,7 @@ type Sessions struct {
 }
 
 var (
-	archivePattern = regexp.MustCompile(`^(sess_[a-z2-7]{16})\.json\.unreadable-[1-9][0-9]*$`)
+	archivePattern = regexp.MustCompile(`^(sess_[a-z2-7]{16})\.json\.unreadable-([1-9][0-9]*|[a-z2-7]{26,})$`)
 	namePattern    = regexp.MustCompile(`^sess_[a-z2-7]{16}\.json$`)
 )
 
@@ -300,11 +301,38 @@ func Open(dir string) (*Sessions, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Read %s: check the permissions on the folder", dir)
 	}
-	s.led, err = readLedger(filepath.Join(dir, ledgerFile))
+	path := filepath.Join(dir, ledgerFile)
+	s.led, err = readLedger(path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.led = s.recoverFailedRemovals(entries)
+		// Without either ledger, a marker beside an archive may predate its rename.
+		// Keep that output available for explicit recovery.
+		for _, entry := range entries {
+			match := archivePattern.FindStringSubmatch(entry.Name())
+			if match == nil {
+				continue
+			}
+			id := match[1]
+			if _, ok := s.led.Cleanup[id]; !ok {
+				continue
+			}
+			marker := filepath.Join(dir, id+".cleanup")
+			aside, err := numberedName(marker + ".ambiguous")
+			if err == nil {
+				err = os.Rename(marker, aside)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("Preserve the cleanup record for %s: %w", id, err)
+			}
+			delete(s.led.Cleanup, id)
+		}
 	} else if err != nil {
 		return nil, err
+	}
+	if err == nil && len(s.led.Parents) == 0 && len(s.led.Cleanup) == 0 && s.led.Archiving == "" {
+		if err := s.reconcileEmptyLedger(path, entries); err != nil {
+			return nil, err
+		}
 	}
 	parents := maps.Clone(s.led.Parents)
 	if parents == nil {
@@ -342,6 +370,9 @@ func Open(dir string) (*Sessions, error) {
 		id := match[1]
 		_, pending := s.led.Cleanup[id]
 		if name == s.led.Archiving || !pending {
+			if err := s.clearFailedRemoval(id); err != nil {
+				return nil, fmt.Errorf("Finish archiving %s: %w", id, err)
+			}
 			delete(parents, id)
 			delete(s.led.Cleanup, id)
 		}
@@ -486,7 +517,7 @@ func readLedgerCopy(path string) (ledger, error) {
 		if errors.Is(err, errLedgerVersion) {
 			return l, fmt.Errorf("Read %s: update the harness to read this ledger version", path)
 		}
-		aside, rerr := archiveName(path)
+		aside, rerr := numberedName(path + ".unreadable")
 		if rerr == nil {
 			rerr = os.Rename(path, aside)
 		}
@@ -567,10 +598,10 @@ func decodeLedger(raw []byte, l *ledger) error {
 	return json.Unmarshal(file.Cleanup, &l.Cleanup)
 }
 
-// archiveName returns the first free numbered name beside the transcript or ledger.
-func archiveName(path string) (string, error) {
+// numberedName returns the first free numbered name for a saved ledger copy.
+func numberedName(prefix string) (string, error) {
 	for n := 1; ; n++ {
-		aside := fmt.Sprintf("%s.unreadable-%d", path, n)
+		aside := fmt.Sprintf("%s-%d", prefix, n)
 		if _, err := os.Lstat(aside); !errors.Is(err, os.ErrNotExist) {
 			if err != nil {
 				return "", err
@@ -702,7 +733,11 @@ func (s *Sessions) FinishCleanup(id string) (bool, error) {
 		return false, nil
 	}
 	s.retryCleanup(id)
-	return s.finishCleanup(id)
+	done, err := s.finishCleanup(id)
+	if err != nil {
+		return done, fmt.Errorf("Finish cleanup for session %s: %w", id, err)
+	}
+	return done, nil
 }
 
 func (s *Sessions) finishCleanup(id string) (bool, error) {
@@ -747,7 +782,7 @@ func (s *Sessions) RemoveMissingRun(parent, id string) error {
 		return fmt.Errorf("Session %s is present again: retry the deletion", id)
 	}
 	if err := s.markPending(id); err != nil {
-		return err
+		return fmt.Errorf("Record cleanup for session %s: %w", id, err)
 	}
 	return s.removeOutput(id)
 }
@@ -775,7 +810,7 @@ func (s *Sessions) List(project string) []Summary {
 	defer s.mu.RUnlock()
 	out := make([]Summary, 0, len(s.index))
 	for _, v := range s.index {
-		if v.Parent != "" {
+		if v.unreadable || v.Parent != "" {
 			continue
 		}
 		if project == "" || v.Project == project {
@@ -804,7 +839,7 @@ func (s *Sessions) Children(parent string) []Summary {
 	defer s.mu.RUnlock()
 	var out []Summary
 	for _, v := range s.index {
-		if v.Parent == parent {
+		if !v.unreadable && v.Parent == parent {
 			out = append(out, v)
 		}
 	}
@@ -893,11 +928,7 @@ func (s *Sessions) ArchiveUnreadable(id string) (string, error) {
 	if len(s.Family(id)) != 0 {
 		return "", fmt.Errorf("Session %s still has recorded runs: resolve them in Settings > Projects before archiving it", id)
 	}
-	path := s.path(id)
-	aside, err := archiveName(path)
-	if err != nil {
-		return "", fmt.Errorf("Archive session %s: %w", id, err)
-	}
+	aside := s.path(id) + ".unreadable-" + strings.ToLower(rand.Text())
 	if err := s.archive(id, aside); err != nil {
 		return "", fmt.Errorf("Archive session %s: %w", id, err)
 	}
@@ -913,26 +944,33 @@ func (s *Sessions) ArchiveUnreadable(id string) (string, error) {
 func (s *Sessions) archive(id, aside string) error {
 	s.ledMu.Lock()
 	defer s.ledMu.Unlock()
-	if err := s.clearFailedRemoval(id); err != nil {
-		return err
-	}
 	_, pending := s.led.Cleanup[id]
 	_, related := s.led.Parents[id]
 	if !pending && !related {
-		return os.Rename(s.path(id), aside)
+		_, err := os.Lstat(filepath.Join(s.dir, id+".cleanup"))
+		if errors.Is(err, os.ErrNotExist) {
+			return os.Rename(s.path(id), aside)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	s.led.Archiving = filepath.Base(aside)
 	if err := s.writeLedgerLocked(false); err != nil {
 		s.led.Archiving = ""
 		return err
 	}
-	err := os.Rename(s.path(id), aside)
-	s.led.Archiving = ""
-	if err != nil {
+	if err := os.Rename(s.path(id), aside); err != nil {
+		s.led.Archiving = ""
 		return errors.Join(err, s.writeLedgerLocked(false))
 	}
 	delete(s.led.Parents, id)
 	delete(s.led.Cleanup, id)
+	if err := s.clearFailedRemoval(id); err != nil {
+		log.Printf("Session %s is archived: %v", id, err)
+		return nil
+	}
+	s.led.Archiving = ""
 	if err := s.writeLedgerLocked(false); err != nil {
 		log.Printf("sessions/%s: %v: the archived transcript keeps its output", id, err)
 	}

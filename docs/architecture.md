@@ -393,7 +393,9 @@ shows the card in its answered state.
   archived once those runs are resolved. When the ledger has records for the session,
   it names the archive before the rename. Startup uses that name to finish releasing
   the records after an interruption. Check transcripts also lists readable runs whose launcher
-  is gone. Archived transcripts and retained output can be deleted separately. A restored
+  is gone. Each new archive has a random suffix that stays with it across restarts.
+  The deletion request names the archive shown in the confirmation. An obsolete name returns 409.
+  Archived transcripts and retained output can be deleted separately. A restored
   transcript keeps its output.
 - A deletion records its cleanup before removing anything. If removing the output fails,
   the session stays listed and the cleanup is retried at startup or on a later deletion.
@@ -402,7 +404,9 @@ shows the card in its answered state.
   cleanups retain their recorded owners until settled.
 - An unreadable ledger stops startup. An invalid ledger is moved to the first free
   `ledger.json.unreadable-<n>`. The second copy, `ledger.json.backup`, supplies known
-  relations and cleanups. Startup repairs missing or differing copies. Without either
+  relations and cleanups. An empty primary paired with a nonempty backup keeps the backup
+  in `ledger.json.backup.divergent-<n>`. A matching failure marker confirms a backup cleanup.
+  Startup repairs missing or differing copies. Without either
   copy, readable transcripts supply the relationships and failed removal orders identify
   output to retry. Unclaimed output stays available in Settings > Projects.
   Cleanup accepts a map of relations or a list of IDs resolved through the parent map.

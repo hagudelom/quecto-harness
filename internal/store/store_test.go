@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -984,19 +985,76 @@ func TestOpenDistinguishesAnArchiveFromAPendingDeletion(t *testing.T) {
 	}
 }
 
-func TestNullLedgerUsesTheBackup(t *testing.T) {
+func TestCleanupWithAnEmptyOrNullPrimaryLedger(t *testing.T) {
+	for _, primary := range []string{"null", "{}", `{"version":1}`} {
+		t.Run(primary, func(t *testing.T) {
+			dir := t.TempDir()
+			st, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := NewID()
+			if err := st.Save(sample(id, time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			folder, release := lockedOutput(t, dir, id)
+			if err := st.Delete(id); !errors.Is(err, ErrLeftBehind) {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, ledgerFile)
+			if primary == "null" {
+				if err := st.clearFailedRemoval(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, []byte(primary), 0600); err != nil {
+				t.Fatal(err)
+			}
+			st, err = Open(dir)
+			if err != nil || !st.Pending(id) {
+				t.Fatalf("Lost pending cleanup: %v", err)
+			}
+			backup, err := readLedgerCopy(path + ".backup")
+			if _, ok := backup.Cleanup[id]; err != nil || !ok {
+				t.Fatalf("Lost backup order: %v", err)
+			}
+			release()
+			st, err = Open(dir)
+			if err != nil || st.Pending(id) {
+				t.Fatalf("Cleanup did not settle: %v", err)
+			}
+			if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Output remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestEmptyLedgerKeepsUnconfirmedBackupOrdersForRecovery(t *testing.T) {
 	dir := t.TempDir()
-	id, parent := NewID(), NewID()
+	id := NewID()
 	path := filepath.Join(dir, ledgerFile)
-	if err := os.WriteFile(path, []byte("null"), 0600); err != nil {
+	raw := []byte(`{"version":1,"cleanup":["` + id + `"]}`)
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path+".backup", []byte(`{"cleanup":["`+id+`"],"parents":{"`+id+`":{"parent":"`+parent+`"}}}`), 0600); err != nil {
+	if err := os.WriteFile(path+".backup", raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	l, err := readLedger(path)
-	if err != nil || l.Cleanup[id].Parent != parent {
-		t.Fatalf("Cleanup = %v, %v", l.Cleanup, err)
+	folder := filepath.Join(dir, id+".files")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(dir)
+	if err != nil || st.Pending(id) {
+		t.Fatalf("Unconfirmed cleanup: %v", err)
+	}
+	if _, err := os.Stat(folder); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path + ".backup.divergent-1")
+	if err != nil || !bytes.Equal(saved, raw) {
+		t.Fatalf("Backup evidence = %s, %v", saved, err)
 	}
 }
 
@@ -1067,6 +1125,13 @@ func TestCheckTranscriptsFindsDamageAndRepairedRuns(t *testing.T) {
 	}
 	if ids, err := s.UnreadableSessions(); err != nil || !slices.Contains(ids, id) {
 		t.Fatalf("Damaged = %v, %v", ids, err)
+	}
+	if !s.Has(id) {
+		t.Fatal("Damaged transcript disappeared from the index")
+	}
+	items, err := s.RecoveryItems()
+	if err != nil || len(items) != 0 {
+		t.Fatalf("Unreadable run listed as readable: %v, %v", items, err)
 	}
 	// An unreadable run can predate the first ledger.
 	for _, name := range []string{ledgerFile, ledgerFile + ".backup"} {
@@ -1175,5 +1240,116 @@ func TestDeleteReportsBothRemovalFailuresOnOneLine(t *testing.T) {
 	}
 	if !s.Pending(id) {
 		t.Fatal("Cleanup order was lost")
+	}
+}
+
+func TestRestoredSessionReportsWhyCleanupCannotSettle(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := st.Save(sample(id, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.markPending(id); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(st.dir, ledgerFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.FinishCleanup(id)
+	if err == nil || !strings.HasPrefix(err.Error(), "Finish cleanup for session "+id) || !strings.Contains(err.Error(), ledgerFile) {
+		t.Fatalf("Cleanup error = %v", err)
+	}
+}
+
+func TestArchiveKeepsItsMarkerUntilTheRenameCommits(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := st.markPending(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.recordFailedRemoval(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.path(id), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.archive(id, filepath.Join(st.dir, "absent", "archive")); err == nil {
+		t.Fatal("Rename succeeded")
+	}
+	marker := filepath.Join(st.dir, id+".cleanup")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal(err)
+	}
+	aside := st.path(id) + ".unreadable-1"
+	st.led.Archiving = filepath.Base(aside)
+	if err := st.writeLedgerLocked(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(st.path(id), aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(st.filesDir(id), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		st, err = Open(st.dir)
+		if err != nil || st.Pending(id) {
+			t.Fatalf("Pending after archive: %v", err)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Stale marker: %v", err)
+		}
+		if _, err := os.Stat(st.filesDir(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLostLedgersDoNotApplyAnAmbiguousMarkerToArchivedOutput(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := st.markPending(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.recordFailedRemoval(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(st.filesDir(id), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.path(id)+".unreadable-1", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ledgerFile, ledgerFile + ".backup"} {
+		if err := os.WriteFile(filepath.Join(st.dir, name), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = Open(st.dir)
+	if err != nil || st.Pending(id) {
+		t.Fatalf("Ambiguous cleanup: %v", err)
+	}
+	if err := st.DeleteRetained(id + ".json.unreadable-1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(st.dir)
+	if err != nil || st.Pending(id) {
+		t.Fatalf("Archive removal rearmed cleanup: %v", err)
+	}
+	if _, err := os.Stat(st.filesDir(id)); err != nil {
+		t.Fatal(err)
 	}
 }

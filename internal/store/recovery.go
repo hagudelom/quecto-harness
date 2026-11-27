@@ -31,7 +31,13 @@ func (s *Sessions) checkTranscript(id string) error {
 	summary, err := s.readSummary(id, before)
 	if err != nil {
 		s.mu.Lock()
-		delete(s.index, id)
+		if errors.Is(err, ErrUnreadable) && previous.ID != "" {
+			previous.unreadable = true
+			previous.checked = nil
+			s.index[id] = previous
+		} else if errors.Is(err, ErrNotFound) {
+			delete(s.index, id)
+		}
 		s.mu.Unlock()
 		return err
 	}
@@ -116,6 +122,43 @@ func (s *Sessions) recoverFailedRemovals(entries []os.DirEntry) ledger {
 	return l
 }
 
+// An empty primary can be a cancellation. Only a matching failure marker
+// confirms a backup order. Keep the original backup for manual recovery.
+func (s *Sessions) reconcileEmptyLedger(path string, entries []os.DirEntry) error {
+	backup := path + ".backup"
+	l, err := readLedgerCopy(backup)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(l.Cleanup) == 0 && len(l.Parents) == 0 && l.Archiving == "" {
+		return nil
+	}
+	data, err := readRecord(backup)
+	if err != nil {
+		return fmt.Errorf("Read backup %s: %w", backup, err)
+	}
+	saved, err := numberedName(backup + ".divergent")
+	if err != nil {
+		return err
+	}
+	if err := config.WriteAtomic(saved, data, 0600); err != nil {
+		return fmt.Errorf("Preserve backup %s: %w", backup, err)
+	}
+	s.led.Archiving = l.Archiving
+	for id, marker := range s.recoverFailedRemovals(entries).Cleanup {
+		if rel, ok := l.Cleanup[id]; ok && rel == marker {
+			if s.led.Cleanup == nil {
+				s.led.Cleanup = map[string]relation{}
+			}
+			s.led.Cleanup[id] = rel
+		}
+	}
+	return nil
+}
+
 // RecoveryItem names one retained artifact or a readable run whose launcher is gone.
 type RecoveryItem struct {
 	Name string `json:"name"`
@@ -157,7 +200,7 @@ func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
 		if !ok {
 			continue
 		}
-		if parent := s.index[id].Parent; parent != "" && !present[parent+".json"] {
+		if run := s.index[id]; !run.unreadable && run.Parent != "" && !present[run.Parent+".json"] {
 			items = append(items, RecoveryItem{name, id, "run"})
 		}
 	}
@@ -177,6 +220,9 @@ func (s *Sessions) DeleteRetained(name string) error {
 	path := filepath.Join(s.dir, name)
 	if _, err := os.Lstat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if item.Kind == "archive" {
+				return errors.New("The archive has changed: refresh the list before deleting it")
+			}
 			return ErrNotFound
 		}
 		return fmt.Errorf("Check %s: verify access to the sessions folder: %w", name, err)

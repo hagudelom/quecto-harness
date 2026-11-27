@@ -3176,7 +3176,7 @@ func TestUnreadableSessionRecovery(t *testing.T) {
 	if result.Code != 200 {
 		t.Fatalf("Archive: %d %s", result.Code, result.Body.String())
 	}
-	if raw, err := os.ReadFile(path + ".unreadable-1"); err != nil || string(raw) != "{broken" {
+	if raw, err := os.ReadFile(decode(t, result)["path"].(string)); err != nil || string(raw) != "{broken" {
 		t.Fatalf("Archived transcript: %q %v", raw, err)
 	}
 	if err := f.srv.store.Save(&store.Session{ID: id}); err != nil {
@@ -3270,13 +3270,14 @@ func TestDeletingALauncherKeepsAnArchivedRunsOutput(t *testing.T) {
 	if err := os.WriteFile(transcript, []byte("{broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.do(t, "POST", "/api/recovery/sessions/"+child+"/archive", nil); w.Code != http.StatusOK {
+	w := f.do(t, "POST", "/api/recovery/sessions/"+child+"/archive", nil)
+	if w.Code != http.StatusOK {
 		t.Fatalf("Archive = %d %s", w.Code, w.Body.String())
 	}
 	if w := f.do(t, "DELETE", "/api/sessions/"+parent, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("Delete = %d %s", w.Code, w.Body.String())
 	}
-	for path, want := range map[string]string{transcript + ".unreadable-1": "{broken", output: "saved output"} {
+	for path, want := range map[string]string{decode(t, w)["path"].(string): "{broken", output: "saved output"} {
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {
 			t.Errorf("Read %s = %q, %v", path, got, err)
 		}
@@ -3364,5 +3365,34 @@ func TestRepairedLegacyRunCanBeOpenedAndDeleted(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("Run after deletion: %v", err)
+	}
+}
+
+func TestStaleArchiveConfirmationKeepsTheNextArchive(t *testing.T) {
+	f := newFixture(t)
+	id := store.NewID()
+	transcript := filepath.Join(f.cfg.Paths().Sessions, id+".json")
+	archive := func(contents string) string {
+		t.Helper()
+		if err := os.WriteFile(transcript, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w := f.do(t, "POST", "/api/recovery/sessions/"+id+"/archive", nil)
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		return decode(t, w)["path"].(string)
+	}
+	first := archive("{first")
+	route := "/api/recovery/items/" + filepath.Base(first)
+	if w := f.do(t, "DELETE", route, nil); w.Code != 204 {
+		t.Fatal(w.Code, w.Body)
+	}
+	second := archive("{second")
+	if w := f.do(t, "DELETE", route, nil); w.Code != 409 {
+		t.Fatalf("Stale confirmation = %d %s", w.Code, w.Body)
+	}
+	if data, err := os.ReadFile(second); err != nil || string(data) != "{second" {
+		t.Fatalf("Second archive = %q, %v", data, err)
 	}
 }
