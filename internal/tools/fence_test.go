@@ -31,8 +31,9 @@ func TestToolsStayOutOfOtherScratchFolders(t *testing.T) {
 	if !strings.Contains(res.Output, "mine.txt") || strings.Contains(res.Output, "theirs") {
 		t.Errorf("grep = %q, want the own folder only", res.Output)
 	}
-	if _, err := r.ReadFile(context.Background(), json.RawMessage(`{"path":"scratch-workspaces/scratch-2026-11-27-bbbbbb/theirs.txt"}`)); err == nil {
-		t.Error("a read of another conversation's folder was allowed")
+	// bash still reaches the folder, so the refusal names the file tools only.
+	if _, err := r.ReadFile(context.Background(), json.RawMessage(`{"path":"scratch-workspaces/scratch-2026-11-27-bbbbbb/theirs.txt"}`)); err == nil || !strings.Contains(err.Error(), "the file tools do not reach") {
+		t.Errorf("a read of another conversation's folder = %v, want it refused", err)
 	}
 	if _, err := r.ReadFile(context.Background(), json.RawMessage(`{"path":"scratch-workspaces/scratch-2026-11-27-aaaaaa/mine.txt"}`)); err != nil {
 		t.Errorf("a read of the own folder = %v", err)

@@ -54,8 +54,8 @@ type RemovalOrder struct {
 }
 
 // ScratchLedger keeps the owner records and removal orders of the scratch
-// folders in root, in dir under the state home, which no tool reaches. store
-// is the identity of the session store the records belong to.
+// folders in root, in dir under the state home, which the file tools do not
+// reach. store is the identity of the session store the records belong to.
 type ScratchLedger struct {
 	dir, root, store string
 	// mu lets one removal run at a time, from the order read to the records

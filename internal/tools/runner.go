@@ -44,8 +44,8 @@ type Runner struct {
 	// against. Nil runs the tools with no such check.
 	Seen *Seen
 
-	// Hidden is the harness's own state directory, which no tool reaches even
-	// when the project contains it: it holds the token and the allowlist.
+	// Hidden is the harness's own state directory, which the file tools do not
+	// reach even when the project contains it: it holds the token and the allowlist.
 	Hidden string
 
 	// Folders are folders outside Root the conversation was given. A path in

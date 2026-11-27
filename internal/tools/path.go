@@ -14,7 +14,7 @@ import (
 // hiddenPath is the refusal for the harness's own state directory, whichever
 // way the path reached it.
 func hiddenPath(arg string) error {
-	return fmt.Errorf("path is in the harness state folder, which no tool reaches: %s", arg)
+	return fmt.Errorf("path is in the harness state folder, which the file tools do not reach: %s", arg)
 }
 
 // resolve turns a tool path argument into an absolute path, relative ones
@@ -46,7 +46,7 @@ func (r *Runner) resolve(p string) (string, error) {
 		return "", hiddenPath(arg)
 	}
 	if r.fenced(resolved) {
-		return "", fmt.Errorf("path is in another conversation's folder, which no tool reaches: %s", arg)
+		return "", fmt.Errorf("path is in another conversation's folder, which the file tools do not reach: %s", arg)
 	}
 	return resolved, nil
 }
