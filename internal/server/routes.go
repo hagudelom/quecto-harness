@@ -411,12 +411,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess, err := s.engine.Create(body.Project)
-	if errors.Is(err, config.ErrStateOverlap) {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeEngineError(w, err)
 		return
 	}
 	doc, state, _, _ := sess.Snapshot()
@@ -1139,10 +1135,8 @@ func (s *Server) checked(w http.ResponseWriter, err error) bool {
 	switch {
 	case err == nil:
 		return true
-	case errors.Is(err, config.ErrStateOverlap):
-		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, config.ErrProjectGone):
-		writeError(w, http.StatusNotFound, "The project folder is gone: it may have been moved, renamed or unmounted")
+	case errors.Is(err, config.ErrStateOverlap), errors.Is(err, config.ErrProjectGone):
+		writeEngineError(w, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
@@ -1180,6 +1174,8 @@ func writeEngineError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, agent.ErrNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, config.ErrProjectGone):
+		writeError(w, http.StatusNotFound, "The project folder is gone: it may have been moved, renamed or unmounted")
 	default:
 		writeError(w, http.StatusBadRequest, err.Error())
 	}

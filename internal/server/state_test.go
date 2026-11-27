@@ -230,3 +230,35 @@ func TestAMissingStateIsNotAMissingProject(t *testing.T) {
 		t.Errorf("GET /api/git = %d %s, blamed the project", w.Code, w.Body.String())
 	}
 }
+
+// Creating a session, resending and compacting in a project whose folder is
+// gone answer 404 with the same sentence as every other route.
+func TestAProjectThatIsGoneAnswers404ToTheEngine(t *testing.T) {
+	f := newFixture(t)
+	gone := t.TempDir()
+	if _, err := f.cfg.AddProject(gone); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(gone)
+	w := f.do(t, "POST", "/api/sessions", map[string]string{"project": real})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create = %d %s", w.Code, w.Body.String())
+	}
+	id, _ := decode(t, w)["id"].(string)
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path string
+		body any
+	}{
+		{"/api/sessions", map[string]string{"project": real}},
+		{"/api/sessions/" + id + "/resend", map[string]any{"seq": 1, "text": "ho"}},
+		{"/api/sessions/" + id + "/compact", nil},
+	} {
+		w := f.do(t, "POST", c.path, c.body)
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "The project folder is gone: it may") {
+			t.Errorf("POST %s = %d %s, want 404 saying the folder is gone", c.path, w.Code, w.Body.String())
+		}
+	}
+}
