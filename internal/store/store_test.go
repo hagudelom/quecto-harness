@@ -1149,3 +1149,31 @@ func BenchmarkCheckTranscripts(b *testing.B) {
 		})
 	}
 }
+
+func TestDeleteReportsBothRemovalFailuresOnOneLine(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	marker := filepath.Join(s.dir, id+".cleanup")
+	for _, p := range []string{s.path(id), marker} {
+		if err := os.Mkdir(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "kept"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = s.Delete(id)
+	if err == nil {
+		t.Fatal("Deletion succeeded with nonempty directories")
+	}
+	message := err.Error()
+	if strings.ContainsAny(message, "\r\n") || !strings.Contains(message, s.path(id)) || !strings.Contains(message, marker) {
+		t.Fatalf("Deletion diagnostic = %q", message)
+	}
+	if !s.Pending(id) {
+		t.Fatal("Cleanup order was lost")
+	}
+}

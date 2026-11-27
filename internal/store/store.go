@@ -1020,7 +1020,10 @@ func (s *Sessions) Delete(id string) error {
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// The session is still there, so its side folder stays with it and
 		// the delete can be tried again.
-		return errors.Join(fmt.Errorf("Delete session %s: %w", id, err), s.settle(id, false))
+		if cancelErr := s.settle(id, false); cancelErr != nil {
+			return fmt.Errorf("Delete session %s: %w. Could not cancel the cleanup order: %w", id, err, cancelErr)
+		}
+		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
 	return s.removeOutput(id)
 }
