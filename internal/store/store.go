@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,30 @@ import (
 )
 
 var ErrNotFound = errors.New("No session with that id")
+
+// ErrLeftBehind marks a delete that removed the session file but not its side
+// folder. The folder is removed again by a later delete or the next start.
+var ErrLeftBehind = errors.New("session folder left behind")
+
+// fileError is a failure the person clears by fixing a file. Kind is the
+// sentinel it matches; the message names the file and what to do.
+type fileError struct {
+	kind error
+	msg  string
+}
+
+func (e *fileError) Error() string        { return e.msg }
+func (e *fileError) Is(target error) bool { return target == e.kind }
+
+// ledgerFile sits beside the sessions. Its name is not a session's, so Open
+// never reads it as one.
+const ledgerFile = "ledger.json"
+
+// ledger is what the session files alone cannot record. Cleanup holds the
+// sessions whose side folder a delete could not remove.
+type ledger struct {
+	Cleanup []string `json:"cleanup,omitempty"`
+}
 
 // Entry is one row of a session. Kind drives rendering; InContext drives what
 // is sent to the model.
@@ -236,6 +261,10 @@ type Sessions struct {
 	mu    sync.RWMutex
 	index map[string]Summary
 	locks map[string]*sync.Mutex
+
+	// ledMu guards led and serialises writes of its file.
+	ledMu sync.Mutex
+	led   ledger
 }
 
 var (
@@ -277,7 +306,96 @@ func Open(dir string) (*Sessions, error) {
 		}
 		s.index[sess.ID] = summarise(&sess, int64(len(raw)))
 	}
+	s.led = readLedger(filepath.Join(dir, ledgerFile))
+	s.retryCleanup("")
 	return s, nil
+}
+
+// readLedger reads the ledger, or starts an empty one where there is none or
+// it does not parse.
+func readLedger(path string) ledger {
+	var l ledger
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("sessions/%s: %v: it is started again", ledgerFile, err)
+		}
+		return l
+	}
+	if err := json.Unmarshal(raw, &l); err != nil {
+		log.Printf("sessions/%s: %v: it is started again", ledgerFile, err)
+		return ledger{}
+	}
+	return l
+}
+
+// writeLedgerLocked saves the ledger. The caller holds ledMu.
+func (s *Sessions) writeLedgerLocked() error {
+	data, err := json.Marshal(s.led)
+	if err != nil {
+		return err
+	}
+	return config.WriteAtomic(filepath.Join(s.dir, ledgerFile), append(data, '\n'), 0o600)
+}
+
+// Pending reports whether a delete of the session removed its file and still
+// has its side folder to remove.
+func (s *Sessions) Pending(id string) bool {
+	s.ledMu.Lock()
+	defer s.ledMu.Unlock()
+	return slices.Contains(s.led.Cleanup, id)
+}
+
+// setPending records whether the session's side folder is still to be
+// removed, and reports whether it was.
+func (s *Sessions) setPending(id string, pending bool) bool {
+	s.ledMu.Lock()
+	defer s.ledMu.Unlock()
+	was := slices.Contains(s.led.Cleanup, id)
+	if was == pending {
+		return was
+	}
+	if pending {
+		s.led.Cleanup = append(s.led.Cleanup, id)
+	} else {
+		s.led.Cleanup = slices.DeleteFunc(s.led.Cleanup, func(v string) bool { return v == id })
+	}
+	if err := s.writeLedgerLocked(); err != nil {
+		log.Printf("sessions/%s: %v", ledgerFile, err)
+	}
+	return was
+}
+
+// retryCleanup removes the side folders earlier deletes left, except the one
+// of skip. A session whose file is back keeps its folder.
+func (s *Sessions) retryCleanup(skip string) {
+	s.ledMu.Lock()
+	ids := slices.Clone(s.led.Cleanup)
+	s.ledMu.Unlock()
+	for _, id := range ids {
+		if id == skip {
+			continue
+		}
+		lock := s.lockFor(id)
+		lock.Lock()
+		var err error
+		_, statErr := os.Stat(s.path(id))
+		back := statErr == nil
+		if !back {
+			err = os.RemoveAll(s.filesDir(id))
+		}
+		lock.Unlock()
+		if err != nil {
+			continue
+		}
+		s.setPending(id, false)
+		if !back {
+			s.mu.Lock()
+			delete(s.index, id)
+			delete(s.locks, id)
+			s.mu.Unlock()
+		}
+	}
 }
 
 // List returns the sessions of one project, newest first, or every session
@@ -404,7 +522,11 @@ func (s *Sessions) SpillDir(id string) string {
 	return filepath.Join(s.filesDir(id), "spill")
 }
 
+// Delete removes the session file, then its side folder of saved tool output.
+// A folder that cannot be removed keeps the session indexed and is recorded,
+// so a later delete or the next start removes it.
 func (s *Sessions) Delete(id string) error {
+	s.retryCleanup(id)
 	lock := s.lockFor(id)
 	lock.Lock()
 	err := os.Remove(s.path(id))
@@ -414,17 +536,21 @@ func (s *Sessions) Delete(id string) error {
 		lock.Unlock()
 		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
-	// The session's side folder holds its saved tool output, and goes with it.
+	missing := err != nil
 	rmErr := os.RemoveAll(s.filesDir(id))
 	lock.Unlock()
+	was := s.setPending(id, rmErr != nil)
 	if rmErr != nil {
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)
+		return &fileError{kind: ErrLeftBehind, msg: fmt.Sprintf(
+			"Session %s is deleted, but its saved output in %s could not be removed: check the permissions on that folder, then delete the session again",
+			id, s.filesDir(id))}
 	}
 	s.mu.Lock()
 	delete(s.index, id)
 	delete(s.locks, id)
 	s.mu.Unlock()
-	if err != nil {
+	if missing && !was {
 		return ErrNotFound
 	}
 	return nil

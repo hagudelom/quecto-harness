@@ -711,3 +711,47 @@ func TestADeleteDropsTheStreamsOfWhatItRemoved(t *testing.T) {
 		}
 	}
 }
+
+// A delete that cannot remove a session's saved output is not reported done,
+// and a later delete of the same session finishes it once the folder can go.
+func TestADeleteThatLeavesTheOutputCanBeFinished(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	h := newHarness(t)
+	s := h.session(t)
+	h.engine.save(s)
+	spill := h.store.SpillDir(s.ID)
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spill, "out.txt"), []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(spill, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(spill, 0o700) })
+
+	if err := h.engine.Delete(s.ID); !errors.Is(err, store.ErrLeftBehind) {
+		t.Fatalf("Delete = %v, want the output left behind", err)
+	}
+	if onDisk(h, s.ID) || h.engine.IsLive(s.ID) {
+		t.Error("the session came back after its file was removed")
+	}
+	if err := h.engine.Delete(s.ID); !errors.Is(err, store.ErrLeftBehind) {
+		t.Fatalf("the second delete = %v, want the output left behind", err)
+	}
+	if err := os.Chmod(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatalf("the delete after the fix = %v", err)
+	}
+	if _, err := os.Stat(spill); !os.IsNotExist(err) {
+		t.Errorf("the output is still there: %v", err)
+	}
+	if h.store.Has(s.ID) {
+		t.Error("the session is still indexed")
+	}
+}

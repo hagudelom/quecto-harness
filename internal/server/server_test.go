@@ -2956,3 +2956,38 @@ func TestTheEventStreamIsForSessionsAlone(t *testing.T) {
 		t.Errorf("events of a session neither live nor on disk = %d, want 204", w.Code)
 	}
 }
+
+// A delete that leaves the session's saved output behind answers 409 with
+// what to do, and the same delete finishes once the folder can be removed.
+func TestDeletingASessionWhoseOutputStaysIsAConflict(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	f := newFixture(t)
+	sess, err := f.engine.Create(f.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spill := filepath.Join(f.cfg.Paths().Sessions, sess.ID+".files", "spill")
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spill, "out.txt"), []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(spill, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(spill, 0o700) })
+
+	w := f.do(t, "DELETE", "/api/sessions/"+sess.ID, nil)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "permissions") {
+		t.Fatalf("delete = %d %s, want 409 naming the fix", w.Code, w.Body.String())
+	}
+	if err := os.Chmod(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+sess.ID, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("the delete after the fix = %d %s", w.Code, w.Body.String())
+	}
+}

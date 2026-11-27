@@ -1012,6 +1012,11 @@ func (e *Engine) Delete(id string) error {
 	if reserved {
 		return ErrBusy
 	}
+	// A session whose file went but whose saved output stayed has only the
+	// output left to remove.
+	if e.store.Pending(id) {
+		return e.store.Delete(id)
+	}
 	s, err := e.Get(id)
 	if err != nil {
 		return err
@@ -1057,6 +1062,14 @@ func (e *Engine) reserve(s *Session) ([]*Session, error) {
 	// A run only on disk is loaded, so its one instance is what is reserved.
 	var kids []*Session
 	for _, sum := range e.store.Children(s.ID) {
+		// A run with output left behind is finished first, or its launcher
+		// would go while the run still waits on a fix.
+		if e.store.Pending(sum.ID) {
+			if err := e.store.Delete(sum.ID); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		kid, err := e.Get(sum.ID)
 		if errors.Is(err, ErrNotFound) {
 			continue
@@ -1121,13 +1134,15 @@ func (e *Engine) unreserve(group []*Session) {
 
 // remove deletes one reserved session once its accepted writes are on disk.
 // A failed delete leaves it in place and writes back what changed meanwhile.
+// Output left behind after the file went is reported, with the session gone.
 func (e *Engine) remove(s *Session) error {
 	s.mu.Lock()
 	e.waitSavedLocked(s)
 	s.gone = true
 	s.mu.Unlock()
 	doc, _, _, _ := s.Snapshot()
-	if err := e.store.Delete(s.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	err := e.store.Delete(s.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrLeftBehind) {
 		s.mu.Lock()
 		s.gone = false
 		e.markLocked(s, true)
@@ -1145,6 +1160,9 @@ func (e *Engine) remove(s *Session) error {
 	e.mu.Unlock()
 	if d, ok := e.hub.(Dropper); ok {
 		d.Drop(s.ID)
+	}
+	if errors.Is(err, store.ErrLeftBehind) {
+		return err
 	}
 	return nil
 }

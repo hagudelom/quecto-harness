@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -447,5 +448,104 @@ func TestListIsNewestFirst(t *testing.T) {
 	}
 	if got, want := ids(reopened.List("/proj")), []string{d.ID, c.ID, b.ID, a.ID}; !slices.Equal(got, want) {
 		t.Errorf("the reopened store lists %v, want the newest-first order %v", got, want)
+	}
+}
+
+// lockedOutput puts a saved output in a session's side folder that cannot be
+// removed, and returns the function that lets it go.
+func lockedOutput(t *testing.T, dir, id string) (folder string, release func()) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	folder = filepath.Join(dir, id+".files")
+	spill := filepath.Join(folder, "spill")
+	if err := os.MkdirAll(spill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spill, "out.txt"), []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(spill, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	release = func() { os.Chmod(spill, 0o700) }
+	t.Cleanup(release)
+	return folder, release
+}
+
+// A delete that cannot remove the side folder says so and keeps the session
+// listed. A later delete retries it, and once the folder goes so does the
+// session.
+func TestADeleteThatLeavesTheFolderIsNotDone(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	if err := s.Save(sample(id, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	folder, release := lockedOutput(t, dir, id)
+
+	if err := s.Delete(id); !errors.Is(err, ErrLeftBehind) {
+		t.Fatalf("Delete = %v, want the folder left behind", err)
+	}
+	if !s.Has(id) {
+		t.Error("the session left the index although its folder stayed")
+	}
+	if err := s.Delete(id); !errors.Is(err, ErrLeftBehind) {
+		t.Fatalf("the second delete = %v, want the folder left behind", err)
+	}
+
+	release()
+	if err := s.Delete(id); err != nil {
+		t.Fatalf("the delete after the fix = %v", err)
+	}
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Errorf("the folder is still there: %v", err)
+	}
+	if s.Has(id) {
+		t.Error("the session is still indexed")
+	}
+	if err := s.Delete(id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a delete once done = %v, want not found", err)
+	}
+}
+
+// A folder a delete could not remove is removed at the next start, and by a
+// delete of another session.
+func TestALeftFolderIsRemovedLater(t *testing.T) {
+	for _, by := range []string{"start", "another delete"} {
+		t.Run(by, func(t *testing.T) {
+			dir := t.TempDir()
+			s, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, other := NewID(), NewID()
+			for _, v := range []string{id, other} {
+				if err := s.Save(sample(v, time.Now())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			folder, release := lockedOutput(t, dir, id)
+			if err := s.Delete(id); !errors.Is(err, ErrLeftBehind) {
+				t.Fatalf("Delete = %v, want the folder left behind", err)
+			}
+			release()
+
+			if by == "start" {
+				if _, err := Open(dir); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := s.Delete(other); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(folder); !os.IsNotExist(err) {
+				t.Errorf("the folder is still there: %v", err)
+			}
+		})
 	}
 }
