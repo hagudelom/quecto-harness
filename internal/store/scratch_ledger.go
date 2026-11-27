@@ -244,6 +244,9 @@ func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (don
 	if !removalName.MatchString(order.Aside) {
 		return true, errors.New("the removal order names no private folder")
 	}
+	if !inRoot(l.root, owner.Folder) {
+		return true, fmt.Errorf("%s is not in %s", owner.Folder, l.root)
+	}
 	aside := filepath.Join(filepath.Dir(owner.Folder), order.Aside)
 	if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Lstat(owner.Folder); errors.Is(err, os.ErrNotExist) {

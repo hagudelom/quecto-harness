@@ -85,7 +85,7 @@ func InScratchRoot(root, path string) bool {
 // a removal cut short can be finished. A folder that fails the check is kept
 // under the private name.
 func RemoveAside(root, dir, id, aside string) error {
-	if parent := filepath.Dir(dir); parent != config.ResolveLinks(root) && parent != filepath.Clean(root) {
+	if !inRoot(root, dir) {
 		return fmt.Errorf("%s is not in %s", dir, root)
 	}
 	if id == "" {
@@ -105,6 +105,13 @@ func RemoveAside(root, dir, id, aside string) error {
 		return fmt.Errorf("%s was not the folder to remove, and is kept as %s: %w", dir, path, err)
 	}
 	return err
+}
+
+// inRoot reports whether dir sits directly in root, by name or with the
+// links in root followed.
+func inRoot(root, dir string) bool {
+	parent := filepath.Dir(dir)
+	return parent == config.ResolveLinks(root) || parent == filepath.Clean(root)
 }
 
 // errNotTheFolder is a folder whose identity is not the one written down.

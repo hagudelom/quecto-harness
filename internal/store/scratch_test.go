@@ -390,3 +390,27 @@ func writeFile(t *testing.T, path, s string) {
 		t.Fatal(err)
 	}
 }
+
+// A removal to finish whose records name a folder outside the root is
+// refused, and nothing outside the root is emptied.
+func TestARemovalOutsideTheRootIsNotFinished(t *testing.T) {
+	root, state, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	l := NewScratchLedger(state, root, "1:1")
+	dir := filepath.Join(outside, "scratch-2026-11-26-aaaaaa")
+	aside := filepath.Join(outside, removalPrefix+"aaaaaaaaaaaa")
+	os.Mkdir(aside, 0o700)
+	writeFile(t, filepath.Join(aside, "keep.txt"), "x")
+	info, _ := os.Lstat(aside)
+	owner := ScratchOwner{Folder: dir, Session: "s1", ID: FileID(info), Store: "1:1"}
+	order := RemovalOrder{Folder: dir, Session: "s1", ID: owner.ID, Store: "1:1",
+		Reason: RemoveDeleted, At: time.Now(), Aside: filepath.Base(aside)}
+	if writeJSON(l.ownerPath(dir), owner) != nil || writeJSON(l.orderPath(dir), order) != nil {
+		t.Fatal("the records were not written")
+	}
+	if err := l.Remove(dir, time.Now()); err == nil {
+		t.Error("a removal outside the root was finished")
+	}
+	if _, err := os.Stat(filepath.Join(aside, "keep.txt")); err != nil {
+		t.Errorf("a folder outside the root was emptied: %v", err)
+	}
+}
