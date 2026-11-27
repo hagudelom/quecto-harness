@@ -148,3 +148,85 @@ func TestACopyThatFindsItsFolderGoneClearsItsTemporaryFile(t *testing.T) {
 		t.Errorf("the list outlived the copy: %v", err)
 	}
 }
+
+func TestDeleteWaitsForTheInterruptedDestination(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		h := scratchHarness(t)
+		s, dir, left := cutOffCopy(t, h)
+		e := h.reopen(t)
+		if err := os.Rename(h.project, h.project+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if replaced {
+			if err := os.Mkdir(h.project, 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeText(t, filepath.Join(h.project, "new.txt"), "replacement")
+		}
+		if err := e.Delete(s.ID); err == nil {
+			t.Fatal("Deleted with the destination unavailable")
+		}
+		if _, err := os.Stat(e.scratchLedger().Temps(dir)); err != nil {
+			t.Fatal(err)
+		}
+		if replaced {
+			assertScratchNote(t, filepath.Join(h.project, "new.txt"), "replacement")
+			if err := os.RemoveAll(h.project); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Rename(h.project+".away", h.project); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Delete(s.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range left {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Fatalf("Partial remains: %v", err)
+			}
+		}
+	}
+}
+
+func TestRetryKeepsInterruptedCountUntilTheMoveIsSaved(t *testing.T) {
+	h := scratchHarness(t)
+	s, dir, left := cutOffCopy(t, h)
+	writeText(t, left[1]+".new", "ne")
+	if err := os.Rename(left[1]+".new", left[1]); err != nil {
+		t.Fatal(err)
+	}
+	e := h.reopen(t)
+	run, err := e.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the copy result from replacing the session record.
+	record := filepath.Join(h.paths.Sessions, s.ID+".json")
+	if err := os.Rename(record, record+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(record, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if e.carry(run) {
+		t.Fatal("Saved over a directory")
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(record+".saved", record); err != nil {
+		t.Fatal(err)
+	}
+	e = h.reopen(t)
+	run, err = e.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.carry(run) || run.Carried.Interrupted != 1 || run.Carried.There != 0 {
+		t.Fatalf("Retried copy = %+v", run.Carried)
+	}
+	if _, err := os.Stat(e.scratchLedger().Temps(dir)); !os.IsNotExist(err) {
+		t.Fatalf("Committed copy kept its log: %v", err)
+	}
+}

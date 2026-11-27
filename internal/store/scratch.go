@@ -440,8 +440,6 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 			c.Held++
 			return nil
 		case unproven[rel]:
-			delete(unproven, rel)
-			c.Interrupted++
 			return nil
 		}
 		n, err := copyOne(from, to, rel, carryTotal-total, log)
@@ -460,14 +458,13 @@ func CarryRoots(from, to *os.Root, temps string) (Carried, error) {
 		}
 		return nil
 	})
-	c.Interrupted += len(unproven)
 	if log != nil {
 		log.f.Close()
 		if err == nil {
 			// The names each file used are gone by now unless a removal
 			// failed, which keeps the list for the next copy.
 			left, err = clearTemps(from, to, temps)
-			c.Interrupted += len(left)
+			c.Interrupted = len(left)
 		}
 	}
 	return c, err
@@ -488,6 +485,7 @@ type tempEntry struct {
 	ID      string `json:"id,omitempty"`
 	Partial bool   `json:"partial,omitempty"`
 	Done    bool   `json:"done,omitempty"`
+	Kept    bool   `json:"kept,omitempty"`
 }
 
 // tempLog appends to the list of names a copy makes, each line on disk
@@ -523,9 +521,8 @@ func (l *tempLog) add(e tempEntry) error {
 }
 
 // clearTemps removes the names a list at path records that are still in to
-// with the identity recorded, and then the list. A file with another
-// identity is kept and returned, since its maker cannot be shown. A removal
-// that fails keeps the list for a later try.
+// with the identity recorded. Unresolved names stay on the list until the
+// session records the copy result.
 func clearTemps(from, to *os.Root, path string) ([]string, error) {
 	if path == "" {
 		return nil, nil
@@ -553,10 +550,13 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 			entries = append(entries, e)
 		}
 	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	var failed error
 	var kept []string
 	for _, e := range entries {
-		if e.ID == "" || (e.Partial && done[e.Name]) {
+		if (!e.Kept && e.ID == "") || (e.Partial && done[e.Name]) {
 			continue
 		}
 		info, err := to.Lstat(e.Name)
@@ -567,10 +567,7 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 			failed = err
 			continue
 		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		if FileID(info) != e.ID {
+		if e.Kept || !info.Mode().IsRegular() || FileID(info) != e.ID {
 			if !slices.Contains(kept, e.Name) {
 				kept = append(kept, e.Name)
 			}
@@ -578,7 +575,7 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 		}
 		if e.Partial && !matchesCopyPrefix(from, to, e.Name, info) {
 			// With nothing to check it against it may still be half written.
-			if from == nil {
+			if from == nil && !slices.Contains(kept, e.Name) {
 				kept = append(kept, e.Name)
 			}
 			continue
@@ -589,6 +586,16 @@ func clearTemps(from, to *os.Root, path string) ([]string, error) {
 	}
 	if failed != nil {
 		return nil, failed
+	}
+	if len(kept) > 0 {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		for _, name := range kept {
+			if err := enc.Encode(tempEntry{Name: name, Kept: true}); err != nil {
+				return nil, err
+			}
+		}
+		return kept, config.WriteAtomic(path, buf.Bytes(), 0600)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err

@@ -947,7 +947,7 @@ func (e *Engine) delete(id string, told *string) error {
 		s.mu.Lock()
 		to := s.CarryTo
 		s.mu.Unlock()
-		return fmt.Errorf("Remove what an interrupted copy left in %s, then delete again: %w", to, err)
+		return fmt.Errorf("Could not finish the interrupted copy in %s: %w. Check the destination and try again", to, err)
 	}
 	kept := e.keptBy(s, told != nil)
 	if told != nil && *told != kept {
@@ -1080,6 +1080,9 @@ func (e *Engine) deleteOne(s *Session) error {
 		s.gone = false
 		s.mu.Unlock()
 		return err
+	}
+	if doc.Parent == "" {
+		e.forgetCarry(doc.LeftIn)
 	}
 	// The files an attachment left behind belong to the session, so they go
 	// with it rather than sitting in the store with nothing pointing at them.

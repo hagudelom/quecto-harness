@@ -659,6 +659,7 @@ func (e *Engine) carry(s *Session) bool {
 		e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": err.Error()}))
 		return false
 	}
+	e.forgetCarry(from)
 	// Only a folder whose every file is now in the new one may go, and only
 	// after the wait. One that keeps anything stays until the person acts.
 	if c.Complete() {
@@ -669,25 +670,37 @@ func (e *Engine) carry(s *Session) bool {
 	return true
 }
 
+// forgetCarry releases the names retained until the copy result or deletion is on disk.
+func (e *Engine) forgetCarry(from string) {
+	if from == "" {
+		return
+	}
+	path := e.scratchLedger().Temps(from)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("Could not remove the copy record %s: %v", path, err)
+	}
+}
+
 // settleCarry clears what a copy cut short left in the folder a move went to,
 // for a copy that will not run again, and returns how many names it kept. A
 // folder that is gone or is not the one the move named is left alone.
 func (e *Engine) settleCarry(s *Session) (int, error) {
 	s.mu.Lock()
 	from, fromID, to, toID := s.LeftIn, s.LeftInID, s.CarryTo, s.CarryToID
+	complete := s.Carried != nil
 	fromSeen, toSeen := s.leftInfo, s.carryInfo
 	s.mu.Unlock()
-	if from == "" || to == "" {
+	if complete || from == "" || to == "" {
 		return 0, nil
 	}
 	temps := e.scratchLedger().Temps(from)
-	if _, err := os.Lstat(temps); errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+	if _, err := os.Lstat(temps); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
 	}
 	dst, err := os.OpenRoot(to)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, os.Remove(temps)
-	}
 	if err != nil {
 		return 0, err
 	}
@@ -696,7 +709,7 @@ func (e *Engine) settleCarry(s *Session) (int, error) {
 		return 0, err
 	}
 	if !sameFolder(dst, toSeen, toID) {
-		return 0, os.Remove(temps)
+		return 0, fmt.Errorf("the original destination is unavailable at %s", to)
 	}
 	var src *os.Root
 	if r, err := os.OpenRoot(from); err == nil {
