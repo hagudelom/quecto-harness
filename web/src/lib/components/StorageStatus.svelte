@@ -53,8 +53,11 @@
             <CopyButton text={failure.trash} label="Copy trash path" />
           </div>
         {/if}
+        {#if failure.kept && !failure.record}
+          <p class="text-[12px] text-muted">It is no longer moved to the trash. Delete it yourself when you no longer need it.</p>
+        {/if}
         {#if failure.record}
-          <p class="text-[12px] text-muted">Repair or remove this record:</p>
+          <p class="text-[12px] text-muted">Repair this record, or remove it to keep the folder where it is:</p>
           <div class="flex items-center gap-1">
             <code class="min-w-0 select-all break-all">{failure.record}</code>
             <CopyButton text={failure.record} label="Copy record path" />
