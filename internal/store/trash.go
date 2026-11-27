@@ -1,0 +1,225 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// TrashHome is the person's own trash, on the volume that holds their home
+// folder. TrashTop is the top folder of the volume path is on, where another
+// volume keeps its trash. Tests replace both so nothing reaches the real trash.
+var (
+	TrashHome = homeTrash
+	TrashTop  = volumeTop
+)
+
+// errNoTrash is a folder on a volume with no trash this account can use.
+var errNoTrash = errors.New("its volume has no trash this account can use, so it stays where it is")
+
+// trashCan is a trash folder on one volume. files holds what is trashed. A
+// freedesktop trash also has info, with a record for each item, whose path
+// is relative to top on a volume other than the home one.
+type trashCan struct {
+	files, info, top string
+}
+
+// moveToTrash moves the folder at path, if it still has identity id, into the
+// trash of its own volume with one rename, and returns where it went. It is
+// named and recorded as origin, where a restore puts it back. A rename keeps
+// the folder's contents, attributes and open files as they are. When any step
+// fails the folder stays where it is.
+func moveToTrash(path, id, origin string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || id == "" || FileID(info) != id {
+		return "", errNotTheFolder
+	}
+	can, err := trashOf(path, info)
+	if err != nil {
+		return "", err
+	}
+	return can.put(path, id, origin)
+}
+
+// put renames path into the trash under the first free name, the base of
+// origin or that with a number after it. The identity is checked again right
+// before the rename.
+func (c trashCan) put(path, id, origin string) (string, error) {
+	base := filepath.Base(origin)
+	for i := 1; i <= 100; i++ {
+		name := base
+		if i > 1 {
+			name = base + " " + strconv.Itoa(i)
+		}
+		dest := filepath.Join(c.files, name)
+		release, err := c.reserve(name, origin)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		info, err := os.Lstat(path)
+		if err == nil && (!info.IsDir() || FileID(info) != id) {
+			err = errNotTheFolder
+		}
+		if err == nil {
+			err = renameNoReplace(path, dest)
+		}
+		if err == nil {
+			return dest, nil
+		}
+		release()
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free name for %s in %s", base, c.files)
+}
+
+// reserve claims name in a freedesktop trash by creating its record, which
+// fails when another item holds the name. release takes the record back.
+func (c trashCan) reserve(name, path string) (release func(), err error) {
+	if c.info == "" {
+		return func() {}, nil
+	}
+	if _, err := os.Lstat(filepath.Join(c.files, name)); !errors.Is(err, fs.ErrNotExist) {
+		return nil, fs.ErrExist
+	}
+	record := filepath.Join(c.info, name+".trashinfo")
+	f, err := os.OpenFile(record, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	release = func() { os.Remove(record) }
+	_, err = f.WriteString(c.trashInfo(path, time.Now()))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// trashInfo is the record a freedesktop trash keeps for path, deleted at.
+// The path is absolute in the home trash and relative to top in another.
+func (c trashCan) trashInfo(path string, at time.Time) string {
+	if c.top != "" {
+		if rel, err := filepath.Rel(c.top, path); err == nil {
+			path = rel
+		}
+	}
+	return "[Trash Info]\nPath=" + escapeTrashPath(path) + "\nDeletionDate=" + at.Format("2006-01-02T15:04:05") + "\n"
+}
+
+// escapeTrashPath percent-encodes every byte of p but the unreserved
+// characters of a URI and the slash.
+func escapeTrashPath(p string) string {
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-_.!~*'()/", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+// xdgHomeTrash is the home trash of the freedesktop trash specification.
+func xdgHomeTrash() string {
+	data := os.Getenv("XDG_DATA_HOME")
+	if data == "" || !filepath.IsAbs(data) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		data = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(data, "Trash")
+}
+
+// xdgCan is the freedesktop trash at dir, made if its parent exists, when it
+// and its two folders belong to this account and sit on device dev.
+func xdgCan(dir string, dev uint64, top string) (trashCan, bool) {
+	if _, err := os.Lstat(filepath.Dir(dir)); err != nil {
+		return trashCan{}, false
+	}
+	c := trashCan{files: filepath.Join(dir, "files"), info: filepath.Join(dir, "info"), top: top}
+	for _, d := range []string{dir, c.files, c.info} {
+		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return trashCan{}, false
+		}
+		if !ownFolder(d, dev) {
+			return trashCan{}, false
+		}
+	}
+	return c, true
+}
+
+// xdgTopCan is the freedesktop trash of the volume whose top folder is top:
+// .Trash/<uid> under a shared .Trash that is a real folder with the sticky
+// bit, or else .Trash-<uid>.
+func xdgTopCan(top string, dev uint64) (trashCan, bool) {
+	uid := strconv.Itoa(os.Getuid())
+	shared := filepath.Join(top, ".Trash")
+	if info, err := os.Lstat(shared); err == nil && info.IsDir() && info.Mode()&fs.ModeSticky != 0 {
+		if c, ok := xdgCan(filepath.Join(shared, uid), dev, top); ok {
+			return c, true
+		}
+	}
+	return xdgCan(filepath.Join(top, ".Trash-"+uid), dev, top)
+}
+
+// ownFolder reports whether dir is a folder, not a link, that this account
+// owns, on device dev.
+func ownFolder(dir string, dev uint64) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	d, ok := device(info)
+	return ok && d == dev && ownedByMe(info)
+}
+
+// volumeTop is the highest folder above path on the same device: the top of
+// its volume. Empty when the device is not known.
+func volumeTop(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	dev, ok := device(info)
+	if !ok {
+		return ""
+	}
+	dir := filepath.Clean(path)
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		pinfo, err := os.Lstat(parent)
+		if err != nil {
+			return dir
+		}
+		if d, ok := device(pinfo); !ok || d != dev {
+			return dir
+		}
+		dir = parent
+	}
+}

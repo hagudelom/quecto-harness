@@ -70,38 +70,6 @@ func IsScratch(root, dir string) bool {
 	return filepath.Dir(filepath.Clean(dir)) == real && scratchName.MatchString(filepath.Base(dir))
 }
 
-// RemoveAside removes the folder dir in root if it has identity id. It is
-// first renamed to the private name aside, which the caller has recorded, so
-// a removal cut short can be finished. A folder that fails the check is kept
-// under the private name.
-func RemoveAside(root, dir, id, aside string) error {
-	return (RemovalOrder{Folder: dir, ID: id, Aside: aside}).removeAside(root)
-}
-
-func (order RemovalOrder) removeAside(root string) error {
-	dir, id, aside := order.Folder, order.ID, order.Aside
-	if !inRoot(root, dir) {
-		return fmt.Errorf("%s is not in %s", dir, root)
-	}
-	if id == "" {
-		return fmt.Errorf("the identity of %s is not known, so it is kept", dir)
-	}
-	if !removalName.MatchString(aside) {
-		return fmt.Errorf("%s is not a private name for a folder being removed", aside)
-	}
-	path := filepath.Join(filepath.Dir(dir), aside)
-	if err := os.Rename(dir, path); err != nil {
-		return err
-	}
-	err := order.purgeAside(path)
-	if errors.Is(err, errNotTheFolder) {
-		// It stays aside, out of the sweep's reach, rather than go back under a
-		// name something else may hold by now.
-		return fmt.Errorf("%s was not the folder to remove, and is kept as %s: %w", dir, path, err)
-	}
-	return err
-}
-
 // inRoot reports whether dir sits directly in root, by name or with the
 // links in root followed.
 func inRoot(root, dir string) bool {
@@ -112,74 +80,8 @@ func inRoot(root, dir string) bool {
 // errNotTheFolder is a folder whose identity is not the one written down.
 var errNotTheFolder = errors.New("the folder is not the one to remove")
 
-// purge empties and removes the folder at path if, opened, it has identity
-// id. The folder is opened through its parent,
-// which refuses a link that leads out of the parent, and what is removed is
-// reached through the open folder, so a swap of the name meanwhile changes
-// nothing. The last step removes the name only if it is an empty folder.
-func purge(path, id string, check func(*os.Root) error) error {
-	parent, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	// A check that cannot be made is an error, which keeps the removal due
-	// for a later try; only a type or identity seen to differ ends it.
-	info, err := parent.Lstat(filepath.Base(path))
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return errNotTheFolder
-	}
-	r, err := parent.OpenRoot(filepath.Base(path))
-	if err != nil {
-		return err
-	}
-	if info, err = r.Stat("."); err != nil {
-		r.Close()
-		return err
-	}
-	if FileID(info) != id {
-		r.Close()
-		return errNotTheFolder
-	}
-	// The name has to be that very folder now, not a link to it, so what is
-	// emptied is the folder under the private name and nowhere else.
-	entry, err := parent.Lstat(filepath.Base(path))
-	if err != nil {
-		r.Close()
-		return err
-	}
-	if !entry.IsDir() || !os.SameFile(entry, info) {
-		r.Close()
-		return errNotTheFolder
-	}
-	if check != nil {
-		if err := check(r); err != nil {
-			r.Close()
-			return err
-		}
-	}
-	entries, err := fs.ReadDir(r.FS(), ".")
-	if err == nil {
-		for _, e := range entries {
-			if rerr := r.RemoveAll(e.Name()); rerr != nil && err == nil {
-				err = rerr
-			}
-		}
-	}
-	r.Close()
-	if err != nil {
-		return err
-	}
-	return removeEmptyDir(path)
-}
-
-// removalPrefix starts the private name of a folder being removed.
-const removalPrefix = ".removal-"
-
-// removalName is the whole name RemoveAside gives a folder it removes.
+// removalName is the private name a removal order's Aside gives a folder set
+// aside by a removal that was cut short.
 var removalName = regexp.MustCompile(`^\.removal-[0-9a-f]{12}$`)
 
 // randomHex is n random bytes in hex. rand.Read does not fail: it ends the

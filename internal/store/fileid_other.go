@@ -8,9 +8,11 @@ import "os"
 // a check by identity then rests on the path alone.
 func FileID(os.FileInfo) string { return "" }
 
-// removeEmptyDir removes path, which a caller has just emptied. With no file
-// identity no folder passes the check before it, so it is not reached.
-func removeEmptyDir(path string) error { return os.Remove(path) }
+// device is not known here.
+func device(os.FileInfo) (uint64, bool) { return 0, false }
+
+// ownedByMe cannot tell the owner here.
+func ownedByMe(os.FileInfo) bool { return false }
 
 // KnowsFileID reports whether FileID names files here. It does not, so no
 // scratch folder is removed.

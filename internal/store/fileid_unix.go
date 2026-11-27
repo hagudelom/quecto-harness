@@ -19,9 +19,20 @@ func FileID(info os.FileInfo) string {
 	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
 }
 
-// removeEmptyDir removes path only if it is an empty folder, never a file
-// or a folder with anything in it.
-func removeEmptyDir(path string) error { return syscall.Rmdir(path) }
+// device is the device a file is on.
+func device(info os.FileInfo) (uint64, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Dev), true
+}
+
+// ownedByMe reports whether the file belongs to the account the harness runs as.
+func ownedByMe(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
 
 // KnowsFileID reports whether FileID names files here, which removing a
 // scratch folder depends on.

@@ -52,7 +52,8 @@ func (e *Engine) Fence(s *Session) tools.Fence {
 
 // CreateScratch starts a conversation in a new folder of its own, for work
 // that needs no existing project. The record is on disk before the id is
-// handed out; a folder whose record could not be written is removed again.
+// handed out; a folder whose record could not be written is removed again
+// while it is still empty.
 func (e *Engine) CreateScratch() (*Session, error) {
 	if e.scratch == "" {
 		return nil, errors.New("No folder is set for conversations without a project")
@@ -67,7 +68,7 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		os.RemoveAll(dir)
+		os.Remove(dir)
 		return nil, err
 	}
 	s := newSession(store.NewID(), dir, a.ID, a.Model, e.cfg.Config().Toolset)
@@ -76,14 +77,14 @@ func (e *Engine) CreateScratch() (*Session, error) {
 	// names lacks one.
 	ledger := e.scratchLedger()
 	if err := ledger.Own(dir, s.ID, info); err != nil {
-		os.RemoveAll(dir)
+		os.Remove(dir)
 		return nil, fmt.Errorf("Record the folder made for the conversation: %w", err)
 	}
 	s.mu.Lock()
 	doc := s.doc()
 	s.mu.Unlock()
 	if err := e.store.Save(doc); err != nil {
-		os.RemoveAll(dir)
+		os.Remove(dir)
 		ledger.Forget(dir)
 		return nil, err
 	}
@@ -245,10 +246,11 @@ func (e *Engine) LauncherGone(id string) bool {
 	return !live
 }
 
-// removeScratch removes the scratch folder a deleted conversation worked in,
-// on the removal order written for it. It is left while any session names
-// it, while a session file cannot be read, since that one may, while the
-// session folder is not the one opened, and when the order does not hold.
+// removeScratch moves the scratch folder a deleted conversation worked in to
+// the trash, on the removal order written for it. It is left while any
+// session names it, while a session file cannot be read, since that one may,
+// while the session folder is not the one opened, and when the order does
+// not hold.
 func (e *Engine) removeScratch(dir string) {
 	if err := e.store.Replaced(); err != nil {
 		log.Printf("%s is left behind: %v", dir, err)
@@ -264,7 +266,7 @@ func (e *Engine) removeScratch(dir string) {
 			return
 		}
 	}
-	if err := e.scratchLedger().Remove(dir, time.Now()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if _, err := e.scratchLedger().Remove(dir, time.Now()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("%s: %v: the folder is left behind", dir, err)
 	}
 }
@@ -276,8 +278,8 @@ const (
 	sweepEvery = 6 * time.Hour
 )
 
-// Sweep removes, now and then, the scratch folders no conversation holds. It
-// returns when ctx ends.
+// Sweep moves to the trash, now and then, the scratch folders no conversation
+// holds. It returns when ctx ends.
 func (e *Engine) Sweep(ctx context.Context) {
 	if e.scratch == "" {
 		return
@@ -294,7 +296,7 @@ func (e *Engine) Sweep(ctx context.Context) {
 	}
 }
 
-// sweepOnce is one pass. Nothing is removed while a session file cannot be
+// sweepOnce is one pass. Nothing is moved while a session file cannot be
 // read, since that one may hold any folder, or once the session folder is
 // not the one opened.
 func (e *Engine) sweepOnce(now time.Time) []string {
@@ -310,7 +312,7 @@ func (e *Engine) sweepOnce(now time.Time) []string {
 	}
 	removed := e.scratchLedger().Sweep(claims, now)
 	if len(removed) > 0 {
-		log.Printf("Scratch sweep removed %d folders", len(removed))
+		log.Printf("Scratch sweep moved %d folders to the trash", len(removed))
 	}
 	return removed
 }

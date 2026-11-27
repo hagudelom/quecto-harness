@@ -34,7 +34,7 @@ func TestMintScratchMakesAPrivateFolder(t *testing.T) {
 	}
 }
 
-// A sweep removes a folder only on a removal order bound to the record made
+// A sweep moves a folder to the trash only on a removal order bound to the record made
 // with the folder, once its wait is over and while nothing in it changed. A
 // folder with no record, no order, an unreadable or mismatched one, or that a
 // session claims, is kept.
@@ -224,33 +224,6 @@ func TestCarryKeepsPermissionsAndLongNames(t *testing.T) {
 	}
 }
 
-// A folder that is not the one meant is kept aside, and the one meant is
-// removed with nothing left beside it.
-func TestRemoveAsideChecksTheFolderOutOfTheWay(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
-	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
-	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
-	if err := RemoveAside(root, dir, "0:0", removalPrefix+"aaaaaaaaaaaa"); err == nil {
-		t.Error("a folder with another identity was removed")
-	}
-	// The refused folder is kept aside, whole, and out of the sweep's reach.
-	kept, _ := filepath.Glob(filepath.Join(root, removalPrefix+"*", "sub", "a.txt"))
-	if len(kept) != 1 {
-		t.Fatalf("kept = %v", kept)
-	}
-	os.RemoveAll(filepath.Dir(filepath.Dir(kept[0])))
-	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
-	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
-	info, _ := os.Lstat(dir)
-	if err := RemoveAside(root, dir, FileID(info), removalPrefix+"bbbbbbbbbbbb"); err != nil {
-		t.Fatal(err)
-	}
-	if entries, _ := os.ReadDir(root); len(entries) != 0 {
-		t.Errorf("the root still holds %d entries", len(entries))
-	}
-}
-
 // A file read again after it was saved or deleted meanwhile does not come
 // back into the index.
 func TestRereadDoesNotBringBackASettledFile(t *testing.T) {
@@ -278,81 +251,8 @@ func TestRereadDoesNotBringBackASettledFile(t *testing.T) {
 	}
 }
 
-// A removal cut short after its folder was set aside is finished by the next
-// sweep, on the order that names the aside folder. A folder set aside that no
-// order names is kept, whatever lies beside it. A candidate that is not a
-// folder is kept aside rather than put back over whatever took its name.
-func TestARemovalCutShortIsFinished(t *testing.T) {
-	root, state := t.TempDir(), t.TempDir()
-	l := NewScratchLedger(state, root, "1:1")
-	dir := filepath.Join(root, "scratch-2026-11-26-aaaaaa")
-	os.MkdirAll(filepath.Join(dir, "sub"), 0o700)
-	writeFile(t, filepath.Join(dir, "sub", "a.txt"), "x")
-	info, _ := os.Lstat(dir)
-	if err := l.Own(dir, "s1", info); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.Order(dir, "s1", RemoveDeleted, "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	// What a crash after the folder was set aside leaves.
-	var order RemovalOrder
-	readJSON(l.orderPath(dir), &order)
-	order.Aside = removalPrefix + "aaaaaaaaaaaa"
-	writeJSON(l.orderPath(dir), order)
-	left := filepath.Join(root, order.Aside)
-	if err := os.Rename(dir, left); err != nil {
-		t.Fatal(err)
-	}
-	unbound := filepath.Join(root, removalPrefix+"bbbbbbbbbbbb")
-	os.Mkdir(unbound, 0o700)
-	uinfo, _ := os.Lstat(unbound)
-	writeFile(t, unbound+".id", FileID(uinfo))
-
-	l.Sweep(nil, time.Now().Add(time.Minute))
-	if _, err := os.Stat(left); !os.IsNotExist(err) {
-		t.Errorf("a removal cut short was not finished: %v", err)
-	}
-	if _, err := os.Stat(l.orderPath(dir)); !os.IsNotExist(err) {
-		t.Errorf("the order outlived the removal: %v", err)
-	}
-	if _, err := os.Stat(unbound); err != nil {
-		t.Errorf("a folder set aside with no order was removed: %v", err)
-	}
-
-	file := filepath.Join(root, "scratch-2026-11-26-bbbbbb")
-	writeFile(t, file, "x")
-	finfo, _ := os.Lstat(file)
-	if err := RemoveAside(root, file, FileID(finfo), removalPrefix+"cccccccccccc"); err == nil {
-		t.Error("a file was taken for a folder to remove")
-	}
-	if _, err := os.Lstat(file); err == nil {
-		t.Error("the file was put back under a name something else may hold")
-	}
-}
-
-// A folder moved out of the root with a link left in its place is not
-// emptied, though the link leads to the same folder.
-func TestPurgeDoesNotFollowALinkOut(t *testing.T) {
-	root, outside := t.TempDir(), t.TempDir()
-	dir := filepath.Join(outside, "moved")
-	os.Mkdir(dir, 0o700)
-	writeFile(t, filepath.Join(dir, "keep.txt"), "x")
-	info, _ := os.Lstat(dir)
-	aside := filepath.Join(root, removalPrefix+"eeeeeeeeeeee")
-	if err := os.Symlink(dir, aside); err != nil {
-		t.Fatal(err)
-	}
-	if err := purge(aside, FileID(info), nil); err == nil {
-		t.Error("a link out of the root was purged")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
-		t.Errorf("the folder the link leads to was emptied: %v", err)
-	}
-}
-
-// A folder that cannot be checked for now keeps its removal order, and the
-// sweep finishes it once it can be.
+// A folder that cannot be checked for now stays in place with its removal
+// order, and the sweep moves it once it can be.
 func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
 	root, state := t.TempDir(), t.TempDir()
 	l := NewScratchLedger(state, root, "1:1")
@@ -366,21 +266,27 @@ func TestARemovalThatCannotBeCheckedWaits(t *testing.T) {
 	if err := l.Order(dir, "s1", RemoveDeleted, "", time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	os.Chmod(filepath.Join(dir, "sub"), 0o500)
+	os.Chmod(filepath.Join(dir, "sub"), 0o000)
 	t.Cleanup(func() {
 		matches, _ := filepath.Glob(filepath.Join(root, "*", "sub"))
 		for _, m := range matches {
 			os.Chmod(m, 0o700)
 		}
 	})
-	if err := l.Remove(dir, time.Now().Add(time.Minute)); err == nil {
+	if _, err := l.Remove(dir, time.Now().Add(time.Minute)); err == nil {
 		t.Fatal("a folder that could not be opened was reported removed")
 	}
-	var order RemovalOrder
-	if err := readJSON(l.orderPath(dir), &order); err != nil || order.Aside == "" {
-		t.Fatalf("order = %+v, %v, want it kept with the folder set aside", order, err)
+	if _, err := os.Stat(filepath.Join(dir, "sub")); err != nil {
+		t.Fatalf("the folder left its place: %v", err)
 	}
-	os.Chmod(filepath.Join(root, order.Aside, "sub"), 0o700)
+	if _, err := os.Stat(l.orderPath(dir)); err != nil {
+		t.Fatalf("the order was dropped: %v", err)
+	}
+	os.Chmod(filepath.Join(dir, "sub"), 0o700)
+	var order RemovalOrder
+	readJSON(l.orderPath(dir), &order)
+	order.At = time.Now()
+	writeJSON(l.orderPath(dir), order)
 	l.Sweep(nil, time.Now().Add(time.Minute))
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Errorf("the root still holds %d entries after the sweep", len(left))
@@ -401,7 +307,7 @@ func TestARemovalOutsideTheRootIsNotFinished(t *testing.T) {
 	root, state, outside := t.TempDir(), t.TempDir(), t.TempDir()
 	l := NewScratchLedger(state, root, "1:1")
 	dir := filepath.Join(outside, "scratch-2026-11-26-aaaaaa")
-	aside := filepath.Join(outside, removalPrefix+"aaaaaaaaaaaa")
+	aside := filepath.Join(outside, ".removal-aaaaaaaaaaaa")
 	os.Mkdir(aside, 0o700)
 	writeFile(t, filepath.Join(aside, "keep.txt"), "x")
 	info, _ := os.Lstat(aside)
@@ -411,7 +317,7 @@ func TestARemovalOutsideTheRootIsNotFinished(t *testing.T) {
 	if writeJSON(l.ownerPath(dir), owner) != nil || writeJSON(l.orderPath(dir), order) != nil {
 		t.Fatal("the records were not written")
 	}
-	if err := l.Remove(dir, time.Now()); err == nil {
+	if _, err := l.Remove(dir, time.Now()); err == nil {
 		t.Error("a removal outside the root was finished")
 	}
 	if _, err := os.Stat(filepath.Join(aside, "keep.txt")); err != nil {
@@ -434,7 +340,10 @@ func TestRemovalsOfOneLedgerTakeTurns(t *testing.T) {
 	}
 	l.mu.Lock()
 	done := make(chan error, 1)
-	go func() { done <- l.Remove(dir, time.Now().Add(time.Minute)) }()
+	go func() {
+		_, err := l.Remove(dir, time.Now().Add(time.Minute))
+		done <- err
+	}()
 	select {
 	case <-done:
 		l.mu.Unlock()
@@ -488,66 +397,6 @@ func TestWithdrawAndForgetWaitForARemoval(t *testing.T) {
 	}
 }
 
-func TestResumedCopyRemovalChecksRemainingFiles(t *testing.T) {
-	for _, destination := range []string{"matching", "edited", "unknown"} {
-		t.Run(destination, func(t *testing.T) {
-			root, dst := t.TempDir(), t.TempDir()
-			ledger := NewScratchLedger(t.TempDir(), root, "store")
-			dir, err := MintScratch(root, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, filepath.Join(dir, "note"), "original")
-			writeFile(t, filepath.Join(dst, "note"), "original")
-			info, err := os.Stat(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := ledger.Own(dir, "session", info); err != nil {
-				t.Fatal(err)
-			}
-			to := dst
-			if destination == "unknown" {
-				to = ""
-			}
-			if err := ledger.Order(dir, "session", RemoveCopied, to, time.Now()); err != nil {
-				t.Fatal(err)
-			}
-			_, order, err := ledger.bound(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			order.Aside = removalPrefix + "aaaaaaaaaaaa"
-			if err := writeJSON(ledger.orderPath(dir), order); err != nil {
-				t.Fatal(err)
-			}
-			aside := filepath.Join(root, order.Aside)
-			if err := os.Rename(dir, aside); err != nil {
-				t.Fatal(err)
-			}
-			if destination == "edited" {
-				writeFile(t, filepath.Join(dst, "note"), "changed")
-			}
-			err = ledger.Remove(dir, time.Now().AddDate(1, 0, 0))
-			if destination == "matching" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := os.Stat(aside); !os.IsNotExist(err) {
-					t.Fatalf("Aside remains: %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), aside) {
-				t.Errorf("Missing retained path in error: %v", err)
-			}
-			if got, err := os.ReadFile(filepath.Join(aside, "note")); err != nil || string(got) != "original" {
-				t.Fatalf("Original = %q, %v", got, err)
-			}
-		})
-	}
-}
-
 func TestCopyRequiresItsEmptyDirectories(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(src, "empty"), 0700); err != nil {
@@ -555,31 +404,6 @@ func TestCopyRequiresItsEmptyDirectories(t *testing.T) {
 	}
 	if err := sameCopy(src, dst); err == nil {
 		t.Fatal("A missing empty directory matched")
-	}
-}
-
-func TestInitialPurgeChecksTheCopyAfterRename(t *testing.T) {
-	root, dst := t.TempDir(), t.TempDir()
-	dir, err := MintScratch(root, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(dir, "note"), "original")
-	writeFile(t, filepath.Join(dst, "note"), "original")
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	order := RemovalOrder{Folder: dir, ID: FileID(info), Reason: RemoveCopied, To: dst, At: time.Now(), Aside: removalPrefix + "aaaaaaaaaaaa"}
-	if err := order.checkSource(dir); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(dst, "note"), "modified")
-	if err := order.removeAside(root); err == nil {
-		t.Fatal("Removed the original after the destination changed")
-	}
-	if got, err := os.ReadFile(filepath.Join(root, order.Aside, "note")); err != nil || string(got) != "original" {
-		t.Fatalf("Retained file = %q, %v", got, err)
 	}
 }
 

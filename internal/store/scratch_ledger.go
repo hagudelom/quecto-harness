@@ -38,9 +38,9 @@ type ScratchOwner struct {
 	Made    time.Time `json:"made"`
 }
 
-// RemovalOrder is leave to remove a folder, bound to its owner record. Nothing
-// under the folder may change after At. Aside, written before the folder is
-// moved there, is the private name a removal cut short is finished under.
+// RemovalOrder is leave to move a folder to the trash, bound to its owner
+// record. Nothing under the folder may change after At. Aside names a private
+// folder a removal cut short left it under, which goes back under its name.
 type RemovalOrder struct {
 	Folder  string    `json:"folder"`
 	Session string    `json:"session"`
@@ -359,107 +359,139 @@ func (l *ScratchLedger) owner(folder string) (ScratchOwner, error) {
 	return o, err
 }
 
-// Remove removes folder now if its order holds: bound to its owner record and
-// this store, past its wait, with its recorded identity, unchanged since the
-// order and, after a copy, matching the copy. Otherwise it returns why not.
-func (l *ScratchLedger) Remove(folder string, now time.Time) error {
+// Remove moves folder to the trash now if its order holds: bound to its owner
+// record and this store, past its wait, with its recorded identity, unchanged
+// since the order and, after a copy, matching the copy. It returns where the
+// folder went, or why it stays.
+func (l *ScratchLedger) Remove(folder string, now time.Time) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	owner, order, err := l.bound(folder)
 	if err != nil {
-		return err
+		return "", err
 	}
 	switch order.Reason {
 	case RemoveDeleted:
 	case RemoveCopied:
 		if now.Sub(order.At) < sweepFull {
-			return errors.New("the wait after the copy is not over")
+			return "", errors.New("the wait after the copy is not over")
 		}
 	default:
-		return fmt.Errorf("the removal order gives no known reason")
+		return "", fmt.Errorf("the removal order gives no known reason")
 	}
 	if order.Aside != "" {
-		if done, err := l.finishAside(owner, order); done {
-			return err
+		if trash, done, err := l.finishAside(owner, order, now); done {
+			return trash, err
 		}
 	}
 	info, err := os.Lstat(folder)
 	if errors.Is(err, os.ErrNotExist) {
 		l.forget(folder)
-		return err
+		return "", err
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !info.IsDir() || FileID(info) != owner.ID {
-		return errors.New("the folder is not the one that was made")
+		return "", errors.New("the folder is not the one that was made")
 	}
 	if err := order.checkSource(folder); err != nil {
-		return err
+		return "", err
 	}
 	if _, latest, err := l.bound(folder); err != nil || latest != order {
-		return errors.New("the removal order changed during the check")
+		return "", errors.New("the removal order changed during the check")
 	}
-	order.Aside = removalPrefix + randomHex(6)
-	if err := writeJSON(l.orderPath(folder), order); err != nil {
-		return err
-	}
-	err = order.removeAside(l.root)
+	beforeTrash(folder)
+	trash, err := moveToTrash(folder, owner.ID, folder)
 	if errors.Is(err, errNotTheFolder) {
 		l.withdraw(folder)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	l.forget(folder)
-	return nil
+	l.trashed(folder, trash, now)
+	return trash, nil
 }
 
-// finishAside finishes a removal the order began, whose folder is under the
-// order's private name. done is false when nothing is there, so the folder
-// was never moved and its removal starts afresh.
-func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder) (done bool, err error) {
+// beforeTrash runs between the last check of a folder and its move to the
+// trash. Tests replace it to change the folder or its copy in between.
+var beforeTrash = func(folder string) {}
+
+// Trashed records where a folder went, in place of its other records.
+type Trashed struct {
+	Folder string    `json:"folder"`
+	Trash  string    `json:"trash"`
+	At     time.Time `json:"at"`
+}
+
+func (l *ScratchLedger) trashedPath(folder string) string {
+	return filepath.Join(l.dir, filepath.Base(folder)+".trashed.json")
+}
+
+// trashed forgets a folder moved to the trash and records where it went.
+func (l *ScratchLedger) trashed(folder, trash string, at time.Time) {
+	l.forget(folder)
+	log.Printf("Moved %s to the trash as %s", folder, trash)
+	if err := writeJSON(l.trashedPath(folder), Trashed{Folder: folder, Trash: trash, At: at.UTC()}); err != nil {
+		log.Printf("Could not record where %s went: %v", folder, err)
+	}
+}
+
+// Trash is where folder was moved to the trash, empty when it was not.
+func (l *ScratchLedger) Trash(folder string) string {
+	var t Trashed
+	if readJSON(l.trashedPath(folder), &t) != nil || t.Folder != folder {
+		return ""
+	}
+	return t.Trash
+}
+
+// finishAside settles a folder a removal cut short left under the order's
+// private name. It goes back under its own name when that is free and stays
+// there with its order withdrawn, since the rename changed it after the order.
+// When the name is taken it goes to the trash. done is false when nothing is
+// aside and the folder is still under its name.
+func (l *ScratchLedger) finishAside(owner ScratchOwner, order RemovalOrder, now time.Time) (trash string, done bool, err error) {
 	if !removalName.MatchString(order.Aside) {
-		return true, errors.New("the removal order names no private folder")
+		return "", true, errors.New("the removal order names no private folder")
 	}
 	if !inRoot(l.root, owner.Folder) {
-		return true, fmt.Errorf("%s is not in %s", owner.Folder, l.root)
+		return "", true, fmt.Errorf("%s is not in %s", owner.Folder, l.root)
 	}
 	aside := filepath.Join(filepath.Dir(owner.Folder), order.Aside)
-	if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+	info, err := os.Lstat(aside)
+	if errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Lstat(owner.Folder); errors.Is(err, os.ErrNotExist) {
 			l.forget(owner.Folder)
-			return true, nil
+			return "", true, nil
 		}
-		return false, nil
-	}
-	err = order.purgeAside(aside)
-	if errors.Is(err, errNotTheFolder) {
-		l.withdraw(owner.Folder)
-		return true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
+		return "", false, nil
 	}
 	if err != nil {
-		return true, err
+		return "", true, err
 	}
-	l.forget(owner.Folder)
-	return true, nil
+	if !info.IsDir() || FileID(info) != owner.ID {
+		l.withdraw(owner.Folder)
+		return "", true, fmt.Errorf("%s was not the folder to remove, and is kept", aside)
+	}
+	err = renameNoReplace(aside, owner.Folder)
+	if err == nil {
+		l.withdraw(owner.Folder)
+		return "", true, fmt.Errorf("its removal was cut short, so it is back under its own name and kept")
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return "", true, fmt.Errorf("%s is kept: %w", aside, err)
+	}
+	trash, err = moveToTrash(aside, owner.ID, owner.Folder)
+	if err != nil {
+		return "", true, fmt.Errorf("%s is kept: %w", aside, err)
+	}
+	l.trashed(owner.Folder, trash, now)
+	return trash, true, nil
 }
 
-func (order RemovalOrder) purgeAside(aside string) error {
-	var check func(*os.Root) error
-	if order.Reason == RemoveCopied {
-		check = func(root *os.Root) error {
-			if err := checkCopy(root, order.To); err != nil {
-				return fmt.Errorf("files kept in %s: %v", aside, err)
-			}
-			return nil
-		}
-	}
-	return purge(aside, order.ID, check)
-}
-
-// Sweep removes the folders whose removal orders hold and that no session
-// claims, and returns them. A folder with no order is never taken.
+// Sweep moves to the trash the folders whose removal orders hold and that no
+// session claims, and returns them. A folder with no order is never taken.
 func (l *ScratchLedger) Sweep(claims []string, now time.Time) []string {
 	held := map[string]bool{}
 	for _, c := range claims {
@@ -481,7 +513,7 @@ func (l *ScratchLedger) Sweep(claims []string, now time.Time) []string {
 			filepath.Base(owner.Folder) != base || held[filepath.Clean(owner.Folder)] {
 			continue
 		}
-		if err := l.Remove(owner.Folder, now); err == nil {
+		if _, err := l.Remove(owner.Folder, now); err == nil {
 			removed = append(removed, owner.Folder)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("%s is kept: %v", owner.Folder, err)
