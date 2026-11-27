@@ -1070,6 +1070,20 @@ func (s *Sessions) Delete(id string) error {
 		s.mu.Unlock()
 		return ErrNotFound
 	}
+	if statErr == nil {
+		s.ledMu.Lock()
+		generation := s.led.Cleanup[id].OutputGeneration
+		s.ledMu.Unlock()
+		if generation != "" {
+			current, err := outputGeneration(s.filesDir(id), false)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("Check saved output: %w", err)
+			}
+			if current != generation {
+				return errors.Join(errOutputChanged, s.settle(id, false))
+			}
+		}
+	}
 	if err := s.markPending(id); err != nil {
 		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
@@ -1088,21 +1102,17 @@ func (s *Sessions) removeOutput(id string) error {
 	s.ledMu.Lock()
 	generation := s.led.Cleanup[id].OutputGeneration
 	s.ledMu.Unlock()
-	absent := false
-	if generation != "" {
-		current, err := outputGeneration(s.filesDir(id), false)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			absent = true
-		case errors.Is(err, errOutputChanged), err == nil && current != generation:
-			return errors.Join(errOutputChanged, s.settle(id, true))
-		case err != nil:
-			return fmt.Errorf("Check the saved output for %s before retrying: %w", id, err)
-		}
-	}
 	var rmErr error
-	if !absent {
+	if generation == "" {
 		rmErr = s.removeFolder(id)
+	} else {
+		rmErr = removeConfirmedOutput(s.filesDir(id), generation)
+		if errors.Is(rmErr, errOutputChanged) {
+			return errors.Join(rmErr, s.settle(id, true))
+		}
+		if errors.Is(rmErr, ErrRecoveryConflict) {
+			return fmt.Errorf("Check saved output: %w", rmErr)
+		}
 	}
 	if rmErr != nil {
 		log.Printf("sessions/%s.files: %v: the folder is left behind", id, rmErr)

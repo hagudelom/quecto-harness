@@ -6,6 +6,7 @@ export interface RecoveryItem {
   id: string;
   kind: "archive" | "output" | "run" | "record";
   generation?: string;
+  repair?: string;
 }
 
 export interface UnreadableSession {

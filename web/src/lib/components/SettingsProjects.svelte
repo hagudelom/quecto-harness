@@ -148,7 +148,10 @@
         <button class="btn btn-sm btn-ghost" onclick={() => onopen(item.id)}>Open run</button>
         <button class="btn btn-sm btn-ghost" onclick={() => deleteRun(item.id)}>Delete run</button>
       {:else if item.kind === "record"}
-        <span>Inspect in the sessions directory <code>{item.name}</code></span>
+        <span>
+          Inspect in the sessions directory <code>{item.name}</code>
+          {#if item.repair}<br />{item.repair}{/if}
+        </span>
       {:else}
         <code>{item.name}</code>
         <button class="btn btn-sm btn-ghost" disabled={checking} onclick={() => deleteRetained(item)}>

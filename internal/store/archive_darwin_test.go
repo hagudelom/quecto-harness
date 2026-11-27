@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -38,5 +40,44 @@ func TestARefusedArchiveKeepsTheDeletionOrder(t *testing.T) {
 	}
 	if !st.Pending(sess.ID) || !reopened.Pending(sess.ID) || len(reopened.Family(sess.Parent)) != 1 {
 		t.Fatal("The failed archive discarded the deletion order or launcher")
+	}
+}
+
+func TestPartialOutputRemovalRetainsItsMarkerUntilRetry(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	path := s.filesDir(id)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.RecoveryItems()
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	file := filepath.Join(path, "locked")
+	if err := os.WriteFile(file, []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Chflags(file, 2); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { syscall.Chflags(file, 0) })
+	if err := s.DeleteRetained(id+".files", items[0].Generation); !errors.Is(err, ErrLeftBehind) {
+		t.Fatal(err)
+	}
+	if got, err := outputGeneration(path, false); err != nil || got != items[0].Generation {
+		t.Fatalf("Partial removal generation = %q, %v", got, err)
+	}
+	if err := syscall.Chflags(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(s.dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("Retry left output behind", err)
 	}
 }

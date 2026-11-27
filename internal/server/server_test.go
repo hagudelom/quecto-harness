@@ -3334,6 +3334,31 @@ func TestRetainedOutputAndArchivesCanBeRemovedIndependently(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+	folder := filepath.Join(dir, id+".files")
+	if err := os.Rename(folder, folder+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(folder, os.DirFS(folder+".original")); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(folder, "new-output")
+	if err := os.WriteFile(extra, []byte("restored"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "DELETE", outputURL, nil); w.Code != http.StatusConflict {
+		t.Fatalf("Stale confirmation = %d %s", w.Code, w.Body)
+	}
+	if data, err := os.ReadFile(extra); err != nil || string(data) != "restored" {
+		t.Fatal("Lost restored output", err)
+	}
+	if err := json.Unmarshal(f.do(t, "GET", base, nil).Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Kind == "output" {
+			outputURL = base + "/" + item.Name + "?generation=" + item.Generation
+		}
+	}
 	if w := f.do(t, "DELETE", outputURL, nil); w.Code != 204 {
 		t.Fatalf("Delete output = %d %s", w.Code, w.Body.String())
 	}
@@ -3418,5 +3443,62 @@ func TestStaleArchiveConfirmationKeepsTheNextArchive(t *testing.T) {
 	}
 	if data, err := os.ReadFile(second); err != nil || string(data) != "{second" {
 		t.Fatalf("Second archive = %q, %v", data, err)
+	}
+}
+
+func TestRecoveryExplainsConflictingOutputMarkers(t *testing.T) {
+	f := newFixture(t)
+	id := store.NewID()
+	path := filepath.Join(f.cfg.Paths().Sessions, id+".files")
+	if err := f.srv.store.Save(&store.Session{ID: id, Project: f.project}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.cfg.Paths().Sessions, id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const base = "/api/recovery/items"
+	first := f.do(t, "GET", base, nil)
+	var items []store.RecoveryItem
+	if err := json.Unmarshal(first.Body.Bytes(), &items); err != nil || len(items) != 1 {
+		t.Fatal(first.Body.String(), err)
+	}
+	markers, err := os.ReadDir(path)
+	if err != nil || len(markers) != 1 {
+		t.Fatal(markers, err)
+	}
+	locked := filepath.Join(path, "locked")
+	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "saved"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0700) })
+	if w := f.do(t, "DELETE", base+"/"+id+".files?generation="+items[0].Generation, nil); w.Code != 409 {
+		if os.Geteuid() == 0 {
+			t.Skip("Root can remove the protected file")
+		}
+		t.Fatalf("Expected pending cleanup, got %d %s", w.Code, w.Body)
+	}
+	second := ".recovery-" + strings.Repeat("B", 26)
+	if err := os.WriteFile(filepath.Join(path, second), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := f.do(t, "DELETE", "/api/projects", map[string]string{"path": f.project})
+	if project.Code != http.StatusConflict {
+		t.Fatalf("Project removal = %d %s", project.Code, project.Body)
+	}
+	for _, w := range []*httptest.ResponseRecorder{project, f.do(t, "GET", base, nil), f.do(t, "DELETE", base+"/"+id+".files?generation="+items[0].Generation, nil)} {
+		for _, part := range []string{markers[0].Name(), second, "move", "refresh"} {
+			if !strings.Contains(w.Body.String(), part) {
+				t.Fatalf("%d %s lacks %s", w.Code, w.Body, part)
+			}
+		}
 	}
 }

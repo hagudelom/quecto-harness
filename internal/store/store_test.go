@@ -1634,3 +1634,72 @@ func TestPendingOutputConfirmationCannotRemoveAReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRestoredCopyRequiresANewOutputConfirmation(t *testing.T) {
+	for _, action := range []string{"confirmation", "restart", "transcript"} {
+		t.Run(action, func(t *testing.T) {
+			s, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := NewID()
+			path := s.filesDir(id)
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			items, err := s.RecoveryItems()
+			if err != nil || len(items) != 1 {
+				t.Fatal(items, err)
+			}
+			gen := items[0].Generation
+			if action != "confirmation" {
+				if err := s.orderOutput(id, gen); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(path, path+".original"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.CopyFS(path, os.DirFS(path+".original")); err != nil {
+				t.Fatal(err)
+			}
+			extra := filepath.Join(path, "new")
+			if err := os.WriteFile(extra, []byte("saved"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			switch action {
+			case "confirmation":
+				if err := s.DeleteRetained(id+".files", gen); !errors.Is(err, errOutputChanged) {
+					t.Errorf("Stale confirmation = %v", err)
+				}
+			case "restart":
+				if s, err = Open(s.dir); err != nil || s.Pending(id) {
+					t.Fatal("Stale order", err)
+				}
+			case "transcript":
+				if err := s.Save(sample(id, time.Now())); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Delete(id); !errors.Is(err, errOutputChanged) {
+					t.Errorf("Stale order = %v", err)
+				}
+				if _, err := os.Stat(s.path(id)); err != nil {
+					t.Error("Lost restored transcript", err)
+				}
+			}
+			if data, err := os.ReadFile(extra); err != nil || string(data) != "saved" {
+				t.Fatal("Lost restored output", err)
+			}
+			if action == "transcript" {
+				return
+			}
+			items, err = s.RecoveryItems()
+			if err != nil || len(items) != 1 || items[0].Generation == gen {
+				t.Fatal("No fresh confirmation", items, err)
+			}
+			if err := s.DeleteRetained(id+".files", items[0].Generation); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

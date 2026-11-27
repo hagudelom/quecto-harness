@@ -397,8 +397,9 @@ shows the card in its answered state.
   The deletion request names the archive shown in the confirmation. An obsolete name returns 409.
   Archived transcripts and retained output can be deleted separately. A restored
   transcript keeps its output. A retained output directory receives a random recovery
-  marker when listed. Its deletion requires that generation. A replacement directory
-  requires a fresh confirmation. If the directory cannot be marked, inspect it manually.
+  marker when listed. Deletion checks the marker and the directory’s device and inode.
+  A restored copy requires a fresh confirmation. Cleanup removes the marker last.
+  If the directory cannot be marked, inspect it manually.
 - A deletion records its cleanup before removing anything. If removing the output fails,
   the session stays listed and the cleanup is retried at startup or on a later deletion.
   A failed removal also records its order in `<id>.cleanup` until completion or archival.
@@ -411,9 +412,9 @@ shows the card in its answered state.
   A contradictory marker is renamed to
   `<id>.cleanup.ambiguous-<n>`. Check transcripts lists those markers and divergent
   backups for inspection. A backup parent relation keeps an unreadable run in its
-  launcher’s family until the run is repaired or archived. Startup repairs missing or differing copies. Without either
-  copy, readable transcripts supply the relationships and failed removal orders identify
-  output to retry. Unclaimed output stays available in Settings > Projects.
+  launcher’s family until the run is repaired or archived. Startup repairs missing or
+  differing copies. Without either copy, readable transcripts supply the relationships
+  and failed removal orders identify output to retry. Unclaimed output stays available in Settings > Projects.
   Cleanup accepts a map of relations or a list of IDs resolved through the parent map.
   On macOS and Linux the server locks both the state directory and the sessions directory before
   opening its stores.

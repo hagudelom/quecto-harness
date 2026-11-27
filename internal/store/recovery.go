@@ -221,6 +221,7 @@ type RecoveryItem struct {
 	ID         string `json:"id"`
 	Kind       string `json:"kind"`
 	Generation string `json:"generation,omitempty"`
+	Repair     string `json:"repair,omitempty"`
 }
 
 func retainedItem(name string) (RecoveryItem, bool) {
@@ -235,7 +236,10 @@ func retainedItem(name string) (RecoveryItem, bool) {
 
 var outputMarker = regexp.MustCompile(`^\.recovery-([A-Z2-7]{26,})$`)
 
-var errOutputChanged = errors.New("The saved output has changed: refresh the list before deleting it")
+// ErrRecoveryConflict requires a fresh confirmation or repair of saved output.
+var ErrRecoveryConflict = errors.New("saved output requires inspection")
+
+var errOutputChanged = &fileError{kind: ErrRecoveryConflict, msg: "The saved output has changed: refresh the list before deleting it"}
 
 // The marker belongs to this output directory and goes away with it.
 // A directory without a marker receives one when first listed for recovery.
@@ -259,18 +263,28 @@ func outputGeneration(path string, create bool) (string, error) {
 	if !os.SameFile(info, current) {
 		return "", errOutputChanged
 	}
-	names, err := fs.ReadDir(root.FS(), ".")
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return "", err
 	}
+	return generationIn(root, current, entries, create)
+}
+
+func generationIn(root *os.Root, current os.FileInfo, entries []fs.DirEntry, create bool) (string, error) {
+	identity := outputIdentity(current)
+	if identity == "" {
+		return "", errors.New("the output directory identity is unavailable")
+	}
+	var markers []string
 	var token string
-	for _, e := range names {
+	for _, e := range entries {
 		if match := outputMarker.FindStringSubmatch(e.Name()); match != nil && e.Type().IsRegular() {
-			if token != "" {
-				return "", errors.New("The output has multiple recovery markers")
-			}
+			markers = append(markers, e.Name())
 			token = match[1]
 		}
+	}
+	if len(markers) > 1 {
+		return "", &fileError{kind: ErrRecoveryConflict, msg: fmt.Sprintf("multiple recovery markers in %s: move %s out of the directory, then refresh the recovery list", root.Name(), strings.Join(markers, ", "))}
 	}
 	if token == "" && create {
 		token = strings.ToUpper(rand.Text())
@@ -278,10 +292,14 @@ func outputGeneration(path string, create bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		err = f.Close()
-		return token, err
+		if err := f.Close(); err != nil {
+			return "", err
+		}
 	}
-	return token, nil
+	if token == "" {
+		return "", nil
+	}
+	return token + "." + identity, nil
 }
 
 func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
@@ -305,6 +323,7 @@ func (s *Sessions) RecoveryItems() ([]RecoveryItem, error) {
 					lock.Unlock()
 					if err != nil {
 						item.Kind = "record"
+						item.Repair = "Check saved output: " + err.Error()
 					}
 				}
 				items = append(items, item)
@@ -378,6 +397,9 @@ func (s *Sessions) DeleteRetained(name, generation string) error {
 		return fmt.Errorf("Session %s has a transcript again: check transcripts before deleting its output", item.ID)
 	}
 	current, err := outputGeneration(path, false)
+	if err != nil && errors.Is(err, ErrRecoveryConflict) {
+		return fmt.Errorf("Check saved output: %w", err)
+	}
 	if err != nil || generation == "" || current != generation {
 		return errOutputChanged
 	}
@@ -385,4 +407,104 @@ func (s *Sessions) DeleteRetained(name, generation string) error {
 		return fmt.Errorf("Record removal of %s: %w", name, err)
 	}
 	return s.removeOutput(item.ID)
+}
+
+// removeConfirmedOutput keeps the recovery marker until every payload entry
+// has gone. An empty directory with the same identity can finish a pending
+// removal interrupted after the marker was removed.
+func removeConfirmedOutput(path, generation string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	token, id, ok := strings.Cut(generation, ".")
+	if !ok || !info.IsDir() || id != outputIdentity(info) {
+		return errOutputChanged
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return errOutputChanged
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	current, err := generationIn(root, opened, entries, false)
+	if err != nil {
+		return err
+	}
+	if current != generation && !(current == "" && len(entries) == 0) {
+		return errOutputChanged
+	}
+	marker := ".recovery-" + token
+	for _, e := range entries {
+		if e.Name() != marker {
+			if err := removeOutputEntry(root, e); err != nil {
+				return err
+			}
+		}
+	}
+	if current != "" {
+		if err := root.Remove(marker); err != nil {
+			return err
+		}
+	}
+	now, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, now) {
+		return errOutputChanged
+	}
+	if err := removeEmptyOutput(path); err != nil {
+		if current != "" {
+			if f, e := root.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); e == nil {
+				f.Close()
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func removeOutputEntry(parent *os.Root, e fs.DirEntry) error {
+	if e.IsDir() {
+		want, err := e.Info()
+		if err != nil {
+			return err
+		}
+		dir, err := parent.OpenRoot(e.Name())
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		info, err := dir.Stat(".")
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(want, info) {
+			return errOutputChanged
+		}
+		items, err := fs.ReadDir(dir.FS(), ".")
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if err := removeOutputEntry(dir, item); err != nil {
+				return err
+			}
+		}
+	}
+	return parent.Remove(e.Name())
 }
