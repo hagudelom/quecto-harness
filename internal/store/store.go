@@ -414,14 +414,14 @@ func (s *Sessions) Replaced() error {
 }
 
 // List returns the sessions of one project, newest first, or every session
-// when project is empty. Subagent runs stay out of the listing; Children is
-// the only way to reach one.
+// when project is empty. Subagent runs stay out of the listing, and Children
+// is the way to reach one, unless the session that launched it is gone.
 func (s *Sessions) List(project string) []Summary {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]Summary, 0, len(s.index))
 	for _, v := range s.index {
-		if v.Parent != "" {
+		if v.Parent != "" && !s.goneLocked(v.Parent) {
 			continue
 		}
 		if project == "" || v.Project == project {
@@ -500,6 +500,19 @@ func (s *Sessions) Reread() {
 		}
 		s.mu.Unlock()
 	}
+}
+
+// Gone reports whether the session id has no record: none is indexed and no
+// unread file may hold it.
+func (s *Sessions) Gone(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.goneLocked(id)
+}
+
+func (s *Sessions) goneLocked(id string) bool {
+	_, known := s.index[id]
+	return !known && !s.unread[id+".json"]
 }
 
 // newerFirst is the listing order, newest session first.

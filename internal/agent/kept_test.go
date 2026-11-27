@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
 
@@ -126,5 +127,59 @@ func TestADeleteKeepsTheFolderItWasToldStays(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "doc.txt")); err != nil {
 			t.Errorf("restored %t: the folder the delete was told stays went: %v", restored, err)
 		}
+	}
+}
+
+// A run whose record cannot be read when its launcher is deleted may still
+// name the launcher's folder, so the person is told the folder stays. Once
+// the run reads again it is listed on its own, and deleting it removes the
+// folder it was the last to hold.
+func TestARunUnreadAtItsLaunchersDeleteIsListedAndSettled(t *testing.T) {
+	h := scratchHarness(t)
+	t.Cleanup(func() { os.RemoveAll(h.paths.Scratch) })
+	s, err := h.engine.CreateScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := s.Where()
+	writeText(t, filepath.Join(dir, "doc.txt"), "the only copy")
+	run := newSession(store.NewID(), dir, h.agent.ID, h.agent.Model, "")
+	run.Parent, run.Scratch = s.ID, true
+	if err := h.engine.commit(run); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(h.paths.Sessions, run.ID+".json")
+	record, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(file, []byte("{"), 0o600)
+
+	e := h.reopen(t)
+	told, err := e.Kept(s.ID)
+	if err != nil || told != dir {
+		t.Fatalf("kept with a run unread = %q, %v, want %s", told, err, dir)
+	}
+	if err := e.DeleteKeeping(s.ID, told); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(file, record, 0o600)
+	e.store.Reread()
+	listed := false
+	for _, v := range e.store.ListScratch() {
+		listed = listed || v.ID == run.ID
+	}
+	if !listed {
+		t.Fatal("the run whose launcher is gone is not listed")
+	}
+	if got, err := e.Kept(run.ID); err != nil || got != "" {
+		t.Errorf("kept for the run = %q, %v, want none", got, err)
+	}
+	if err := e.DeleteKeeping(run.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.sweepOnce(time.Now())
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the folder outlived the last run that held it: %v", err)
 	}
 }

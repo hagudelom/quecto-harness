@@ -156,21 +156,28 @@ func (e *Engine) Kept(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return e.keptBy(s), nil
+	e.store.Reread()
+	return e.keptBy(s, true), nil
 }
 
-// keptBy is Kept for a session in hand.
-func (e *Engine) keptBy(s *Session) string {
-	id := s.ID
+// keptBy is Kept for a session in hand. A run whose launcher is gone holds
+// the launcher's folder in its place. told is a person asked: their scratch
+// folder stays while a session file is unread, since a run may still name it.
+func (e *Engine) keptBy(s *Session, told bool) string {
 	s.mu.Lock()
-	project, scratch, parent, leftIn := s.Project, s.Scratch, s.Parent, s.LeftIn
+	owner, project, scratch, parent, leftIn := s.ID, s.Project, s.Scratch, s.Parent, s.LeftIn
 	keeps := (&store.Session{Parent: s.Parent, LeftIn: s.LeftIn, Carried: s.Carried}).Keeps()
 	s.mu.Unlock()
+	if parent != "" {
+		if !e.launcherGone(parent) {
+			return ""
+		}
+		owner = parent
+	}
 	switch {
-	case parent != "":
-		return ""
 	case scratch && store.IsScratch(e.scratch, project):
-		if e.store.Replaced() == nil && e.scratchLedger().Owns(project, id) {
+		unread := told && len(e.store.Unread()) > 0
+		if e.store.Replaced() == nil && !unread && e.scratchLedger().Owns(project, owner) {
 			return ""
 		}
 		return project
@@ -180,6 +187,18 @@ func (e *Engine) keptBy(s *Session) string {
 		return leftIn
 	}
 	return ""
+}
+
+// launcherGone reports whether the session id has no record and is not in
+// memory, which leaves the runs it launched holding its folder.
+func (e *Engine) launcherGone(id string) bool {
+	if !e.store.Gone(id) {
+		return false
+	}
+	e.mu.Lock()
+	_, live := e.live[id]
+	e.mu.Unlock()
+	return !live
 }
 
 // removeScratch removes the scratch folder a deleted conversation worked in,

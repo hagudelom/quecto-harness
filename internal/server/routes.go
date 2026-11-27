@@ -409,6 +409,8 @@ func (s *Server) deleteAllowlist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
+	// A record that reads again is listed, a run whose launcher is gone among them.
+	s.store.Reread()
 	var list []store.Summary
 	if r.URL.Query().Get("scratch") == "1" {
 		list = s.store.ListScratch()

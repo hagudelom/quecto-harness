@@ -949,15 +949,20 @@ func (e *Engine) delete(id string, told *string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("Remove what an interrupted copy left in %s, then delete again: %w", to, err)
 	}
-	kept := e.keptBy(s)
+	kept := e.keptBy(s, told != nil)
 	if told != nil && *told != kept {
 		release(family)
 		return ErrKeptChanged
 	}
 	project, scratch := s.Where()
+	// A run whose launcher is gone orders its folder removed in its place.
+	owner := s.ID
+	if s.Parent != "" && e.launcherGone(s.Parent) {
+		owner = s.Parent
+	}
 	ordered := false
-	if scratch && s.Parent == "" {
-		if ordered, err = e.orderRemoval(project, s.ID); err != nil {
+	if scratch && (s.Parent == "" || owner == s.Parent) {
+		if ordered, err = e.orderRemoval(project, owner); err != nil {
 			release(family)
 			return err
 		}
