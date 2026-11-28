@@ -354,7 +354,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, id := range ids {
-		err := s.engine.Delete(id)
+		err := s.removeSession(id)
 		switch {
 		case err == nil:
 			removed++
@@ -599,6 +599,9 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	if parts := sess.Breakdown(); parts != nil {
 		body["breakdown"] = parts
 	}
+	if doc.Routine != nil {
+		body["routine"] = doc.Routine
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -828,9 +831,16 @@ func (s *Server) putEffort(w http.ResponseWriter, r *http.Request) {
 
 // deleteSession goes to the engine with the id as it was asked for, so a
 // session another delete has reserved answers busy rather than not found.
+func (s *Server) removeSession(id string) error {
+	if err := s.preserveRoutineResult(id); err != nil {
+		return err
+	}
+	return s.engine.Delete(id)
+}
+
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.engine.Delete(id)
+	err := s.removeSession(id)
 	switch {
 	case err == nil:
 	case errors.Is(err, agent.ErrBusy), errors.Is(err, agent.ErrStillRunning), errors.Is(err, agent.ErrNotFound):

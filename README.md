@@ -59,6 +59,16 @@ Nothing is written into a project folder.
 - **Tools.** `read`, `grep`, `write`, `edit`, `bash`,
   `todo_write`, `ask_user_question`, `web_search`, `subagent` and `send_message`,
   plus `write_plan` and `exit_plan_mode`, which run in plan mode alone.
+- **Routines.** Settings schedules a prompt in a registered project. Each run opens
+  a conversation in the working folder, including uncommitted changes. Leave the
+  server running or install the user service. Schedules use server local time,
+  five cron fields, `@hourly`, `@daily` or a duration such as `@every 2h`.
+  After downtime the latest occurrence in the past seven days runs once by
+  default. Choose Skip for work that only makes sense at its scheduled time.
+  Open Routines for unread results, failures and pending approvals.
+  Routine management is available through Settings and the authenticated API.
+  The model has no scheduling tools. Bash and enabled MCP servers retain the
+  rights of their processes.
 - **Permissions.** The card offers Allow once, Allow always and Deny, the
   denial carrying an optional reason back to the model. An always on a shell
   command writes its prefix to the project's allowlist, and a command with a

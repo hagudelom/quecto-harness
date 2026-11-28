@@ -102,12 +102,12 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 	if parent != "" {
 		// A subagent hands work to nobody and asks nobody, but it still
 		// searches: research delegated down is what web_search is for.
-		b.offer = tools.Offer{Set: set, Mode: mode, Message: true, Search: cfg.Search.Enabled()}
+		b.offer = tools.Offer{Set: set, Mode: mode, Message: s.routine == nil, Search: cfg.Search.Enabled()}
 		b.offer.MCP = e.mcpTools(ctx, s, project, set)
 		b.launcher = parent
 		return b
 	}
-	b.offer = tools.Offer{Set: set, Mode: mode, Ask: true, Message: true, Search: cfg.Search.Enabled()}
+	b.offer = tools.Offer{Set: set, Mode: mode, Ask: true, Message: s.routine == nil, Search: cfg.Search.Enabled()}
 	b.offer.MCP = e.mcpTools(ctx, s, project, set)
 	me, _ := cfg.AgentByID(mine)
 	// What is named is what the caller may hand work to, so a list that names
@@ -285,6 +285,10 @@ func (e *Engine) runAgent(ctx context.Context, s *Session, call llm.ToolCall) (t
 // so calls made together in one reply work at the same time. Each call then
 // waits on its own launch when the loop reaches it.
 func (e *Engine) prelaunch(s *Session, calls []llm.ToolCall, i int) {
+	// A routine joins each child before it releases the project reservation.
+	if s.routine != nil {
+		return
+	}
 	j := i
 	for j < len(calls) && calls[j].Function.Name == "subagent" && waits(calls[j]) {
 		j++
@@ -328,6 +332,10 @@ func (e *Engine) awaitAgent(ctx context.Context, call llm.ToolCall, l *launch) (
 	case text := <-l.done:
 		return tools.Result{Output: prompts.SubagentResult(l.agent, text), Meta: meta}, nil
 	case <-ctx.Done():
+		if l.child.routine != nil {
+			_, _ = e.Stop(l.child.ID)
+			<-l.done
+		}
 		return tools.Result{Output: fmt.Sprintf("stopped before %s finished", l.agent), Meta: meta}, nil
 	}
 }
@@ -337,6 +345,9 @@ func (e *Engine) awaitAgent(ctx context.Context, call llm.ToolCall, l *launch) (
 // the launcher getting it as a message; it is set before the turn starts, so
 // a turn that ends at once still finds it.
 func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (*Session, config.Agent, error) {
+	if s.routine != nil && (waiter == nil || s.Parent != "") {
+		return nil, config.Agent{}, errors.New("Routine delegation must wait for the child to finish")
+	}
 	var args struct {
 		Agent string `json:"agent"`
 		Title string `json:"title"`
@@ -384,16 +395,24 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	// launcher was not.
 	child := newSession(store.NewID(), project, target.ID, target.Model, s.Toolset)
 	child.Parent = s.ID
+	child.routine = s.routine
 	// A subagent works in the mode of the session that launched it, so a
 	// planner's researcher changes no files either.
 	child.Mode = mode
 	child.Title = title
 	child.Named = true
 	child.waiter = waiter
+	if child.routine != nil {
+		if err := e.store.Save(child.doc()); err != nil {
+			return nil, config.Agent{}, err
+		}
+	}
 	e.mu.Lock()
 	e.setLive(child)
 	e.mu.Unlock()
-	e.save(child)
+	if child.routine == nil {
+		e.save(child)
+	}
 
 	if _, err := e.deliverFrom(child, sender{Name: me.Name, Session: s.ID}, task, nil); err != nil {
 		return nil, config.Agent{}, fmt.Errorf("subagent: %s", err)
@@ -408,6 +427,9 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 // the same path a typed message takes, so it joins a turn that is running and
 // starts one that is not.
 func (e *Engine) sendMessage(s *Session, call llm.ToolCall) (tools.Result, error) {
+	if s.routine != nil {
+		return tools.Result{}, errors.New("Routine agents return their result to the waiting parent")
+	}
 	var args struct {
 		To   string `json:"to"`
 		Text string `json:"text"`

@@ -2,10 +2,11 @@
   import ArrowLeft from "phosphor-svelte/lib/ArrowLeftIcon";
   import CaretLeft from "phosphor-svelte/lib/CaretLeftIcon";
   import X from "phosphor-svelte/lib/XIcon";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import Dialog from "./Dialog.svelte";
 
   let {
+    detailFirst = false,
     label,
     title,
     summary,
@@ -16,6 +17,7 @@
   }: {
     /** What the dialog is, for the screen reader. */
     label: string;
+    detailFirst?: boolean;
     /** The name on the rail. */
     title: string;
     /** A line under the title when the list has the dialog to itself. */
@@ -34,7 +36,7 @@
   // the list opens its record, and the bar over the record goes back.
   const NARROW = "(max-width: 720px)";
   let narrow = $state(window.matchMedia(NARROW).matches);
-  let listing = $state(true);
+  let listing = $state(!untrack(() => detailFirst));
   $effect(() => {
     const query = window.matchMedia(NARROW);
     const update = () => (narrow = query.matches);

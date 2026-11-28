@@ -208,8 +208,9 @@ type Plan struct {
 // Session is the on-disk document. The system prompt is not in it: it is
 // regenerated on every request, so editing the prompt reaches old sessions.
 type Session struct {
-	ID      string `json:"id"`
-	Project string `json:"project"`
+	Routine *Routine `json:"routine,omitempty"`
+	ID      string   `json:"id"`
+	Project string   `json:"project"`
 	// Agent is the agent this session last ran under. It is the only record of
 	// that after a restart, which is what tells a reloaded session it moved.
 	Agent string `json:"agent"`
@@ -256,6 +257,7 @@ type ContextBase struct {
 
 // Summary is what the sidebar needs, cheap enough to keep for every session.
 type Summary struct {
+	Routine    *Routine `json:"routine,omitempty"`
 	unreadable bool
 	checked    os.FileInfo
 	ID         string    `json:"id"`
@@ -1184,7 +1186,11 @@ func summarise(sess *Session, size int64) Summary {
 			messages++
 		}
 	}
-	return Summary{
+	var routine *Routine
+	if sess.Parent == "" {
+		routine = sess.Routine
+	}
+	return Summary{Routine: routine,
 		ID:       sess.ID,
 		Project:  sess.Project,
 		Agent:    sess.Agent,

@@ -50,6 +50,7 @@ export interface Project {
 }
 
 export interface Session {
+  routineMode?: "ask" | "allowlist";
   id: string;
   project: string;
   model: string;
@@ -807,7 +808,58 @@ export type SessionFeed = { state?: TurnStatus; running?: number };
     when whole is set, otherwise one session that changed. */
 export type SessionFeedHandler = (feed: Record<string, SessionFeed>, whole: boolean) => void;
 
+export interface RoutineDraft {
+  name: string;
+  schedule: string;
+  project: string;
+  prompt: string;
+  mode: "ask" | "allowlist";
+  missed: "run_once" | "skip";
+  enabled: boolean;
+}
+
+export interface Routine extends RoutineDraft {
+  id: string;
+  next?: string;
+}
+
+export interface RoutineRun {
+  id: string;
+  routineId: string;
+  name: string;
+  project: string;
+  sessionId?: string;
+  sessionDeleted?: boolean;
+  scheduledAt: string;
+  firstScheduledAt?: string;
+  skippedCount?: number;
+  blockingRun?: string;
+  startedAt: string;
+  finishedAt?: string;
+  trigger: "manual" | "scheduled" | "recovered";
+  status: "running" | "waiting_permission" | "waiting_answer" | "completed" | "failed" | "stopped" | "interrupted" | "skipped";
+  detail?: string;
+  category?: string;
+  revision: number;
+  seen: number;
+}
+
+export interface RoutineInbox {
+  routines: Routine[];
+  runs: RoutineRun[];
+  zone: string;
+  unread: number;
+  error?: string;
+}
+
 export interface HarnessApi {
+  previewRoutine(schedule: string, id?: string): Promise<{ next?: string; zone: string }>;
+  routineInbox(): Promise<RoutineInbox>;
+  createRoutine(draft: RoutineDraft): Promise<Routine>;
+  updateRoutine(id: string, patch: Partial<RoutineDraft>): Promise<Routine>;
+  deleteRoutine(id: string): Promise<void>;
+  runRoutine(id: string, key: string): Promise<RoutineRun>;
+  readRoutineRun(id: string, revision: number): Promise<void>;
   getState(): Promise<State>;
   /** What the active agent's address holds. */
   listModels(refresh?: boolean): Promise<Model[]>;

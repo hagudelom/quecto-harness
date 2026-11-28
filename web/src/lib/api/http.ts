@@ -1,4 +1,8 @@
 import type {
+  Routine,
+  RoutineDraft,
+  RoutineInbox,
+  RoutineRun,
   Agent,
   AgentPatch,
   UnreadableSession,
@@ -68,7 +72,7 @@ const BASE = "/api";
 export class ApiError extends Error {
   status: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, readonly body?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -171,6 +175,7 @@ interface WireState {
 }
 
 interface WireSummary {
+  routine?: { mode?: string };
   id?: string;
   project?: string;
   model?: string;
@@ -240,6 +245,7 @@ type WireSent =
   | { queued: false; seq: number; attachments?: WireAttachment[] };
 
 interface WireSnapshot {
+  routine?: { mode?: string };
   id?: string;
   project?: string;
   model?: string;
@@ -334,11 +340,11 @@ interface WireEvent {
 
 // transport
 
-async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin" };
+async function call<T>(path: string, method = "GET", body?: unknown, headers?: Record<string, string>): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin", headers };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
-    init.headers = { "content-type": "application/json" };
+    init.headers = { ...headers, "content-type": "application/json" };
   }
 
   let res: Response;
@@ -348,7 +354,7 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
     throw new ApiError("The harness is not reachable", 0);
   }
 
-  if (!res.ok) throw new ApiError(await failure(res), res.status);
+  if (!res.ok) throw await failure(res);
   const text = await res.text();
   if (!text) return {} as T;
   try {
@@ -358,18 +364,18 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
   }
 }
 
-async function failure(res: Response): Promise<string> {
-  if (res.status === 401) return "Not authorized: run quecto-harness open";
+async function failure(res: Response): Promise<ApiError> {
+  if (res.status === 401) return new ApiError("Not authorized: run quecto-harness open", res.status);
   // A dev proxy in front of a harness that is not listening answers for it,
   // so a gateway status means the same thing as a refused connection.
-  if (res.status >= 502 && res.status <= 504) return "The harness is not reachable";
+  if (res.status >= 502 && res.status <= 504) return new ApiError("The harness is not reachable", res.status);
   try {
     const body = (await res.json()) as { error?: string };
-    if (body.error) return body.error;
+    if (body.error) return new ApiError(body.error, res.status, body);
   } catch {
     // A body that is not JSON leaves only the status line to report.
   }
-  return `${res.status} ${res.statusText || "Request failed"}`;
+  return new ApiError(`${res.status} ${res.statusText || "Request failed"}`, res.status);
 }
 
 // mapping
@@ -485,8 +491,13 @@ function toStatus(value: string | undefined): TurnStatus {
   return TURN_STATES[value ?? ""] ?? "idle";
 }
 
+function toRoutineMode(value?: string): Session["routineMode"] {
+  return value === "ask" || value === "allowlist" ? value : undefined;
+}
+
 function toSession(s: WireSummary): Session {
   return {
+    routineMode: toRoutineMode(s.routine?.mode),
     id: s.id ?? "",
     project: s.project ?? "",
     model: s.model ?? "",
@@ -1048,6 +1059,7 @@ function toTranscript(snap: WireSnapshot): Transcript {
   const id = snap.id ?? "";
   const known = summaries.get(id);
   const session: Session = {
+    routineMode: toRoutineMode(snap.routine?.mode) ?? known?.routineMode,
     id,
     project: snap.project ?? known?.project ?? "",
     model: snap.model ?? known?.model ?? "",
@@ -1456,6 +1468,36 @@ function toMode(mode: string | undefined): ServerMode {
 }
 
 class HttpApi implements HarnessApi {
+  previewRoutine(schedule: string, id?: string): Promise<{ next: string; zone: string }> {
+    const query = new URLSearchParams({ schedule });
+    if (id) query.set("id", id);
+    return call(`/routines/preview?${query}`);
+  }
+
+  routineInbox(): Promise<RoutineInbox> {
+    return call("/routines");
+  }
+
+  createRoutine(draft: RoutineDraft): Promise<Routine> {
+    return call("/routines", "POST", draft);
+  }
+
+  updateRoutine(id: string, patch: Partial<RoutineDraft>): Promise<Routine> {
+    return call(`/routines/${encodeURIComponent(id)}`, "PATCH", patch);
+  }
+
+  deleteRoutine(id: string): Promise<void> {
+    return call(`/routines/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  runRoutine(id: string, key: string): Promise<RoutineRun> {
+    return call(`/routines/${encodeURIComponent(id)}/runs`, "POST", undefined, { "Idempotency-Key": key });
+  }
+
+  readRoutineRun(id: string, revision: number): Promise<void> {
+    return call(`/routine-runs/${encodeURIComponent(id)}/read`, "PUT", { revision });
+  }
+
   async getState(): Promise<State> {
     const wire = await call<WireState>("/state");
     projectPaths = wire.projects ?? [];

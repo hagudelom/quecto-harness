@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Clock from "phosphor-svelte/lib/ClockIcon";
+  import SettingsRoutines from "./SettingsRoutines.svelte";
+  import { inspectRun, openInbox, openRoutineRun, routines } from "../state/routines.svelte";
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlassIcon";
@@ -18,8 +21,8 @@
 
   let { start = "general", onclose }: { start?: string; onclose: () => void } = $props();
 
-  type Pane = "general" | "permissions" | "tools" | "search" | "projects";
-  type PaneRef = { flush: () => void };
+  type Pane = "general" | "permissions" | "tools" | "search" | "projects" | "routines";
+  type PaneRef = { flush: () => void; canLeave?: () => Promise<boolean> };
   interface Draft {
     config: Config;
     search: SearchConfig;
@@ -30,11 +33,12 @@
     { id: "permissions", label: "Permissions", line: "What a tool call may do before it is shown." },
     { id: "tools", label: "Tools", line: "Which tools the model can reach for, in every session." },
     { id: "search", label: "Search", line: "Where a web search goes, and what it may cost." },
+    { id: "routines", label: "Routines", line: "Schedule prompts and review their runs." },
     { id: "projects", label: "Projects", line: "The folders the harness works in." },
   ];
   // The rail's order. The labels show only when the list has the dialog to itself.
   const GROUPS: { label: string; panes: Pane[] }[] = [
-    { label: "Harness", panes: ["general", "tools", "search"] },
+    { label: "Harness", panes: ["general", "tools", "search", "routines"] },
     { label: "Access", panes: ["permissions", "projects"] },
   ];
 
@@ -91,13 +95,14 @@
   }
 
   async function choose(next: Pane) {
-    if (next === pane) return;
+    if (next === pane || (current?.canLeave && !(await current.canLeave()))) return;
     current?.flush();
     pane = next;
   }
 
   /** Answers whether it is alright to leave with the draft as it stands. */
   async function keepDraft(): Promise<boolean> {
+    if (current?.canLeave && !(await current.canLeave())) return false;
     current?.flush();
     if (!dirty) return true;
     return confirm({
@@ -167,7 +172,7 @@
   }
 </script>
 
-<SplitDialog label="Settings" title="Settings" onclose={leave}>
+<SplitDialog detailFirst={opening === "routines"} label="Settings" title="Settings" onclose={leave}>
   {#snippet rail()}
     <nav class="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">
       {#each GROUPS as group (group.label)}
@@ -182,6 +187,8 @@
               <span class="rail-tile" class:is-warn={panel.id === "permissions"}>
                 {#if panel.id === "general"}
                   <Sliders size={15} class="shrink-0" />
+                {:else if panel.id === "routines"}
+                  <Clock size={15} class="shrink-0" />
                 {:else if panel.id === "permissions"}
                   <ShieldCheck size={15} class="shrink-0" />
                 {:else if panel.id === "tools"}
@@ -193,7 +200,7 @@
                 {/if}
               </span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate">{panel.label}</span>
+                <span class="block truncate">{panel.label}{panel.id === "routines" && routines.unread ? ` (${routines.unread})` : ""}</span>
                 <span class="rail-sub">{panel.line}</span>
               </span>
               <CaretRight size={14} class="rail-chevron" />
@@ -225,6 +232,14 @@
         <SettingsTools bind:this={current} config={draft.config} onchange={editConfig} onmanage={() => manage("mcp")} />
       {:else if pane === "search"}
         <SettingsSearch bind:this={current} search={draft.search} onchange={editSearch} />
+      {:else if pane === "routines"}
+        <SettingsRoutines bind:this={current} onopen={async (run) => {
+          if (!(await keepDraft())) return;
+          onclose();
+          if (!run) openInbox();
+          else if (run.detail || !run.sessionId) inspectRun(run);
+          else await openRoutineRun(run);
+        }} />
       {:else}
         <SettingsProjects bind:this={current} onopen={async (id) => {
           if (await keepDraft()) {
@@ -235,6 +250,7 @@
       {/if}
     </div>
 
+    {#if pane !== "routines" || dirty}
     <footer
       class="flex shrink-0 items-center justify-end gap-2.5 border-t border-hair bg-panel px-6 py-3"
     >
@@ -242,5 +258,6 @@
         {saving ? "Saving" : "Save"}
       </button>
     </footer>
+    {/if}
   {/snippet}
 </SplitDialog>

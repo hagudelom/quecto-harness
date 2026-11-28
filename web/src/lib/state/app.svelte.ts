@@ -219,6 +219,7 @@ function markAnnounced(): void {
   announced = new Set(artifactList.map((a) => a.id));
 }
 
+let selection = 0;
 let unsubscribe: (() => void) | null = null;
 // The stream of the run the panel is showing. One at a time: a reader follows
 // one subagent, and the rest report their state on the launcher's own stream.
@@ -329,7 +330,7 @@ export function hasBackground(id: string): boolean {
   return (app.running[id] ?? 0) > 0;
 }
 
-async function loadSessions(): Promise<void> {
+export async function loadSessions(): Promise<void> {
   const lists = await guard(() =>
     Promise.all(app.projects.map((p) => api.listSessions(p.path))),
   );
@@ -355,8 +356,11 @@ export function activeSession(): Session | undefined {
     the project's first conversation is opened; otherwise the screen is
     cleared and left empty, as the new session page wants it. */
 export async function selectProject(path: string, openFirst = true): Promise<void> {
+  const request = ++selection;
   app.projectPath = path;
-  app.allowlist = (await guard(() => api.listAllowlist(path))) ?? [];
+  const allowlist = (await guard(() => api.listAllowlist(path))) ?? [];
+  if (request !== selection) return;
+  app.allowlist = allowlist;
   const first = sessionsOf(path)[0];
   if (openFirst && first) await selectSession(first.id);
   else clearSession();
@@ -365,6 +369,7 @@ export async function selectProject(path: string, openFirst = true): Promise<voi
 /** Empties the screen, leaving the project. Nothing is open, so what the last
     session was showing goes with it. */
 function clearSession(): void {
+  selection++;
   unsubscribe?.();
   unsubscribe = null;
   app.sessionId = "";
@@ -399,20 +404,34 @@ function clearSession(): void {
   }
 }
 
-export async function selectSession(id: string): Promise<void> {
-  unsubscribe?.();
-  unsubscribe = null;
-  app.sessionId = id;
-  const t = await guard(() => api.getSession(id));
-  if (!t) return;
+export async function selectSession(id: string, onMissing?: () => void): Promise<boolean> {
+  const request = ++selection;
+  let t: Transcript;
+  try {
+    t = await api.getSession(id);
+  } catch (err) {
+    if (request !== selection) return false;
+    if (onMissing && err instanceof ApiError && err.status === 404) {
+      if (app.sessionId === id) clearSession();
+      onMissing();
+    } else {
+      fail(err);
+    }
+    return false;
+  }
+  if (request !== selection) return false;
   // A session opened from another project's list makes that project the one
   // a new session, a file path and an @ search go to.
   const project = t.session.project;
   if (project && project !== app.projectPath) {
+    const allowlist = (await guard(() => api.listAllowlist(project))) ?? [];
+    if (request !== selection) return false;
     app.projectPath = project;
-    app.allowlist = (await guard(() => api.listAllowlist(project))) ?? [];
-    if (app.sessionId !== id) return;
+    app.allowlist = allowlist;
   }
+  unsubscribe?.();
+  app.error = "";
+  app.sessionId = id;
   app.opened = t.session;
   app.items = t.items;
   app.usage = t.usage;
@@ -448,6 +467,7 @@ export async function selectSession(id: string): Promise<void> {
   unsubscribe = api.events(id, onEvent);
   void loadGit();
   void loadProcesses();
+  return true;
 }
 
 /** Clears the screen for a new conversation. The harness is told about it when
@@ -467,6 +487,7 @@ async function createSession(): Promise<boolean> {
   if (!app.projectPath || !app.config) return false;
   const session = await guard(() => api.createSession(app.projectPath));
   if (!session) return false;
+  selection++;
   app.sessionId = session.id;
   unsubscribe = api.events(session.id, onEvent);
   return true;

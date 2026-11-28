@@ -912,11 +912,14 @@ func (e *Engine) Stop(id string) (State, error) {
 	s.mu.Lock()
 	cancel := s.cancel
 	state := s.state
+	if s.routineTurn && e.ctx.Err() == nil {
+		s.routineStopped = true
+	}
 	s.mu.Unlock()
 	if state == StateIdle || cancel == nil {
 		return StateIdle, nil
 	}
-	if state == StateCompacting {
+	if state == StateCompacting && s.routine == nil {
 		return state, ErrCompacting
 	}
 	cancel()
@@ -984,7 +987,7 @@ func (e *Engine) Compact(id string) error {
 func (e *Engine) SetAgent() {
 	a, _ := e.cfg.Config().Agent()
 	for _, s := range e.liveSessions() {
-		if s.Parent != "" {
+		if s.Parent != "" || s.routine != nil {
 			continue
 		}
 		e.pointTo(s, a.ID, a.Model)
@@ -1037,7 +1040,7 @@ func (e *Engine) pointTo(s *Session, agentID, model string) {
 // moving does not repoint work already under way.
 func (e *Engine) point(s *Session) (config.Agent, error) {
 	s.mu.Lock()
-	child, mine := s.Parent != "", s.AgentID
+	child, mine := s.Parent != "" || s.routine != nil, s.AgentID
 	s.mu.Unlock()
 	if child {
 		a, ok := e.cfg.Config().AgentByID(mine)
@@ -1451,6 +1454,11 @@ func (e *Engine) fail(s *Session, err error, clock turnClock) {
 	if kind == "" {
 		kind = "internal"
 	}
+	s.mu.Lock()
+	if s.routineTurn {
+		s.routineDetail, s.routineCategory = err.Error(), kind
+	}
+	s.mu.Unlock()
 	e.setState(s, StateFailed)
 	e.publish(s.ID, ev("error", map[string]any{"kind": kind, "message": err.Error()}))
 	e.endTurn(s, StateIdle, "error", 0, clock)
@@ -1531,9 +1539,10 @@ func carriesOutput(kind llm.EventKind) bool {
 // state a new message is accepted in. card holds the turn's totals and is nil
 // for a turn that recorded no model call.
 func (e *Engine) finish(s *Session, next State, finishReason string, iterations int, card map[string]any) {
-	// The steps of the turn were written without a flush. The file reaches
-	// the disk before the session reads as idle.
-	e.save(s)
+	// The terminal marker and transcript reach disk before the root is released.
+	if !e.finishRoutine(s, finishReason) {
+		e.save(s)
+	}
 	s.mu.Lock()
 	s.state = next
 	s.cancel = nil
@@ -1581,7 +1590,8 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 		e.fail(s, rerr, clock)
 		return
 	}
-	runner.Hide(e.cfg.Paths().Home)
+	runner.HideState(e.cfg.Paths())
+	runner.ProjectWritesOnly = s.routine != nil
 	runner.Seen = s.seen
 	runner.SpillTo(e.store.SpillDir(s.ID))
 	if e.mcp != nil {
@@ -1810,6 +1820,14 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 				if call.Function.Name == "subagent" {
 					e.prelaunch(s, res.ToolCalls, i)
 				}
+			}
+			if s.routine != nil && record.Decision == "auto" && e.perms.Evaluate(s.Project, record.Tool, record.Command, record.Path, runner.Outside(record.Path), e.toolPolicy(s, cfg.Mode)) != perms.ActionAllow {
+				decision, record, stopped = e.decide(ctx, s, cfg, a, runner, call)
+				if stopped {
+					e.stopWith(s, call, record, clock)
+					return
+				}
+				e.setState(s, StateExecuting)
 			}
 			began := time.Now()
 			entry := e.execute(ctx, s, runner, call, decision, record, i)
@@ -2188,7 +2206,10 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 	}
 	record := &store.PermissionRecord{Tool: tool, Command: command, Path: path}
 
-	policy := cfg.Mode
+	if d, refused := routineRefusal(s, runner, call, record); refused {
+		return d, record, false
+	}
+	policy := e.toolPolicy(s, cfg.Mode)
 	if e.perms.Evaluate(s.Project, tool, command, path, runner.Outside(path), policy) == perms.ActionAllow {
 		// A call skips the card two ways, and the record keeps them apart.
 		// "auto" is a policy that allowed this call, "full" is no policy.
@@ -2314,6 +2335,9 @@ func mcpTable(offer tools.Offer) map[string]mcp.Offered {
 // readRun is how many calls from i on only read and would run without a card,
 // so they can run at the same time.
 func (e *Engine) readRun(s *Session, cfg config.Config, offer tools.Offer, runner *tools.Runner, calls []llm.ToolCall, i int) int {
+	if s.routine != nil {
+		return 0
+	}
 	n := 0
 	for _, call := range calls[i:] {
 		name := call.Function.Name
@@ -2473,6 +2497,9 @@ func (e *Engine) runBash(ctx context.Context, s *Session, runner *tools.Runner, 
 	if err := tools.DecodeArgs("bash", raw, &args); err != nil {
 		return tools.Result{}, err
 	}
+	if args.Background && s.routine != nil {
+		return tools.Result{}, errors.New("Routine commands must finish in the foreground")
+	}
 	if !args.Background {
 		return e.watchBash(ctx, s, runner, call, args, runner.ShellTimeout(raw))
 	}
@@ -2522,7 +2549,7 @@ func (e *Engine) watchBash(ctx context.Context, s *Session, runner *tools.Runner
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	var after <-chan time.Time
-	if wait := runner.BackgroundAfter; wait > 0 && wait < timeout {
+	if wait := runner.BackgroundAfter; s.routine == nil && wait > 0 && wait < timeout {
 		t := time.NewTimer(wait)
 		defer t.Stop()
 		after = t.C
@@ -2576,6 +2603,10 @@ func (e *Engine) ShellAction(id, callID, action string) error {
 		return err
 	}
 	s.mu.Lock()
+	if s.routine != nil && action == shellBackground {
+		s.mu.Unlock()
+		return errors.New("Routine commands must finish in the foreground")
+	}
 	actions := s.shells[callID]
 	s.mu.Unlock()
 	if actions == nil {

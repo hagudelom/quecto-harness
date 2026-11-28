@@ -1,6 +1,8 @@
 <script lang="ts">
   import ArrowSquareOut from "phosphor-svelte/lib/ArrowSquareOutIcon";
   import UsersThree from "phosphor-svelte/lib/UsersThreeIcon";
+  import RoutineRuns from "./RoutineRuns.svelte";
+  import { routines } from "../state/routines.svelte";
   import Prose from "./Prose.svelte";
   import StepRow from "./StepRow.svelte";
   import { app, openRun, selectSession } from "../state/app.svelte";
@@ -8,6 +10,7 @@
   import { statusLabel } from "../format";
   import { followEnd } from "../stream.svelte";
 
+  let scheduled = $state(false);
   let scroller = $state<HTMLDivElement | null>(null);
   let atBottom = $state(true);
 
@@ -51,7 +54,15 @@
   });
 </script>
 
-{#if app.runs.length === 0}
+<div class="flex shrink-0 gap-2 border-b border-hair px-3 py-2" role="group" aria-label="Run history">
+  <button class="btn btn-sm btn-ghost" aria-pressed={!scheduled} onclick={() => (scheduled = false)}>Session agents</button>
+  <button class="btn btn-sm btn-ghost" aria-pressed={scheduled} onclick={() => (scheduled = true)}>Routine runs</button>
+</div>
+{#if scheduled}
+  <div class="min-h-0 overflow-y-auto">
+    <RoutineRuns runs={routines.runs.filter((r) => r.project === app.projectPath)} />
+  </div>
+{:else if app.runs.length === 0}
   <div class="panel-path">
     <div class="panel-crumbs"><span class="crumb">No agents</span></div>
   </div>
