@@ -3,7 +3,7 @@
   import { untrack } from "svelte";
   import { presetSchedule, readSchedule, weekdays, type Preset } from "../routineSchedule";
 
-  let { value = $bindable() }: { value: string } = $props();
+  let { value = $bindable(), zoneMark }: { value: string; zoneMark: string } = $props();
   const presets: { value: Preset; label: string }[] = [
     { value: "hourly", label: "Hourly" },
     { value: "daily", label: "Daily" },
@@ -45,8 +45,8 @@
 <div class="flex flex-col gap-3">
   <div class="grid gap-3 sm:grid-cols-2">
     <div class="flex min-w-0 flex-col gap-1.5">
-      <span class="label">Schedule</span>
-      <OptionPicker label="Schedule" value={preset} options={presets} onpick={choose} />
+      <span class="label">Schedule<span class="normal-case tracking-normal">{zoneMark}</span></span>
+      <OptionPicker label={"Schedule" + zoneMark} value={preset} options={presets} onpick={choose} />
     </div>
   </div>
   {#if preset === "custom"}

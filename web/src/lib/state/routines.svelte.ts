@@ -1,3 +1,4 @@
+import { zoneSuffix } from "../routineSchedule";
 import { randomID } from "../id";
 import { api, ApiError, type Routine, type RoutineRun } from "../api";
 import { loadSessions, selectSession } from "./app.svelte";
@@ -7,6 +8,7 @@ export const routines = $state({
   definitions: [] as Routine[],
   runs: [] as RoutineRun[],
   zone: "",
+  browserZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   unread: 0,
   error: "",
   loaded: false,
@@ -41,18 +43,21 @@ export function routineDeleted(id: string): boolean {
 
 export function runTime(value?: string, zone = routines.zone): string {
   if (!value) return "";
+  let time = value;
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    time = new Intl.DateTimeFormat(undefined, {
       dateStyle: "medium", timeStyle: "short", timeZone: zone,
     }).format(new Date(value));
   } catch {
-    return value;
+    // The timestamp carries the server offset even when its zone is unknown.
   }
+  return time + zoneSuffix(zone, routines.browserZone);
 }
 
 let generation = 0;
 
 export async function refreshRoutines(): Promise<void> {
+  routines.browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const request = ++generation;
   try {
     const inbox = await api.routineInbox();
