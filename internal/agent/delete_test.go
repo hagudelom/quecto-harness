@@ -174,7 +174,7 @@ func TestAQueuedMessageIsDeliveredOnceAndGoesWithTheSession(t *testing.T) {
 	}
 	held := &Steer{Text: "later", Attachments: []store.Attachment{{Kind: "image", File: id}}}
 	s.mu.Lock()
-	s.steer = held
+	s.steer = []Steer{*held}
 	s.mu.Unlock()
 	if err := h.engine.Delete(s.ID); !errors.Is(err, ErrBusy) {
 		t.Errorf("Delete with a queued message = %v, want busy", err)
