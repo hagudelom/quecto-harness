@@ -1362,3 +1362,81 @@ func TestAnEmptyPrivateFolderWithoutItsIdentityIsRemoved(t *testing.T) {
 		t.Fatalf("The private folder is still there: %v", err)
 	}
 }
+
+func TestAnEmptyCopyWithAFailedJournalIsRecoveredOrNamed(t *testing.T) {
+	useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "empty"), "")
+	from, to := openRoots(t, src, dst)
+	log, err := openTemps(filepath.Join(t.TempDir(), "carry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyOne(from, to, "empty", carryFile, log); err == nil {
+		t.Fatal("Copied despite a failed journal")
+	}
+	if _, err := to.Lstat("empty"); !errors.Is(err, os.ErrNotExist) && !slices.Contains(log.kept, "empty") {
+		t.Fatal("Left an unreported file after the journal failed", log.kept, err)
+	}
+}
+
+func TestAnEmptyStageNeedsAPrivateNameWithoutARecordedIdentity(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	const name = "project-folder"
+	if err := os.Mkdir(filepath.Join(dst, name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	temps := journal(t, tempEntry{Name: name, Kept: true, From: ".carry-123456789abc", ID: "1:1"})
+	from, to := openRoots(t, src, dst)
+	if kept, err := ClearCarry(from, to, temps); err != nil || !slices.Equal(kept, []string{name}) {
+		t.Fatal(kept, err)
+	}
+	if _, err := to.Lstat(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReplayRecognizesACompletedCopyAtItsFinalName(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "note"), "")
+	_, to := openRoots(t, src, dst)
+	path := filepath.Join(t.TempDir(), "journal")
+	log, err := openTemps(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fillNew(to, "note", strings.NewReader(""), 0600, log, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readCarryEntries(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range entries {
+		if e.Done || e.Copied {
+			// Stop at the first durable record of completion.
+			if err := writeCarryEntries(path, entries[:i+1]); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	info, err := to.Lstat("note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := carryWith(t, src, dst, path)
+	if !c.Complete() || c.Copied != 1 {
+		t.Fatal(c)
+	}
+	after, err := to.Lstat("note")
+	if err != nil || !os.SameFile(info, after) {
+		t.Fatal("Replaced the completed copy", err)
+	}
+}

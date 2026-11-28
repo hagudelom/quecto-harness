@@ -192,3 +192,23 @@ func TestFailedCopyKeepsAResourceForkAddedDuringCleanup(t *testing.T) {
 		t.Fatalf("Resource fork holds %q, %v", got, err)
 	}
 }
+
+func TestAnUnidentifiedEmptyStageKeepsItsExtendedAttributes(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	const stage = ".carry-123456789abc"
+	dir := filepath.Join(dst, stage)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command("xattr", "-w", "org.quecto.test", "kept", dir).CombinedOutput(); err != nil {
+		t.Fatal(string(b), err)
+	}
+	temps := journal(t, tempEntry{Name: stage, Kept: true, From: ".carry-111111111111", ID: "1:1"})
+	from, to := openRoots(t, src, dst)
+	if kept, err := ClearCarry(from, to, temps); err != nil || !slices.Equal(kept, []string{stage}) {
+		t.Error(kept, err)
+	}
+	if b, err := exec.Command("xattr", "-p", "org.quecto.test", dir).CombinedOutput(); err != nil || strings.TrimSpace(string(b)) != "kept" {
+		t.Fatal(string(b), err)
+	}
+}

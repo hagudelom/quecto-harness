@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -85,6 +86,8 @@ var errNotTheFolder = errors.New("the folder is not the one to remove")
 // removalName is the private name a removal order's Aside gives a folder set
 // aside by a removal that was cut short.
 var removalName = regexp.MustCompile(`^\.removal-[0-9a-f]{12}$`)
+
+var carryStageName = regexp.MustCompile(`^\.carry-[0-9a-f]{12}$`)
 
 // randomHex is n random bytes in hex. rand.Read does not fail: it ends the
 // program when the system has no randomness to give.
@@ -394,7 +397,7 @@ func ClearCarry(from, to *os.Root, temps string) ([]string, error) {
 
 // tempEntry is one line of a copy's list of names. A temporary file has its
 // identity; a final name written in place, when links are not supported, is
-// Partial until a later line marks it Done.
+// Partial until a later line records the completed copy.
 type tempEntry struct {
 	LinkName string `json:"link_name,omitempty"`
 	Name     string `json:"name"`
@@ -496,6 +499,7 @@ func processTemps(from, to *os.Root, path string, clean bool) ([]string, error) 
 			done[e.Name] = true
 		}
 		if e.Copied {
+			e.Done = false
 			copied = append(copied, e)
 			finalNames[e.ID] = e.Name
 		} else if e.From != "" && e.ID != "" {
@@ -683,9 +687,11 @@ func recoverMoved(from, to *os.Root, e tempEntry, final string, clean bool) stri
 		return e.Name
 	}
 	names, err := inner.Readdirnames(3)
-	// An empty private folder holds no bytes, even if a stop came before its
-	// identity was recorded.
+	// A stop before StageID was recorded can leave an empty staging directory.
 	if clean && errors.Is(err, io.EOF) && len(names) == 0 {
+		if !carryStageName.MatchString(private) || hasAttrs(inner) {
+			return e.Name
+		}
 		if removeEmptyAt(dir, private) == nil {
 			return ""
 		}
@@ -903,8 +909,16 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if info.Size() > limit {
 		return 0, errTooLarge
 	}
+	var source io.Reader = in
 	if info.Size() == 0 && info.Mode().IsRegular() {
-		return 0, copyEmpty(to, rel, in, info, log)
+		// Some files report zero length while providing bytes when read.
+		probe := bufio.NewReader(in)
+		if _, err := probe.Peek(1); err == io.EOF {
+			return 0, copyEmpty(to, rel, in, info, log)
+		} else if err != nil {
+			return 0, err
+		}
+		source = probe
 	}
 	tmp := filepath.Join(filepath.Dir(rel), ".carry-"+randomHex(6))
 	out, err := to.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
@@ -926,7 +940,7 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if err := logOpened(log, out, tempEntry{Name: tmp, LinkName: rel}); err != nil {
 		return 0, err
 	}
-	n, err := io.Copy(out, io.LimitReader(in, limit+1))
+	n, err := io.Copy(out, io.LimitReader(source, limit+1))
 	if err == nil && n > limit {
 		err = errTooLarge
 	}
@@ -953,7 +967,7 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 		}
 	} else if err == nil {
 		linked = rel
-		err = logCopied(log, out, rel, attrs)
+		err = logOpened(log, out, tempEntry{Name: rel, Copied: true, Attrs: attrs})
 	}
 	if err != nil {
 		return 0, err
@@ -964,26 +978,19 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	return n, nil
 }
 
-// copyEmpty creates rel, which must not exist, empty for a source with no
-// bytes. Such a file takes no temporary name: FAT and exFAT give an empty file
-// a new identity when it moves, which no later check could then match.
+// An empty file can be published whole at its final name. Moving an empty
+// temporary file on FAT or exFAT changes its identity.
 func copyEmpty(to *os.Root, rel string, in *os.File, info os.FileInfo, log *tempLog) error {
-	out, err := to.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
-	if err != nil {
+	attrs := hasAttrs(in)
+	if err := fillNew(to, rel, bytes.NewReader(nil), info.Mode().Perm(), log, attrs, ""); err != nil {
 		return err
 	}
-	defer out.Close()
-	attrs := hasAttrs(in)
-	if now, err := in.Stat(); err != nil || now.Size() != 0 {
-		// The source gained bytes, so the empty file is no copy of it.
-		if mine, err := out.Stat(); err == nil && mine.Size() == 0 {
-			if current, err := to.Lstat(rel); err == nil && os.SameFile(current, mine) && current.Size() == 0 {
-				to.Remove(rel)
-			}
-		}
-		return errors.New("the file changed while it was copied")
+	now, err := in.Stat()
+	if err == nil && now.Size() != 0 {
+		err = errors.New("the file changed while it was copied")
 	}
-	if err := logCopied(log, out, rel, attrs); err != nil {
+	if err != nil {
+		log.kept = append(log.kept, rel)
 		return err
 	}
 	if attrs {
@@ -995,18 +1002,6 @@ func copyEmpty(to *os.Root, rel string, in *os.File, info os.FileInfo, log *temp
 // errAttrs is a file copied without the extended attributes, resource fork or
 // access control list it carries.
 var errAttrs = errors.New("the file's extended attributes or access control list were not copied")
-
-// logCopied records the identity of the open destination that received the bytes.
-func logCopied(log *tempLog, file *os.File, rel string, attrs bool) error {
-	if log.f == nil {
-		return nil
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	return log.add(tempEntry{Name: rel, ID: FileID(info), Copied: true, Attrs: attrs})
-}
 
 // copiedSize verifies the entire earlier copy before counting it on a retry.
 func copiedSize(from, to *os.Root, rel, id string) (int64, bool) {
@@ -1076,7 +1071,7 @@ func copiedEntries(path string) (map[string]tempEntry, error) {
 	return out, nil
 }
 
-// logOpened puts a file just created on the list, by its identity.
+// logOpened records an entry with the identity of the open file.
 func logOpened(log *tempLog, f *os.File, entry tempEntry) error {
 	if log.f == nil {
 		return nil
@@ -1354,10 +1349,7 @@ func fillNew(to *os.Root, rel string, src io.Reader, perm fs.FileMode, log *temp
 		err = out.Sync()
 	}
 	if err == nil {
-		err = log.add(tempEntry{Name: rel, Done: true})
-	}
-	if err == nil {
-		err = logCopied(log, out, rel, attrs)
+		err = logOpened(log, out, tempEntry{Name: rel, Done: true, Copied: true, Attrs: attrs})
 	}
 	if err != nil {
 		// The name is visible, so it goes only when its bytes are a prefix of source.
