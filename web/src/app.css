@@ -5594,16 +5594,30 @@
   background: var(--surface-2);
 }
 
+.routine-entry,
+.routine-run {
+  position: relative;
+}
+.split-rail .routine-entry {
+  padding-left: 24px;
+}
+.inbox-manage {
+  align-self: flex-start;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--term-muted);
+}
+.inbox-manage:hover { text-decoration: underline; }
+@media (max-width: 720px) {
+  .inbox-manage { margin: 0 8px 8px; color: var(--muted); }
+}
 .routine-run {
   display: flex;
   width: 100%;
   align-items: center;
   gap: 12px;
-  padding: 13px 18px;
-  border-bottom: 1px solid var(--color-hair);
+  padding: 13px 18px 13px 24px;
   text-align: left;
   font-size: 13px;
 }
 .routine-run:hover { background: var(--color-panel); }
-.routine-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; }
-.routine-dot.is-unread { background: var(--color-accent); }

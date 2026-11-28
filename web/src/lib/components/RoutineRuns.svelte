@@ -3,8 +3,9 @@
   import { openRoutineRun, routines, routineDeleted, runOrigins, runLabels, runTone, runTime } from "../state/routines.svelte";
   import type { RoutineRun } from "../api";
 
-  let { runs, onopen = openRoutineRun }: {
+  let { runs, rail = false, onopen = openRoutineRun }: {
     runs: RoutineRun[];
+    rail?: boolean;
     onopen?: (run: RoutineRun) => void;
   } = $props();
 </script>
@@ -13,14 +14,16 @@
   <p class="px-4 py-3 text-[13px] text-crit" role="alert">{routines.error}</p>
 {/if}
 {#each runs as run (run.id)}
-  <button class="routine-run" onclick={() => onopen(run)}>
-    <span class="routine-dot" class:is-unread={run.revision > run.seen} aria-label={run.revision > run.seen ? "Unread" : undefined}></span>
+  <button class={rail ? "rail-row routine-entry" : "routine-run border-b border-hair"} class:is-active={rail && routines.detailId === run.id}
+    aria-current={rail && routines.detailId === run.id ? "true" : undefined} onclick={() => onopen(run)}>
+    {#if run.revision > run.seen}<span class="finished" role="img" aria-label="Unread"></span>{/if}
     <span class="min-w-0 flex-1">
       <span class="block truncate font-medium">{run.name}</span>
-      <span class="block truncate text-[12px] text-muted">{runOrigins[run.trigger]} · {runTime(run.scheduledAt || run.startedAt)}{routineDeleted(run.routineId) ? " · Routine deleted" : ""}</span>
+      <span class="block text-[12px] opacity-80">{runOrigins[run.trigger]} · {runTime(run.scheduledAt || run.startedAt)}</span>
+      {#if routineDeleted(run.routineId)}<span class="block text-[12px]">Routine deleted</span>{/if}
+      <span class={`block text-[12px] ${runTone(run.status)}`}>{run.status === "skipped" && (run.blockingRun || run.detail === "Overlaps an active execution") ? "Skipped (overlap)" : runLabels[run.status]}</span>
     </span>
-    <span class={`text-right text-[12px] ${runTone(run.status)}`}>{run.status === "skipped" && (run.blockingRun || run.detail === "Overlaps an active execution") ? "Skipped (overlap)" : runLabels[run.status]}</span>
-    <CaretRight size={14} class="shrink-0 text-muted" />
+    <CaretRight size={14} class={rail ? "rail-chevron" : "shrink-0 text-muted"} />
   </button>
 {:else}
   {#if !routines.error}

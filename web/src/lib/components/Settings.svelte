@@ -1,7 +1,7 @@
 <script lang="ts">
   import Clock from "phosphor-svelte/lib/ClockIcon";
   import SettingsRoutines from "./SettingsRoutines.svelte";
-  import { inspectRun, openInbox, openRoutineRun } from "../state/routines.svelte";
+  import { inspectRun, openRoutineRun } from "../state/routines.svelte";
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlassIcon";
@@ -298,8 +298,7 @@
         <SettingsRoutines bind:this={current} onopen={async (run) => {
           if (!(await keepDraft())) return;
           onclose();
-          if (!run) openInbox();
-          else if (run.detail || !run.sessionId) inspectRun(run);
+          if (run.detail || !run.sessionId) inspectRun(run);
           else await openRoutineRun(run);
         }} />
       {:else}
