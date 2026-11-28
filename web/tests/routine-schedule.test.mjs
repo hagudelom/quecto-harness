@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readSchedule, presetSchedule } from "../src/lib/routineSchedule.ts";
+
+test("Common calendar schedules show the time and day", () => {
+  for (const [cron, preset, label] of [
+    ["@hourly", "hourly", "Every hour"],
+    ["@daily", "daily", "Daily at 00:00"],
+    ["05 18 * * *", "daily", "Daily at 18:05"],
+    ["0 9 * * 1-5", "weekdays", "Weekdays at 09:00"],
+    ["15 4 * * 7", "weekly", "Every Sunday at 04:15"],
+    ["0 */6 * * *", "custom", "Every 6 hours"],
+    ["@every 2.05h", "custom", "Every 2.05 hours"],
+    ["@every 2h30m", "custom", "Every 2 hours 30 minutes"],
+    ["@every 15m", "custom", "Every 15 minutes"],
+  ]) {
+    assert.equal(readSchedule(cron).preset, preset);
+    assert.equal(readSchedule(cron).label, label);
+  }
+});
+
+test("Schedules outside a preset retain their full expression", () => {
+  for (const cron of ["0 9 1 * 1", "0 9 * 3 1-5", "0 */5 * * *", "5,15 9 * * 3"]) {
+    assert.equal(readSchedule(cron).preset, "custom");
+    assert.equal(readSchedule(cron).label, cron);
+  }
+});
+
+test("Preset choices round-trip through the stored cron", () => {
+  for (const preset of ["hourly", "daily", "weekdays", "weekly"]) {
+    const saved = presetSchedule(preset, "23:07", 6);
+    const decoded = readSchedule(saved);
+    assert.equal(decoded.preset, preset);
+    if (preset !== "hourly") assert.equal(decoded.time, "23:07");
+    if (preset === "weekly") assert.equal(decoded.day, 6);
+  }
+  assert.equal(presetSchedule("daily", "", 1), "");
+});

@@ -25,6 +25,16 @@ export const runLabels: Record<RoutineRun["status"], string> = {
   skipped: "Skipped",
 };
 
+export function runTone(status: RoutineRun["status"]): string {
+  if (status === "waiting_permission" || status === "waiting_answer") return "text-warn";
+  if (status === "failed" || status === "interrupted") return "text-crit";
+  return "";
+}
+
+export function routineDeleted(id: string): boolean {
+  return routines.loaded && !routines.error && !routines.definitions.some((routine) => routine.id === id);
+}
+
 export function runTime(value?: string, zone = routines.zone): string {
   if (!value) return "";
   try {

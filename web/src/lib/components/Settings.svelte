@@ -1,7 +1,7 @@
 <script lang="ts">
   import Clock from "phosphor-svelte/lib/ClockIcon";
   import SettingsRoutines from "./SettingsRoutines.svelte";
-  import { inspectRun, openInbox, openRoutineRun, routines } from "../state/routines.svelte";
+  import { inspectRun, openInbox, openRoutineRun } from "../state/routines.svelte";
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlassIcon";
@@ -200,7 +200,7 @@
                 {/if}
               </span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate">{panel.label}{panel.id === "routines" && routines.unread ? ` (${routines.unread})` : ""}</span>
+                <span class="block truncate">{panel.label}</span>
                 <span class="rail-sub">{panel.line}</span>
               </span>
               <CaretRight size={14} class="rail-chevron" />
