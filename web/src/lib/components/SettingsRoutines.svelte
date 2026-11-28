@@ -1,7 +1,9 @@
 <script lang="ts">
+  import OptionPicker from "./OptionPicker.svelte";
+  import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
   import { missedRunLabels, readSchedule } from "../routineSchedule";
-  import Clock from "phosphor-svelte/lib/ClockIcon";
+  import { fileName } from "../format";
   import { api, ApiError, type Routine, type RoutineDraft, type RoutineRun } from "../api";
   import { app } from "../state/app.svelte";
   import { confirm } from "../state/confirm.svelte";
@@ -16,6 +18,13 @@
   let error = $state("");
   let conflictId = $state("");
 
+  const permissionChoices: { value: RoutineDraft["mode"]; label: string }[] = [
+    { value: "ask", label: "Ask" }, { value: "allowlist", label: "Allowlist" },
+  ];
+  const missedChoices = (Object.keys(missedRunLabels) as RoutineDraft["missed"][]).map((value) => ({
+    value, label: missedRunLabels[value],
+  }));
+  const projects = $derived(app.projects.map((p) => ({ value: p.path, label: p.name })));
   let preview = $state("");
   let previewError = $state(false);
 
@@ -29,7 +38,7 @@
     const timer = setTimeout(async () => {
       try {
         const result = await api.previewRoutine(schedule, id);
-        if (current && result.next) preview = `Next run: ${runTime(result.next, result.zone)}`;
+        if (current && result.next) preview = runTime(result.next, result.zone);
       } catch (err) {
         if (!current) return;
         previewError = true;
@@ -124,55 +133,71 @@
 {#if draft}
   <form class="field-card" onsubmit={(e) => { e.preventDefault(); save(); }}>
     <h4 class="field-head">{editing ? "Edit routine" : "New routine"}</h4>
-    <label class="grid gap-1"><span class="label">Name</span><input class="input" required bind:value={draft.name} /></label>
-    <label class="grid gap-1"><span class="label">Project</span>
-      <select class="input" required bind:value={draft.project}>
-        {#if !app.projects.some((p) => p.path === draft?.project)}<option value="">Choose a project</option>{/if}
-        {#each app.projects as p (p.path)}<option value={p.path}>{p.name}</option>{/each}
-      </select>
-      <span class="text-[12px] text-muted">Runs use this folder directly, including uncommitted changes.</span>
-    </label>
-    <label class="grid gap-1"><span class="label">Prompt</span><textarea class="input min-h-20" required bind:value={draft.prompt}></textarea></label>
-    <RoutineScheduleField bind:value={draft.schedule} zone={routines.zone} />
-    {#if preview}<p class="text-[12px]" class:text-muted={!previewError} class:text-crit={previewError} role="status">{preview}</p>{/if}
     <div class="grid gap-3 sm:grid-cols-2">
-      <label class="grid gap-1"><span class="label">Permissions</span>
-        <select class="input" bind:value={draft.mode}><option value="ask">Ask</option><option value="allowlist">Allowlist</option></select>
+      <label class="flex min-w-0 flex-col gap-1.5">
+        <span class="label">Name</span>
+        <input class="input" required bind:value={draft.name} />
       </label>
-      <label class="grid gap-1"><span class="label">Missed runs</span>
-        <select class="input" bind:value={draft.missed}>
-          {#each Object.entries(missedRunLabels) as [value, label] (value)}
-            <option {value}>{label}</option>
-          {/each}
-        </select>
+      <div class="flex min-w-0 flex-col gap-1.5">
+        <span class="label">Project</span>
+        <OptionPicker label="Project" value={draft.project} options={projects} placeholder="Choose a project"
+          onpick={(value) => { if (draft) draft.project = value; }} />
+        <span class="text-[11.5px] text-muted">Runs use this folder directly, including uncommitted changes.</span>
+      </div>
+    </div>
+    <label class="flex flex-col gap-1.5">
+      <span class="label">Prompt</span><textarea class="input" rows="2" required bind:value={draft.prompt}></textarea>
+    </label>
+    <div class="flex flex-col gap-1.5">
+      <RoutineScheduleField bind:value={draft.schedule} />
+      {#if previewError}
+        <p class="text-[11.5px] text-crit" role="status">{preview}</p>
+      {:else if preview}
+        <p class="flex flex-wrap gap-x-2 text-[11.5px]" role="status"><span class="text-muted">Next run</span><span>{preview}</span></p>
+      {/if}
+    </div>
+    <div class="grid gap-3 sm:grid-cols-2">
+      <div class="flex min-w-0 flex-col gap-1.5">
+        <span class="label">Permissions</span>
+        <OptionPicker label="Permissions" value={draft.mode} options={permissionChoices} onpick={(value) => { if (draft) draft.mode = value; }} />
+      </div>
+      <div class="flex min-w-0 flex-col gap-1.5">
+        <span class="label">Missed runs</span>
+        <OptionPicker label="Missed runs" value={draft.missed} options={missedChoices} onpick={(value) => { if (draft) draft.missed = value; }} />
+      </div>
+    </div>
+    <div class="grid gap-3 sm:grid-cols-2">
+      <label class="flex cursor-pointer flex-col items-start gap-1.5">
+        <span class="label">Enabled</span>
+        <span class="flex min-h-9 items-center"><input class="switch" type="checkbox" bind:checked={draft.enabled} /></span>
       </label>
     </div>
-    <div class="text-[12px] text-muted">Agent: Active agent at run time</div>
-    <label class="flex items-center gap-2 text-[13px]"><input type="checkbox" bind:checked={draft.enabled} /> Enable schedule</label>
-    <div class="flex justify-end gap-2">
+    <div class="flex justify-end gap-2.5 border-t border-hair pt-3">
       <button type="button" class="btn btn-sm btn-ghost" disabled={busy} onclick={async () => { if (await canLeave()) { draft = null; error = ""; } }}>Cancel</button>
-      <button class="btn btn-sm btn-primary" disabled={busy}>Save routine</button>
+      <button class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}>Save routine</button>
     </div>
   </form>
 {:else}
-  <div class="flex flex-wrap items-center justify-between gap-2">
-    <span class="flex items-center gap-1.5 text-[12px] text-muted"><Clock size={15} />{routines.zone || "Schedule time zone unavailable"}</span>
-    <div class="flex flex-wrap gap-2">
-      <button class="btn btn-sm btn-ghost" onclick={() => onopen()}>Open inbox{routines.unread ? ` (${routines.unread} unread)` : ""}</button>
-      <button class="btn btn-sm btn-primary" disabled={busy || !app.projects.length || !routines.loaded || !!routines.error} onclick={() => edit()}>New routine</button>
-    </div>
+  <div class="flex flex-wrap justify-end gap-2">
+    <button class="btn btn-sm btn-ghost" onclick={() => onopen()}>Open inbox{routines.unread ? ` (${routines.unread} unread)` : ""}</button>
+    <button class="btn btn-sm btn-primary" disabled={busy || !app.projects.length || !routines.loaded || !!routines.error} onclick={() => edit()}>New routine</button>
   </div>
   {#each routines.definitions as r (r.id)}
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
     <div class="field-card">
-      <div class="flex items-baseline justify-between gap-3"><h4 class="field-head">{r.name}</h4><span class="text-[12px] text-muted">{r.enabled ? "Enabled" : "Paused"}</span></div>
-      <p class="text-[13px] text-muted">{app.projects.find((p) => p.path === r.project)?.name ?? r.project} · <span title={r.schedule}>{readSchedule(r.schedule).label}</span></p>
-      <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-[13px]">
-        <dt class="text-muted">Next run</dt><dd>{r.enabled && r.next ? runTime(r.next) : r.enabled ? "Unavailable" : "Paused"}</dd>
+      <div class="flex items-center justify-between gap-3">
+        <h4 class="field-head min-w-0 break-words">{r.name}</h4>
+        <span class="dock-pill inline-flex shrink-0 items-center gap-1.5" class:is-ok={r.enabled}>
+          <span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{r.enabled ? "Enabled" : "Paused"}
+        </span>
+      </div>
+      <p class="text-[13px] text-muted">{app.projects.find((p) => p.path === r.project)?.name ?? fileName(r.project)} · <span title={r.schedule}>{readSchedule(r.schedule).label}</span></p>
+      <RoutineFacts>
+        <dt class="text-muted">Next run</dt><dd class:text-muted={!r.enabled}>{r.enabled && r.next ? runTime(r.next) : r.enabled ? "Unavailable" : "None while paused"}</dd>
         <dt class="text-muted">Last run</dt><dd>
           {#if last}<button class={`text-left hover:underline ${runTone(last.status) || "text-accent"}`} onclick={() => onopen(last)}>{runLabels[last.status]} · {runTime(last.scheduledAt || last.startedAt)}</button>{:else}No runs yet{/if}
         </dd>
-      </dl>
+      </RoutineFacts>
       <div class="flex flex-wrap gap-2 border-t border-hair pt-3">
         <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => run(r)}>Run now</button>
         <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => pause(r)}>{r.enabled ? "Pause" : "Resume"}</button>

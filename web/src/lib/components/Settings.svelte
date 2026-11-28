@@ -1,7 +1,7 @@
 <script lang="ts">
   import Clock from "phosphor-svelte/lib/ClockIcon";
   import SettingsRoutines from "./SettingsRoutines.svelte";
-  import { inspectRun, openInbox, openRoutineRun } from "../state/routines.svelte";
+  import { inspectRun, openInbox, openRoutineRun, routines } from "../state/routines.svelte";
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlassIcon";
@@ -217,9 +217,14 @@
         <h3 class="truncate text-[17px] font-medium">
           {PANELS.find((p) => p.id === pane)?.label}
         </h3>
-        <span class="truncate text-[12px] text-muted">
-          {PANELS.find((p) => p.id === pane)?.line}
-        </span>
+        {#if pane === "routines"}
+          <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[12px] text-muted">
+            <span>{PANELS.find((p) => p.id === pane)?.line}</span>
+            <span class="inline-flex items-center gap-1.5"><Clock size={14} />{routines.zone || "Schedule time zone unavailable"}</span>
+          </div>
+        {:else}
+          <span class="truncate text-[12px] text-muted">{PANELS.find((p) => p.id === pane)?.line}</span>
+        {/if}
       </div>
     </header>
 

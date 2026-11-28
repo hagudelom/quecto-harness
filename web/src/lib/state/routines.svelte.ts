@@ -14,6 +14,10 @@ export const routines = $state({
   detailId: "",
 });
 
+export const runOrigins: Record<RoutineRun["trigger"], string> = {
+  manual: "Manual", scheduled: "Scheduled", recovered: "Recovered",
+};
+
 export const runLabels: Record<RoutineRun["status"], string> = {
   running: "Running",
   waiting_permission: "Waiting for permission",

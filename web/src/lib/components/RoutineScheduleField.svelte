@@ -1,8 +1,17 @@
 <script lang="ts">
+  import OptionPicker from "./OptionPicker.svelte";
   import { untrack } from "svelte";
   import { presetSchedule, readSchedule, weekdays, type Preset } from "../routineSchedule";
 
-  let { value = $bindable(), zone }: { value: string; zone: string } = $props();
+  let { value = $bindable() }: { value: string } = $props();
+  const presets: { value: Preset; label: string }[] = [
+    { value: "hourly", label: "Hourly" },
+    { value: "daily", label: "Daily" },
+    { value: "weekdays", label: "Weekdays" },
+    { value: "weekly", label: "Weekly" },
+    { value: "custom", label: "Custom cron" },
+  ];
+  const days = weekdays.map((label, i) => ({ label, value: String(i) }));
   let source = untrack(() => value);
   const initial = readSchedule(source);
   let preset = $state<Preset>(initial.preset);
@@ -33,36 +42,31 @@
   }
 </script>
 
-<div class="grid gap-2">
-  <label class="grid gap-1">
-    <span class="label">Schedule{zone ? ` (${zone})` : ""}</span>
-    <select class="input" value={preset} onchange={(e) => choose(e.currentTarget.value as Preset)}>
-      <option value="hourly">Hourly</option>
-      <option value="daily">Daily</option>
-      <option value="weekdays">Weekdays</option>
-      <option value="weekly">Weekly</option>
-      <option value="custom">Custom cron</option>
-    </select>
-  </label>
+<div class="flex flex-col gap-3">
+  <div class="grid gap-3 sm:grid-cols-2">
+    <div class="flex min-w-0 flex-col gap-1.5">
+      <span class="label">Schedule</span>
+      <OptionPicker label="Schedule" value={preset} options={presets} onpick={choose} />
+    </div>
+  </div>
   {#if preset === "custom"}
-    <label class="grid gap-1">
+    <label class="flex flex-col gap-1.5">
       <span class="label">Cron expression</span>
       <input class="input font-mono" required bind:value />
-      <span class="text-[12px] text-muted">Use five cron fields, @hourly, @daily or @every followed by a whole-minute interval.</span>
+      <span class="text-[11.5px] text-muted">Use five cron fields, @hourly, @daily or @every followed by a whole-minute interval.</span>
     </label>
   {:else if preset !== "hourly"}
-    <div class="flex flex-wrap gap-3">
+    <div class="grid gap-3 sm:grid-cols-2">
       {#if preset === "weekly"}
-        <label class="grid gap-1">
+        <div class="flex min-w-0 flex-col gap-1.5">
           <span class="label">Day</span>
-          <select class="input" value={day} onchange={(e) => { day = Number(e.currentTarget.value); update(); }}>
-            {#each weekdays as name, index}<option value={index}>{name}</option>{/each}
-          </select>
-        </label>
+          <OptionPicker label="Day" value={String(day)} options={days} onpick={(v) => { day = Number(v); update(); }} />
+        </div>
       {/if}
-      <label class="grid gap-1">
+      <label class="flex min-w-0 flex-col gap-1.5">
         <span class="label">Time</span>
-        <input class="input" type="time" required value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
+        <input class="input num" required placeholder="HH:MM" aria-label="Time" title="24-hour time (HH:MM)"
+          pattern="([01][0-9]|2[0-3]):[0-5][0-9]" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
       </label>
     </div>
   {/if}
