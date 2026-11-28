@@ -35,6 +35,10 @@ func outputDirectoryID(root *os.Root, info os.FileInfo) (string, bool, error) {
 	request := read | unsafe.Sizeof(uintptr(0))<<16 | 'v'<<8 | 1
 	var generation uint32
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, dir.Fd(), request, uintptr(unsafe.Pointer(&generation)))
+	switch errno {
+	case syscall.EACCES, syscall.EPERM, syscall.ENOTTY, syscall.ENOSYS, syscall.EOPNOTSUPP:
+		return fmt.Sprintf("i%x", inode), false, nil
+	}
 	if errno != 0 {
 		return "", false, fmt.Errorf("read the output directory inode generation: %w", errno)
 	}

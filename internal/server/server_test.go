@@ -3480,6 +3480,10 @@ func TestRecoveryExplainsConflictingOutputMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0700) })
+	if err := json.Unmarshal(f.do(t, "GET", base, nil).Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+
 	if w := f.do(t, "DELETE", base+"/"+id+".files?generation="+items[0].Generation, nil); w.Code != 409 {
 		if os.Geteuid() == 0 {
 			t.Skip("Root can remove the protected file")

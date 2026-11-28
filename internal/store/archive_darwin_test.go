@@ -53,13 +53,13 @@ func TestPartialOutputRemovalRetainsItsMarkerUntilRetry(t *testing.T) {
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	items, err := s.RecoveryItems()
-	if err != nil || len(items) != 1 {
-		t.Fatal(items, err)
-	}
 	file := filepath.Join(path, "locked")
 	if err := os.WriteFile(file, []byte("saved"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	items, err := s.RecoveryItems()
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
 	}
 	if err := syscall.Chflags(file, 2); err != nil {
 		t.Skip(err)

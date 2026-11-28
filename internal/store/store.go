@@ -60,6 +60,7 @@ type ledger struct {
 }
 
 type relation struct {
+	OutputManifest   string `json:"output_manifest,omitempty"`
 	OutputGeneration string `json:"output_generation,omitempty"`
 	Parent           string `json:"parent"`
 	Project          string `json:"project"`
@@ -661,6 +662,17 @@ func (s *Sessions) markPending(id string) error {
 }
 
 func (s *Sessions) orderOutput(id, generation string) error {
+	var snapshot outputSnapshot
+	if generation != "" {
+		var err error
+		snapshot, err = readOutputSnapshot(s.filesDir(id), false, relation{})
+		if err != nil {
+			return err
+		}
+		if snapshot.generation() != generation {
+			return errOutputChanged
+		}
+	}
 	s.mu.RLock()
 	sum := s.index[id]
 	s.mu.RUnlock()
@@ -678,6 +690,7 @@ func (s *Sessions) orderOutput(id, generation string) error {
 		rel = relation{Parent: sum.Parent, Project: sum.Project}
 	}
 	rel.OutputGeneration = generation
+	rel.OutputManifest = snapshot.manifest
 	s.led.Cleanup[id] = rel
 	archive := s.led.Archiving
 	if match := archivePattern.FindStringSubmatch(archive); match != nil && match[1] == id {
@@ -745,10 +758,10 @@ func (s *Sessions) FinishCleanup(id string) (bool, error) {
 	}
 	s.retryCleanup(id)
 	done, err := s.finishCleanup(id)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrRecoveryConflict) {
 		return done, fmt.Errorf("Finish cleanup for session %s: %w", id, err)
 	}
-	return done, nil
+	return done, err
 }
 
 func (s *Sessions) finishCleanup(id string) (bool, error) {
@@ -1075,12 +1088,18 @@ func (s *Sessions) Delete(id string) error {
 		generation := s.led.Cleanup[id].OutputGeneration
 		s.ledMu.Unlock()
 		if generation != "" {
-			current, err := outputGeneration(s.filesDir(id), false)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
+			path := s.filesDir(id)
+			current, err := outputGeneration(path, false)
+			if errors.Is(err, os.ErrNotExist) {
+				if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+					current, err = generation, nil
+				}
+			}
+			if err != nil {
 				return fmt.Errorf("Check saved output: %w", err)
 			}
 			if current != generation {
-				return errors.Join(errOutputChanged, s.settle(id, false))
+				return fmt.Errorf("Delete session %s: %w", id, errors.Join(errOutputChanged, s.settle(id, false)))
 			}
 		}
 	}
@@ -1100,15 +1119,15 @@ func (s *Sessions) Delete(id string) error {
 
 func (s *Sessions) removeOutput(id string) error {
 	s.ledMu.Lock()
-	generation := s.led.Cleanup[id].OutputGeneration
+	order := s.led.Cleanup[id]
 	s.ledMu.Unlock()
 	var rmErr error
-	if generation == "" {
+	if order.OutputGeneration == "" {
 		rmErr = s.removeFolder(id)
 	} else {
-		rmErr = removeConfirmedOutput(s.filesDir(id), generation)
+		rmErr = removeConfirmedOutput(s.filesDir(id), order)
 		if errors.Is(rmErr, errOutputChanged) {
-			return errors.Join(rmErr, s.settle(id, true))
+			return fmt.Errorf("Check saved output for %s: %w", id, errors.Join(rmErr, s.settle(id, true)))
 		}
 		if errors.Is(rmErr, ErrRecoveryConflict) {
 			return fmt.Errorf("Check saved output: %w", rmErr)

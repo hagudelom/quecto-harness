@@ -399,8 +399,11 @@ shows the card in its answered state.
   transcript keeps its output. A retained output directory receives a random recovery
   marker when listed. A confirmation records both inodes and the marker’s change time.
   On macOS it also records the directory’s birth time. On Linux ext filesystems it
-  records the directory’s inode generation. The saved identity survives device renumbering.
-  A restored copy requires a fresh confirmation. Cleanup removes the marker last.
+  records the directory’s inode generation when available. The saved identity survives
+  device renumbering. The order records a SHA-256 digest for each confirmed path,
+  including file contents and symbolic link targets. A retry accepts missing entries.
+  A new entry or changed file requires a fresh confirmation, including on a cloned
+  volume. Cleanup removes the marker last.
   An older confirmation requires a refresh. If cleanup stops after removing the marker,
   the retry can remove an empty directory only when its original lifetime can be verified.
   If the directory cannot be marked, inspect it manually.

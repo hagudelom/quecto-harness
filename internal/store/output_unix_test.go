@@ -110,11 +110,11 @@ func TestOutputOrderSurvivesAChangedDeviceNumber(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous, err := generationIn(root, before, entries, false)
+	previous, err := snapshotIn(root, before, entries, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.orderOutput(id, previous); err != nil {
+	if err := s.orderOutput(id, previous.generation()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(s.dir); err != nil {
@@ -161,7 +161,7 @@ func TestInterruptedRemovalNeedsEvidenceForAnEmptyDirectory(t *testing.T) {
 		if err := os.Remove(filepath.Join(path, entries[0].Name())); err != nil {
 			t.Fatal(err)
 		}
-		err = removeConfirmedOutput(path, gen)
+		err = removeConfirmedOutput(path, relation{OutputGeneration: gen})
 		if legacy || !stable {
 			if !errors.Is(err, ErrRecoveryConflict) {
 				t.Fatalf("Unverified empty output: %v", err)
