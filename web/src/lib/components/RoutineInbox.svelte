@@ -9,8 +9,9 @@
 
   let receipt = $state<RoutineRun>();
   const live = $derived(routines.runs.find((r) => r.id === routines.detailId));
-  const selected = $derived(live ?? (receipt?.id === routines.detailId ? receipt : undefined));
-  const hasSession = $derived(selected?.sessionId && (live || sessionsOf(selected.project).some((s) => s.id === selected.sessionId)));
+  const record = $derived(routines.detailId ? live : routines.runs[0]);
+  const selected = $derived(record ?? (receipt?.id === routines.detailId ? receipt : undefined));
+  const hasSession = $derived(selected?.sessionId && (record || sessionsOf(selected.project).some((s) => s.id === selected.sessionId)));
 
   // The final result stays readable in this dialog after its inbox row is removed.
   $effect(() => {
@@ -25,11 +26,11 @@
   }
 </script>
 
-<SplitDialog title="Routine inbox" label="Routine inbox" detailFirst={!!routines.detailId} onclose={() => (routines.inboxOpen = false)}>
+<SplitDialog title="Routine inbox" label="Routine inbox" detailFirst={!!routines.detailId} onlist={() => (routines.detailId = "")} onclose={() => (routines.inboxOpen = false)}>
   {#snippet rail()}
     <nav class="min-h-0 flex-1 overflow-y-auto" aria-label="Routine runs">
       <div class="rail-group">
-        <RoutineRuns runs={routines.runs} rail onopen={inspectRun} />
+        <RoutineRuns runs={routines.runs} rail selected={selected?.id} onopen={inspectRun} />
       </div>
     </nav>
     <button class="inbox-manage" onclick={manage}>Manage routines</button>
@@ -69,12 +70,10 @@
           <div class="flex flex-wrap items-center gap-2 border-t border-hair pt-3">
             {#if blocking}<button class="btn btn-sm btn-ghost" onclick={() => inspectRun(blocking)}>Open blocking run</button>{/if}
             {#if hasSession}<button class="btn btn-sm btn-primary" onclick={() => openRoutineRun(selected)}>Open conversation</button>{/if}
-            {#if selected.seen < selected.revision}<button class="btn btn-sm btn-ghost" onclick={() => markRunRead(selected)}>Mark as read</button>{/if}
+            {#if selected.seen < selected.revision}<button class="btn btn-sm btn-ghost" onclick={() => live ? markRunRead(selected) : inspectRun(selected)}>Mark as read</button>{/if}
           </div>
         {/if}
       </div>
-    {:else if routines.runs.length}
-      <p class="p-5 pr-14 text-[13px] text-muted">Select a run to see its details.</p>
     {/if}
   {/snippet}
 </SplitDialog>

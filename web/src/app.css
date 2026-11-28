@@ -5554,8 +5554,10 @@
   font-size: 13px;
   color: var(--term-muted);
 }
+.inbox-note { color: var(--term-ink); }
 .inbox-manage:hover { text-decoration: underline; }
 @media (max-width: 720px) {
+  .inbox-note { color: var(--text); }
   .inbox-manage { margin: 0 8px 8px; color: var(--muted); }
 }
 .routine-run {

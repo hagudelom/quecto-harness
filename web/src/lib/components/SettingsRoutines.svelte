@@ -199,7 +199,7 @@
           <dt class="text-muted">Next run</dt><dd>{r.next ? runTime(r.next) : "Unavailable"}</dd>
         {/if}
         <dt class="text-muted">Last run</dt><dd>
-          {#if last}<button class={`flex max-w-full flex-wrap gap-x-2 text-left hover:underline ${runTone(last.status) || "text-accent"}`} onclick={() => onopen(last)}><span class="w-36">{runLabels[last.status]}</span><span>{runTime(last.scheduledAt || last.startedAt)}</span></button>{:else}No runs yet{/if}
+          {#if last}<button class={`flex max-w-full flex-wrap gap-x-2 text-left hover:underline ${runTone(last.status) || "text-accent"}`} onclick={() => onopen(last)}><span class="w-[12em] max-w-full">{runLabels[last.status]}</span><span>{runTime(last.scheduledAt || last.startedAt)}</span></button>{:else}No runs yet{/if}
         </dd>
       </RoutineFacts>
       <div class="flex flex-wrap gap-2 border-t border-hair pt-3">
