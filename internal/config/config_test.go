@@ -727,10 +727,10 @@ func TestAddProject(t *testing.T) {
 	if _, err := s.AddProject(filepath.Join(proj, "missing")); err == nil {
 		t.Error("adding a missing directory must fail")
 	}
-	if _, err = s.RemoveProject(proj); err != nil {
+	if _, err = s.RemoveProjectEntry(real); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = s.RemoveProject(proj2)
+	cfg, err = s.RemoveProjectEntry(real2)
 	if err != nil || len(cfg.Projects) != 0 {
 		t.Errorf("remove left %v (%v)", cfg.Projects, err)
 	}
@@ -998,5 +998,25 @@ func TestUpdateReturnsACopy(t *testing.T) {
 	got.Projects[0] = "/elsewhere"
 	if p := s.Config().Projects[0]; p != want {
 		t.Errorf("after a failed update, project = %q, want %q", p, want)
+	}
+}
+
+func TestDirectoryMembershipUsesTheVolumesSpellingRules(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "Pictures")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "PICTURES")
+	if _, err := os.Stat(alias); os.IsNotExist(err) {
+		t.Skip("Volume distinguishes case")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if !ContainsDirectory(alias, filepath.Join(dir, "albums")) {
+		t.Fatal("Alternate spelling did not contain its child")
+	}
+	if ContainsDirectory(alias, filepath.Join(base, "pictures-old")) {
+		t.Fatal("Matched a sibling")
 	}
 }

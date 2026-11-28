@@ -262,6 +262,9 @@ func (s *Store) AddProject(path string) (Config, error) {
 	if err != nil {
 		return s.Config(), err
 	}
+	if ContainsDirectory(s.paths.Scratch, real) {
+		return s.Config(), fmt.Errorf("%s is in the folder the harness keeps for conversations without a project, so it cannot be a project. Choose a folder outside it", real)
+	}
 	s.mu.Lock()
 	for _, p := range s.cfg.Projects {
 		if p == real {
@@ -273,27 +276,11 @@ func (s *Store) AddProject(path string) (Config, error) {
 	return s.Update(func(c *Config) { c.Projects = append([]string{real}, c.Projects...) })
 }
 
-// DropProject removes the project the list holds under exactly this path,
-// without resolving it again.
-func (s *Store) DropProject(path string) (Config, error) {
+// RemoveProjectEntry removes the one entry written exactly as entry, and no
+// other entry its path may resolve to.
+func (s *Store) RemoveProjectEntry(entry string) (Config, error) {
 	return s.Update(func(c *Config) {
-		c.Projects = slices.DeleteFunc(c.Projects, func(p string) bool { return p == path })
-	})
-}
-
-func (s *Store) RemoveProject(path string) (Config, error) {
-	real := filepath.Clean(path)
-	if r, err := ResolveProject(path); err == nil {
-		real = r
-	}
-	return s.Update(func(c *Config) {
-		var keep []string
-		for _, p := range c.Projects {
-			if p != real && p != filepath.Clean(path) {
-				keep = append(keep, p)
-			}
-		}
-		c.Projects = keep
+		c.Projects = slices.DeleteFunc(c.Projects, func(p string) bool { return p == entry })
 	})
 }
 
@@ -474,4 +461,56 @@ func (s *Store) nameIsFree(name, own string) error {
 		}
 	}
 	return nil
+}
+
+// ContainsDirectory checks membership by path and by the identities of
+// existing ancestors, including on volumes with more than one spelling for a name.
+func ContainsDirectory(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	if Within(root, path) {
+		return true
+	}
+	root, path = ResolveLinks(root), ResolveLinks(path)
+	if Within(root, path) {
+		return true
+	}
+	want, err := os.Stat(root)
+	if err != nil || !want.IsDir() {
+		return false
+	}
+	for {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, want) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
+}
+
+// Within reports whether p is root or lies under it, comparing the paths as
+// written. Both are clean and absolute.
+func Within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ResolveLinks follows the links in the part of a path that exists.
+func ResolveLinks(path string) string {
+	p, tail := filepath.Clean(path), ""
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(real, tail)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Clean(path)
+		}
+		tail = filepath.Join(filepath.Base(p), tail)
+		p = parent
+	}
 }
