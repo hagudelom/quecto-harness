@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readSchedule, presetSchedule } from "../src/lib/routineSchedule.ts";
+import { readSchedule, presetSchedule, zoneSuffix } from "../src/lib/routineSchedule.ts";
 
 test("Common calendar schedules show the time and day", () => {
   for (const [cron, preset, label] of [
@@ -37,4 +37,13 @@ test("Preset choices round-trip through the stored cron", () => {
     if (preset === "weekly") assert.equal(decoded.day, 6);
   }
   assert.equal(presetSchedule("daily", "", 1), "");
+});
+
+test("Schedule labels distinguish server zones even when their offsets agree", () => {
+  const browserZone = "America/New_York";
+  assert.equal(zoneSuffix("America/New_York", browserZone), "");
+  assert.equal(zoneSuffix("US/Eastern", browserZone), "");
+  assert.equal(zoneSuffix("America/Bogota", browserZone), " (America/Bogota)");
+  assert.equal(zoneSuffix("Server local time", browserZone), " (Server local time)");
+  assert.equal(zoneSuffix("", browserZone), "");
 });

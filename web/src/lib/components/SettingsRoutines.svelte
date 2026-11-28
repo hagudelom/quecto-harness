@@ -2,7 +2,7 @@
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
-  import { missedRunLabels, readSchedule } from "../routineSchedule";
+  import { missedRunLabels, readSchedule, zoneSuffix } from "../routineSchedule";
   import { fileName } from "../format";
   import { api, ApiError, type Routine, type RoutineDraft, type RoutineRun } from "../api";
   import { app } from "../state/app.svelte";
@@ -33,24 +33,25 @@
     }
     return choices;
   });
-  let preview = $state("");
-  let previewError = $state(false);
+  let preview = $state<{ next?: string; zone: string }>();
+  let previewError = $state("");
 
   $effect(() => {
     const schedule = draft?.schedule.trim();
     const id = editing;
-    previewError = false;
-    preview = "";
+    // A new server zone changes the next occurrence of a wall-clock schedule.
+    void routines.zone;
+    previewError = "";
+    preview = undefined;
     if (!schedule) return;
     let current = true;
     const timer = setTimeout(async () => {
       try {
         const result = await api.previewRoutine(schedule, id);
-        if (current && result.next) preview = runTime(result.next, result.zone);
+        if (current) preview = result;
       } catch (err) {
         if (!current) return;
-        previewError = true;
-        preview = err instanceof Error ? err.message : "Could not preview the schedule.";
+        previewError = err instanceof Error ? err.message : "Could not preview the schedule.";
       }
     }, 250);
     return () => {
@@ -158,11 +159,11 @@
       <span class="label">Prompt</span><textarea class="input" rows="2" required bind:value={draft.prompt}></textarea>
     </label>
     <div class="flex flex-col gap-1.5">
-      <RoutineScheduleField bind:value={draft.schedule} />
+      <RoutineScheduleField bind:value={draft.schedule} zoneMark={zoneSuffix(preview?.zone || routines.zone, routines.browserZone)} />
       {#if previewError}
-        <p class="text-[11.5px] text-crit" role="status">{preview}</p>
-      {:else if preview}
-        <p class="flex flex-wrap gap-x-2 text-[11.5px]" role="status"><span class="text-muted">Next run</span><span>{preview}</span></p>
+        <p class="text-[11.5px] text-crit" role="status">{previewError}</p>
+      {:else if preview?.next}
+        <p class="flex flex-wrap gap-x-2 text-[11.5px]" role="status"><span class="text-muted">Next run</span><span>{runTime(preview.next, preview.zone)}</span></p>
       {/if}
     </div>
     <div class="grid gap-3 sm:grid-cols-2">

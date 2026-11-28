@@ -6,10 +6,10 @@
   import { quoted, takeQuotes } from "../state/quotes.svelte";
   import { withQuotes } from "../quote";
   import { answer, app, stop } from "../state/app.svelte";
-  import { missedRunLabels, readSchedule } from "../routineSchedule";
+  import { missedRunLabels, readSchedule, zoneSuffix } from "../routineSchedule";
   import RoutineFacts from "./RoutineFacts.svelte";
   import { fileName } from "../format";
-  import { runTime } from "../state/routines.svelte";
+  import { routines, runTime } from "../state/routines.svelte";
   import { asked } from "../question";
 
   // The body of the composer while a call waits on the reader. The field
@@ -82,7 +82,7 @@
     <RoutineFacts>
       <dt class="text-muted">Name</dt><dd class="break-words">{proposal.name}</dd>
       <dt class="text-muted">Project</dt><dd class="break-all" title={proposal.project}>{app.projects.find((p) => p.path === proposal.project)?.name ?? fileName(proposal.project)}</dd>
-      <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{scheduleLabel === proposal.schedule ? "Custom cron: " : ""}{scheduleLabel} ({proposal.zone})</dd>
+      <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{scheduleLabel === proposal.schedule ? "Custom cron: " : ""}{scheduleLabel}{zoneSuffix(proposal.zone, routines.browserZone)}</dd>
       <dt class="text-muted">Next run</dt><dd>{runTime(proposal.next, proposal.zone)}</dd>
       <dt class="text-muted">Agent</dt><dd>{app.agents.find((a) => a.id === proposal.agent)?.name ?? (proposal.agent || "Active agent at run time")}</dd>
       <dt class="text-muted">Permissions</dt><dd>{proposal.mode === "ask" ? "Ask" : "Allowlist"}</dd>

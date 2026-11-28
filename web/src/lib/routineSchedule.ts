@@ -5,6 +5,16 @@ export const missedRunLabels = {
   skip: "Skip",
 } satisfies Record<RoutineDraft["missed"], string>;
 
+export function zoneSuffix(zone: string, browserZone: string): string {
+  if (!zone || zone === browserZone) return "";
+  try {
+    if (Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions().timeZone === browserZone) return "";
+  } catch {
+    // The server can supply a display name when it cannot identify its zone.
+  }
+  return ` (${zone})`;
+}
+
 export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 export type Preset = "hourly" | "daily" | "weekdays" | "weekly" | "custom";
 
