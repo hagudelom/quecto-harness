@@ -29,7 +29,7 @@
   // Only an enabled agent can be picked, so the menu holds those.
   const choices = $derived(app.agents.filter((a) => a.enabled));
   const effort = $derived(effectiveEffort());
-  const overridden = $derived(app.sessionEffort !== "");
+  const overridden = $derived(app.sessionEffort !== "" && !!current?.enabled);
   const onDefault = $derived(current?.id === app.config?.agent);
   const endpoint = $derived(current && JSON.stringify([current.id, current.url, current.protocol, current.key]));
   let reading = $state<{ endpoint: string; message: string } | null>(null);
@@ -104,7 +104,7 @@
           <span class="max-w-[140px] truncate text-muted">{current?.name ?? "None"}</span>
           <CaretRight />
         </button>
-        <button class="popover-item" disabled={!current} onclick={() => (view = "effort")}>
+        <button class="popover-item" disabled={!current?.enabled} onclick={() => (view = "effort")}>
           <span class="flex-1">Effort</span>
           <span class={overridden ? "text-accent" : "text-muted"}>{effort ? effortLabel(effort) : "None"}</span>
           <CaretRight />

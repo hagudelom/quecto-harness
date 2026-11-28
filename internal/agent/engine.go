@@ -55,7 +55,7 @@ var (
 	ErrTooShort          = errors.New("Not enough content to compact: keep working and try again later")
 	ErrNoShell           = errors.New("That command is not running in the foreground any more")
 	ErrStillRunning      = errors.New("A background command of the session did not stop: try the delete again")
-	ErrAssignedAgentGone = errors.New("The agent assigned to this conversation is no longer configured")
+	ErrAssignedAgentGone = errors.New("The assigned agent was removed: choose an enabled agent in the main conversation or start a new subagent run")
 	ErrChildAgent        = errors.New("A subagent keeps the agent it was launched with")
 	ErrUnknownAgent      = errors.New("No agent with that id: choose one from the agent list")
 )

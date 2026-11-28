@@ -984,7 +984,12 @@ export async function saveConfig(patch: Partial<Config>): Promise<boolean> {
 /** The thinking level the next turn uses: the session's when it set one,
     otherwise the agent's. */
 export function effectiveEffort(): Effort | "" {
-  return app.sessionEffort || conversationAgent()?.effort || "";
+  const own = conversationAgent();
+  if (app.opened?.agent && !own?.enabled && !app.opened.parent && app.status === "idle") {
+    const fallback = activeAgent();
+    return fallback?.enabled ? fallback.effort : "";
+  }
+  return app.sessionEffort || own?.effort || "";
 }
 
 /** Sets the thinking level for this session only. Picking the agent's own

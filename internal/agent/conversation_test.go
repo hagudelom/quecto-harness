@@ -332,14 +332,10 @@ func TestUnavailableConversationAgent(t *testing.T) {
 	}
 }
 
-type heldSnapshot struct {
-	started chan struct{}
-	resume  chan struct{}
-}
+type snapshotHook func()
 
-func (w heldSnapshot) MarshalJSON() ([]byte, error) {
-	close(w.started)
-	<-w.resume
+func (hook snapshotHook) MarshalJSON() ([]byte, error) {
+	hook()
 	return []byte("true"), nil
 }
 
@@ -347,44 +343,46 @@ func TestBackgroundSnapshotCannotRestorePreviousAgent(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
 	other := h.addAgent(t, "Other", h.url, "Beta-30B")
-	hold := heldSnapshot{make(chan struct{}), make(chan struct{})}
-	resume := sync.OnceFunc(func() { close(hold.resume) })
+	checkLock := func() {
+		if s.writeMu.TryLock() {
+			s.writeMu.Unlock()
+			t.Error("snapshot reached disk serialization without holding the write lock")
+		}
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
 	s.mu.Lock()
-	s.appendEntry(store.Entry{Kind: "status", Meta: map[string]any{"hold": hold}})
+	s.appendEntry(store.Entry{Kind: "status", Meta: map[string]any{"hook": snapshotHook(func() {
+		checkLock()
+		close(started)
+		<-release
+	})}})
 	s.mu.Unlock()
 	h.engine.saveSoon(s)
-	select {
-	case <-hold.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("writer did not take its snapshot")
-	}
+	<-started
 	s.mu.Lock()
-	delete(s.Entries[len(s.Entries)-1].Meta, "hold")
+	delete(s.Entries[len(s.Entries)-1].Meta, "hook")
 	s.mu.Unlock()
+
 	done := make(chan error, 1)
 	go func() { done <- h.engine.UseAgent(s.ID, other.ID) }()
-	// Wait until the choice holds the session lock with the old snapshot still in flight.
-	deadline := time.Now().Add(3 * time.Second)
-	for s.mu.TryLock() {
-		s.mu.Unlock()
-		select {
-		case err := <-done:
-			t.Fatalf("choice returned before the previous write finished: %v", err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("choice did not reach the writer")
-		}
-		time.Sleep(time.Millisecond)
-	}
 	resume()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	s.mu.Lock()
+	h.engine.waitSavedLocked(s)
+	// With the writer idle, only the explicit choice can hold the lock inside this hook.
+	s.Entries[len(s.Entries)-1].Meta["hook"] = snapshotHook(checkLock)
+	s.mu.Unlock()
 	doc, err := h.store.Load(s.ID)
 	if err != nil || doc.Agent != other.ID {
 		t.Fatal("older snapshot replaced the accepted choice", err)
+	}
+	if err := h.engine.UseAgent(s.ID, h.agent.ID); err != nil {
+		t.Fatal(err)
 	}
 }
 
