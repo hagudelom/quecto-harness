@@ -115,9 +115,9 @@ func TestManualMemoryWithoutFinalNewline(t *testing.T) {
 	}
 }
 
-func TestRememberRejectsLineSeparatorsAndBidiControls(t *testing.T) {
+func TestRememberRejectsLineSeparatorsAndControls(t *testing.T) {
 	s := openStore(t)
-	for _, r := range "\r\n\v\f\u0085\u2028\u2029\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" {
+	for _, r := range "\x00\t\x1b\x1f\x7f\u009f\u200b\ufeff\u200d\r\n\v\f\u0085\u2028\u2029\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" {
 		for _, text := range []string{string(r) + "A", "A" + string(r) + "B", "A" + string(r)} {
 			if err := s.Remember(text); err == nil {
 				t.Fatalf("accepted %q", text)
@@ -130,5 +130,32 @@ func TestRememberRejectsLineSeparatorsAndBidiControls(t *testing.T) {
 	m, err := s.Memory()
 	if err != nil || m.Text != "Note\n" {
 		t.Fatal(m, err)
+	}
+}
+
+func TestReadManualMemoryAtByteLimit(t *testing.T) {
+	s := openStore(t)
+	raw := strings.Repeat("é", memoryLimit/2)
+	if err := os.WriteFile(s.Paths().Memory, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func() (Memory, error){s.Memory, s.EditableMemory} {
+		m, err := read()
+		if err != nil || m.Text != raw+"\n" || m.Warning != "" || m.Revision != memoryValue(raw).Revision {
+			t.Fatalf("read %d bytes, warning %q, error %v", len(m.Text), m.Warning, err)
+		}
+	}
+	if err := s.Remember("Extra"); !errors.Is(err, ErrMemorySize) {
+		t.Fatalf("append: %v", err)
+	}
+	got, err := os.ReadFile(s.Paths().Memory)
+	if err != nil || string(got) != raw {
+		t.Fatalf("memory file changed: %v", err)
+	}
+	if err := os.WriteFile(s.Paths().Memory, []byte(raw+"x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Memory(); !errors.Is(err, ErrMemorySize) {
+		t.Fatalf("oversized read: %v", err)
 	}
 }

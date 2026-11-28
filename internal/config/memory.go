@@ -82,7 +82,7 @@ func (s *Store) readMemory(edit bool) (Memory, error) {
 		b = b[:preview]
 	}
 	m.Revision = fmt.Sprintf("%x", hash.Sum(nil))
-	m.Text = endLine(strings.ReplaceAll(string(b), "\r\n", "\n"))
+	m.Text = strings.ReplaceAll(string(b), "\r\n", "\n")
 	if m.Warning == "" && len(m.Text) > memoryLimit {
 		if !edit {
 			return Memory{}, ErrMemorySize
@@ -98,6 +98,7 @@ func (s *Store) readMemory(edit bool) (Memory, error) {
 			m.Warning = "Memory contains invalid UTF-8. Save in Settings to repair the text."
 		}
 	}
+	m.Text = endLine(m.Text)
 	return m, nil
 }
 
@@ -106,10 +107,10 @@ func (s *Store) ReplaceMemory(text, revision string) (Memory, error) {
 }
 
 func (s *Store) Remember(text string) error {
-	if strings.ContainsFunc(text, func(r rune) bool { return unicode.Is(unicode.Bidi_Control, r) }) {
-		return errors.New("Remove bidirectional control characters from the note.")
+	if strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+		return errors.New("Remove control and formatting characters from the note.")
 	}
-	if strings.TrimSpace(text) == "" || strings.ContainsAny(text, "\r\n\v\f\u0085\u2028\u2029") {
+	if strings.TrimSpace(text) == "" || strings.ContainsAny(text, "\u2028\u2029") {
 		return errors.New("Provide one nonempty line to remember.")
 	}
 	_, err := s.writeMemory(strings.TrimSpace(text), nil)
