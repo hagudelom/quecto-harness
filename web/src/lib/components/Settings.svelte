@@ -8,7 +8,7 @@
   import Wrench from "phosphor-svelte/lib/WrenchIcon";
   import { untrack } from "svelte";
   import type { Config, SearchConfig } from "../api";
-  import { app, loadMemory, saveConfig, saveMemory, saveSearch } from "../state/app.svelte";
+  import { app, loadMemory, saveConfig, saveMemory, saveSearch, selectSession } from "../state/app.svelte";
   import { confirm } from "../state/confirm.svelte";
   import SettingsMemory from "./SettingsMemory.svelte";
   import SettingsGeneral from "./SettingsGeneral.svelte";
@@ -255,7 +255,12 @@
       {:else if pane === "search"}
         <SettingsSearch bind:this={current} search={draft.search} onchange={editSearch} />
       {:else}
-        <SettingsProjects bind:this={current} />
+        <SettingsProjects bind:this={current} onopen={async (id) => {
+          if (await keepDraft()) {
+            onclose();
+            await selectSession(id);
+          }
+        }} />
       {/if}
     </div>
 
