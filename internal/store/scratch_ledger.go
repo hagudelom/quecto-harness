@@ -1135,7 +1135,7 @@ func (l *ScratchLedger) renewKeptNotice(base string) {
 	}
 	record := trashFailureRecord{
 		Order:   RemovalOrder{Folder: owner.Folder, Session: owner.Session, ID: owner.ID, Store: owner.Store},
-		Failure: TrashFailure{Path: owner.Folder, Kept: true, Reason: "it is kept, and its earlier notice could not be read"},
+		Failure: TrashFailure{Path: owner.Folder, Kept: true, Reason: "its earlier notice could not be read"},
 	}
 	if owner.Kept == "" {
 		owner.Kept = record.Failure.Reason

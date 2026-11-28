@@ -52,7 +52,7 @@
         {#if lines.advice}
           <p class="text-[12px] text-muted">{lines.advice}</p>
         {/if}
-        {#if failure.record}
+        {#if lines.record && failure.record}
           <p class="text-[12px] text-muted">{lines.record}</p>
           <div class="flex items-center gap-1">
             <code class="min-w-0 select-all break-all">{failure.record}</code>

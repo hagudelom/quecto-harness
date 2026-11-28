@@ -38,17 +38,20 @@ test("Storage keeps the kind, record and trash path of each notice", async (t) =
 test("Storage says what each kind of notice means", async (t) => {
   const { notice } = await load(t);
   const kept = notice({ path: "/a", reason: "it changed after its conversation was deleted", kept: true });
-  assert.equal(kept.status, "Kept (it changed after its conversation was deleted).");
+  assert.equal(kept.status, "Kept: it changed after its conversation was deleted.");
   assert.equal(kept.advice, "Delete it yourself when you no longer need it.");
   assert.equal(kept.copy, "Copy folder path");
   assert.equal(kept.record, undefined);
 
   const damaged = notice({ path: "/b", reason: "permission denied, and its record could not be read", record: "/r" });
-  assert.equal(damaged.status, "Move failed (permission denied, and its record could not be read).");
+  assert.equal(damaged.status, "Move failed: permission denied, and its record could not be read.");
   assert.match(damaged.record, /inspect or repair/);
   assert.equal(damaged.advice, undefined);
   const unreadable = notice({ path: "/b", reason: "its notice could not be read", waiting: true, record: "/r" });
-  assert.match(unreadable.status, /^Move awaiting verification/);
+  assert.match(unreadable.status, /^Not checked yet: /);
+  const notice_ = notice({ path: "/s/x.foreign.json", reason: "this notice could not be read", waiting: true, record: "/s/x.foreign.json" });
+  assert.equal(notice_.copy, "Copy file path");
+  assert.equal(notice_.record, undefined);
 
   const held = notice({ path: "/c", reason: "it changed", kept: true, record: "/order" });
   assert.equal(held.advice, undefined);

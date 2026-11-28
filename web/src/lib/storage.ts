@@ -15,17 +15,18 @@ export interface Notice {
 
 export function notice(failure: TrashFailure): Notice {
   let status = failure.kept ? "Kept" : "Move failed";
-  if (failure.waiting) status = failure.trash || failure.record ? "Move awaiting verification" : "Not moved yet";
+  // A damaged record alone does not say whether the folder moved.
+  if (failure.waiting) status = failure.trash ? "Move awaiting verification" : failure.record ? "Not checked yet" : "Not moved yet";
   if (failure.foreign) status = "Another entry went to the trash in its place";
   const out: Notice = {
-    status: `${status} (${failure.reason}).`,
-    copy: failure.file ? "Copy file path" : "Copy folder path",
+    status: `${status}: ${failure.reason}.`,
+    copy: failure.file || failure.path === failure.record ? "Copy file path" : "Copy folder path",
   };
   if (failure.trash) out.trash = failure.foreign ? "That entry is now in the trash at:" : "Trash path to check:";
   if (failure.kept && !failure.record) {
     out.advice = "Delete it yourself when you no longer need it.";
   }
-  if (failure.record) out.record = "Record to inspect or repair:";
+  if (failure.record && failure.record !== failure.path) out.record = "Record to inspect or repair:";
   return out;
 }
 
