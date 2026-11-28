@@ -13,6 +13,10 @@ export interface Notice {
   record?: string;
 }
 
+function namesFile(failure: TrashFailure): boolean {
+  return failure.file === true || failure.path === failure.record;
+}
+
 export function notice(failure: TrashFailure): Notice {
   let status = failure.kept ? "Kept" : "Move failed";
   // A damaged record alone does not say whether the folder moved.
@@ -20,7 +24,7 @@ export function notice(failure: TrashFailure): Notice {
   if (failure.foreign) status = "Another entry went to the trash in its place";
   const out: Notice = {
     status: `${status}: ${failure.reason}.`,
-    copy: failure.file || failure.path === failure.record ? "Copy file path" : "Copy folder path",
+    copy: namesFile(failure) ? "Copy file path" : "Copy folder path",
   };
   if (failure.trash) out.trash = failure.foreign ? "That entry is now in the trash at:" : "Trash path to check:";
   if (failure.kept && !failure.record) {
@@ -32,5 +36,5 @@ export function notice(failure: TrashFailure): Notice {
 
 /** The heading over a list of notices. */
 export function heading(failures: TrashFailure[]): string {
-  return failures.some((f) => f.file) ? "Folders and files to check" : "Folders to check";
+  return failures.some(namesFile) ? "Folders and files to check" : "Folders to check";
 }

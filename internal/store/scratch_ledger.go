@@ -391,7 +391,7 @@ func (l *ScratchLedger) Keep(folder, session string) error {
 	err := readJSON(l.orderPath(folder), &order)
 	if errors.Is(err, os.ErrNotExist) {
 		// A reason an earlier order left gives way to the keep asked for now.
-		if owner, err := l.owner(folder); err == nil && owner.Session == session && owner.Kept != "" {
+		if owner, err := l.owner(folder); err == nil && owner.Store == l.store && l.store != "" && owner.Session == session && owner.Kept != "" {
 			return l.withdraw(folder)
 		}
 		return nil
@@ -874,11 +874,10 @@ func (l *ScratchLedger) damagedNotice(base string) *TrashFailure {
 			path = aside
 		}
 	}
+	if !errors.Is(err, fs.ErrNotExist) && !order.complete() {
+		return &TrashFailure{Path: path, Waiting: true, Record: l.failurePath(base), Reason: "its trash notice and its removal order could not be read"}
+	}
 	if !waiting && !errors.Is(err, fs.ErrNotExist) {
-		if err := readJSON(l.orderPath(path), &RemovalOrder{}); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return &TrashFailure{Path: path, Waiting: true, Record: l.failurePath(base),
-				Reason: "its trash notice and its removal order could not be read"}
-		}
 		return nil
 	}
 	if !owner.matchesFolder(path) {

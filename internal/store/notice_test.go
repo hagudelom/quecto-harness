@@ -398,14 +398,18 @@ func TestMissingAsideKeepsItsUnreadableTrashNotice(t *testing.T) {
 // A move whose removal order and notice are both damaged is still listed by
 // the folder its owner record names.
 func TestAMoveWithItsOrderAndNoticeDamagedIsListed(t *testing.T) {
-	useTrash(t)
-	root := t.TempDir()
-	l := NewScratchLedger(t.TempDir(), root, "store")
-	dir := pendingMove(t, l, root)
-	writeFile(t, l.orderPath(dir), "{")
-	writeFile(t, l.failurePath(dir), "{")
-	if notice := onlyNotice(t, l); notice.Path != dir || notice.Record != l.failurePath(dir) || !strings.Contains(notice.Reason, "removal order") {
-		t.Fatalf("Notice = %+v", notice)
+	for _, damaged := range []string{"{", "{}"} {
+		t.Run(damaged, func(t *testing.T) {
+			useTrash(t)
+			root := t.TempDir()
+			l := NewScratchLedger(t.TempDir(), root, "store")
+			dir := pendingMove(t, l, root)
+			writeFile(t, l.orderPath(dir), damaged)
+			writeFile(t, l.failurePath(dir), "{")
+			if notice := onlyNotice(t, l); notice.Path != dir || notice.Record != l.failurePath(dir) || !strings.Contains(notice.Reason, "removal order") {
+				t.Fatalf("Notice = %+v", notice)
+			}
+		})
 	}
 }
 
@@ -427,5 +431,22 @@ func TestKeepingAFolderKeptForAChangeClearsTheReason(t *testing.T) {
 	}
 	if listed, _ := l.TrashFailures(); len(listed) != 0 {
 		t.Fatalf("Storage = %+v", listed)
+	}
+}
+
+func TestKeepWithoutAnOrderPreservesAnotherStoresNotice(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(-time.Minute))
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	onlyNotice(t, l)
+	record := l.failurePath(dir)
+	other := NewScratchLedger(l.dir, root, "another-store")
+	if err := other.Keep(dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(record); err != nil {
+		t.Fatal("Lost the owning store's notice", err)
 	}
 }

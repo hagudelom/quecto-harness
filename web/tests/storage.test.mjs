@@ -76,5 +76,6 @@ test("Storage names a file notice as a file", async (t) => {
   const file = { path: "/project/note", reason: "x", waiting: true, file: true };
   assert.equal(notice(file).copy, "Copy file path");
   assert.equal(heading([file]), "Folders and files to check");
+  assert.equal(heading([{ path: "/s/notice.json", record: "/s/notice.json", reason: "damaged" }]), "Folders and files to check");
   assert.equal(heading([{ path: "/a", reason: "x", kept: true }]), "Folders to check");
 });
