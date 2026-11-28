@@ -1,3 +1,10 @@
+import type { RoutineDraft } from "./api/types";
+
+export const missedRunLabels = {
+  run_once: "Recover latest within 7 days",
+  skip: "Skip",
+} satisfies Record<RoutineDraft["missed"], string>;
+
 export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 export type Preset = "hourly" | "daily" | "weekdays" | "weekly" | "custom";
 

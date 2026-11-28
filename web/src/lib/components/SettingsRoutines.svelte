@@ -1,6 +1,6 @@
 <script lang="ts">
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
-  import { readSchedule } from "../routineSchedule";
+  import { missedRunLabels, readSchedule } from "../routineSchedule";
   import Clock from "phosphor-svelte/lib/ClockIcon";
   import { api, ApiError, type Routine, type RoutineDraft, type RoutineRun } from "../api";
   import { app } from "../state/app.svelte";
@@ -141,7 +141,11 @@
         <select class="input" bind:value={draft.mode}><option value="ask">Ask</option><option value="allowlist">Allowlist</option></select>
       </label>
       <label class="grid gap-1"><span class="label">Missed runs</span>
-        <select class="input" bind:value={draft.missed}><option value="run_once">Recover latest within 7 days</option><option value="skip">Skip</option></select>
+        <select class="input" bind:value={draft.missed}>
+          {#each Object.entries(missedRunLabels) as [value, label] (value)}
+            <option {value}>{label}</option>
+          {/each}
+        </select>
       </label>
     </div>
     <label class="grid gap-1"><span class="label">Agent</span>
