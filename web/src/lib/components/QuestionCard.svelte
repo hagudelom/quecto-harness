@@ -66,7 +66,9 @@
       <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{scheduleLabel === proposal.schedule ? "Custom cron: " : ""}{scheduleLabel}{zoneSuffix(proposal.zone, routines.browserZone)}</dd>
       <dt class="text-muted">Next run</dt><dd>{runTime(proposal.next, proposal.zone)}</dd>
       <dt class="text-muted">Permissions</dt><dd>{proposal.mode === "ask" ? "Ask" : "Allowlist"}</dd>
-      <dt class="text-muted">Missed runs</dt><dd>{missedRunLabels[proposal.missed]}</dd>
+      {#if proposal.missed === "skip"}
+        <dt class="text-muted">Missed runs</dt><dd>{missedRunLabels[proposal.missed]}</dd>
+      {/if}
       <dt class="text-muted">Prompt</dt><dd class="whitespace-pre-wrap break-words">{proposal.prompt.length > 320 && !expanded ? proposal.prompt.slice(0, 320) + "…" : proposal.prompt}</dd>
     </RoutineFacts>
     {#if proposal.prompt.length > 320}

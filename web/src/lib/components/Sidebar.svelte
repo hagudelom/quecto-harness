@@ -349,15 +349,14 @@
                     class:is-active={session.id === app.sessionId}
                     onclick={() => routine ? openRoutineRun(routine) : selectSession(session.id)}
                   >
-                    {#if routine}
-                      <Clock size={13} aria-label="Routine" />
-                      {#if routine.revision > routine.seen}<span class="routine-dot is-unread" role="status" aria-label="Unread run"></span>{/if}
-                    {:else if held}
+                    {#if held}
                       <span class="needs-you" role="status" aria-label="Waiting on you"></span>
                     {:else if back}
                       <span class="background" role="status" aria-label="Running in the background"></span>
                     {:else if isWorking(session.id)}
                       <span class="working" role="status" aria-label="Working"></span>
+                    {:else if routine && routine.revision > routine.seen}
+                      <span class="finished" role="status" aria-label="Unread run"></span>
                     {:else if turnFinished(session.id)}
                       <span class="finished" role="status" aria-label="Turn finished"></span>
                     {/if}
