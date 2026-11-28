@@ -408,3 +408,24 @@ func TestAMoveWithItsOrderAndNoticeDamagedIsListed(t *testing.T) {
 		t.Fatalf("Notice = %+v", notice)
 	}
 }
+
+// Keeping a folder already kept for a change replaces that reason, so it is
+// no longer listed as kept for the change.
+func TestKeepingAFolderKeptForAChangeClearsTheReason(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := deletedOrder(t, l, root, time.Now().Add(-time.Minute))
+	writeFile(t, filepath.Join(dir, "later"), "written after the delete")
+	l.Sweep(nil, time.Now().AddDate(1, 0, 0))
+	onlyNotice(t, l)
+	if err := l.Keep(dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := l.owner(dir); err != nil || owner.Kept != "" {
+		t.Fatalf("Owner = %+v, %v", owner, err)
+	}
+	if listed, _ := l.TrashFailures(); len(listed) != 0 {
+		t.Fatalf("Storage = %+v", listed)
+	}
+}

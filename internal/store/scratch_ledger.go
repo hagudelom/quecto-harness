@@ -390,6 +390,10 @@ func (l *ScratchLedger) Keep(folder, session string) error {
 	var order RemovalOrder
 	err := readJSON(l.orderPath(folder), &order)
 	if errors.Is(err, os.ErrNotExist) {
+		// A reason an earlier order left gives way to the keep asked for now.
+		if owner, err := l.owner(folder); err == nil && owner.Session == session && owner.Kept != "" {
+			return l.withdraw(folder)
+		}
 		return nil
 	}
 	if err != nil {
