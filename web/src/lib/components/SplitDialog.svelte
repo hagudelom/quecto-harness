@@ -12,6 +12,7 @@
     summary,
     onclose,
     onback,
+    onlist,
     rail,
     detail,
   }: {
@@ -25,6 +26,7 @@
     onclose: () => void;
     /** Set when the dialog was opened from another, which back returns to. */
     onback?: () => void;
+    onlist?: () => void;
     /** The list on the left, one row per record or category. */
     rail: Snippet;
     /** The record on the right. It keeps its own three parts: a shrink-0
@@ -77,7 +79,7 @@
     <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {#if narrow}
         <div class="detail-bar">
-          <button class="detail-back" onclick={() => (listing = true)}>
+          <button class="detail-back" onclick={() => { listing = true; onlist?.(); }}>
             <CaretLeft size={14} />
             {title}
           </button>
