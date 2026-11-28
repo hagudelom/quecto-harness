@@ -885,9 +885,7 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "mode": body.Mode})
 }
 
-// postSessionAgent gives one conversation an agent of its own. The agent
-// answering now is untouched: it is what a conversation with none of its own
-// starts on, not what every conversation is moved onto.
+// postSessionAgent changes the selection on an idle main conversation.
 func (s *Server) postSessionAgent(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.session(w, r)
 	if !ok {

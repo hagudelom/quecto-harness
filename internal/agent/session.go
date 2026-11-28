@@ -162,7 +162,9 @@ type Session struct {
 	// write to be flushed to the disk, and saving is true while the writer
 	// runs. idle is signalled each time the writer stops.
 	dirty, durable, saving bool
-	idle                   *sync.Cond
+	// writeMu orders background snapshots and explicit choices. Acquire it under mu.
+	writeMu sync.Mutex
+	idle    *sync.Cond
 	// shells takes the person's actions on each bash call still being
 	// waited on, by call id.
 	shells map[string]chan string

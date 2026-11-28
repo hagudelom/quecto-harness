@@ -1014,6 +1014,7 @@ export class MockApi implements HarnessApi {
     if (!t) throw new Error("Conversation not found");
     if (this.running?.session === id || t.status !== "idle" || t.session.parent) throw new Error("Choose an idle main conversation");
     this.choose(t, found);
+    this.emit(id, { type: "resync", transcript: await this.getSession(id) });
   }
 
   async getGit(_project: string): Promise<Git> {
@@ -1506,6 +1507,7 @@ export class MockApi implements HarnessApi {
   async compact(session: string): Promise<void> {
     const t = this.transcripts.get(session);
     if (!t) return;
+    this.turnAgent(t);
     const run = { session, cancelled: false, compacting: true };
     this.running = run;
     this.emit(session, { type: "status", status: "compacting" });

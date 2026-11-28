@@ -897,15 +897,6 @@ export async function removeAllowed(prefix: string): Promise<void> {
   if (list) app.allowlist = list;
 }
 
-/** Whether the harness could run a turn right now: an agent answers, something
-    answered at its address, and it named at least one model. */
-export function agentReady(): boolean {
-  if (!activeAgent()) return false;
-  const fatal = ["unreachable", "canceled", "auth"];
-  if (fatal.includes(app.detectKind) || fatal.includes(app.modelsKind)) return false;
-  return app.models.length > 0;
-}
-
 export function activeAgent(): Agent | undefined {
   return app.agents.find((a) => a.id === app.config?.agent);
 }
@@ -966,14 +957,7 @@ export async function setConversationAgent(id: string): Promise<void> {
   const session = app.sessionId;
   if (!session || conversationAgent()?.id === id) return;
   if ((await guard(() => api.setSessionAgent(session, id))) === null) return;
-  // The agent answers with its own model, so the session and its sidebar row
-  // take that model along with the agent.
   const model = agentById(id)?.model ?? "";
-  if (app.sessionId === session && app.opened?.id === session && app.opened.agent !== id) {
-    app.opened = { ...app.opened, agent: id, model };
-    app.sessionEffort = "";
-    app.usage = { prompt_tokens: 0, completion_tokens: 0, n_ctx: 0 };
-  }
   for (const list of Object.values(app.sessions)) {
     const at = list.findIndex((s) => s.id === session);
     if (at >= 0 && list[at]) list[at] = { ...list[at], agent: id, model };

@@ -143,6 +143,15 @@ func TestFillIsTheLastMeasuredCall(t *testing.T) {
 	if got := s.List("/proj")[0].Fill; got != 3240 {
 		t.Errorf("fill = %d, want the prompt and completion of that call", got)
 	}
+	for watermark, want := range map[int]int{7: 3240, 8: 0} {
+		sess.UsageSince = watermark
+		if err := s.Save(sess); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.List("/proj")[0].Fill; got != want {
+			t.Errorf("usage since %d: fill = %d, want %d", watermark, got, want)
+		}
+	}
 }
 
 func TestCorruptFileIsSkipped(t *testing.T) {

@@ -467,7 +467,7 @@ func (e *Engine) sendMessage(s *Session, call llm.ToolCall) (tools.Result, error
 	me, _ := e.cfg.Config().AgentByID(mine)
 	sent, err := e.deliverFrom(target, sender{Name: me.Name, Session: s.ID}, text, nil)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("send_message: %s", err)
+		return tools.Result{}, fmt.Errorf("send_message: %w", err)
 	}
 	// A sender with nothing left to do has no way to wait for the answer, so
 	// the result says what ends the wait rather than leaving it to work it out.

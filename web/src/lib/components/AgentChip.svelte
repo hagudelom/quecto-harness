@@ -12,7 +12,7 @@
     activeAgent,
     conversationAgent,
     setConversationAgent,
-    agentReady,
+    probeAgent,
     app,
     effectiveEffort,
     setActiveAgent,
@@ -31,24 +31,28 @@
   const effort = $derived(effectiveEffort());
   const overridden = $derived(app.sessionEffort !== "");
   const onDefault = $derived(current?.id === app.config?.agent);
-  const problem = $derived(
-    onDefault && !agentReady()
-      ? probeMessage(
-          {
-            models: app.models,
-            detectError: app.detectError,
-            detectKind: app.detectKind,
-            modelsError: app.modelsError,
-            modelsKind: app.modelsKind,
-          },
-          (current?.key ?? "") !== "",
-        )
-      : "",
-  );
+  const endpoint = $derived(current && JSON.stringify([current.id, current.url, current.protocol, current.key]));
+  let reading = $state<{ endpoint: string; message: string } | null>(null);
+  const unavailable = $derived(!!app.opened?.agent && !current?.enabled);
+  const problem = $derived.by(() => {
+    if (unavailable) {
+      const reason = current ? "This agent is disabled." : "This agent was removed.";
+      if (app.opened?.parent) return reason;
+      const fallback = activeAgent();
+      return reason + (fallback?.enabled ? ` The next turn will use ${fallback.name}.` : " Enable an agent for the next turn.");
+    }
+    if (!current) return "";
+    if (onDefault) return probeMessage(app, !!current.key);
+    return reading?.endpoint === endpoint ? reading?.message ?? "" : "";
+  });
 
-  function toggle() {
+  async function toggle() {
     open = !open;
     view = "menu";
+    if (!open || onDefault || !current?.enabled || !endpoint) return;
+    const at = endpoint;
+    const result = await probeAgent({ agent: current.id, url: current.url, protocol: current.protocol });
+    if (result && at === endpoint) reading = { endpoint: at, message: probeMessage(result, !!current?.key) };
   }
 
   function pick(id: string) {
@@ -78,7 +82,7 @@
   >
     {#if current}
       <Robot class={problem ? "text-crit" : app.status === "loading" ? "text-warn" : ""} />
-      <span class="chip-agent-name max-w-[190px] truncate">{current.name}</span>
+      <span class="chip-agent-name max-w-[190px] truncate">{current.name}{current.enabled ? "" : " · Disabled"}</span>
       {#if effort}
         <span class="chip-effort {overridden ? 'text-accent' : 'text-muted'}">{effortLabel(effort)}</span>
       {/if}
@@ -139,7 +143,7 @@
           {/each}
           {#if app.sessionId}
             <div class="popover-head">New conversations</div>
-            <div class="popover-item">{activeAgent()?.name ?? "No agent is enabled"}</div>
+            <div class="px-[9px] pb-1.5 text-[13px] text-muted">{activeAgent()?.name ?? "No agent is enabled"}</div>
           {/if}
         {:else}
           {#each EFFORTS as value (value)}

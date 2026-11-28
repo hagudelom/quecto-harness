@@ -41,23 +41,23 @@ const loadTimeout = 10 * time.Minute
 const maxAttachments = 5
 
 var (
-	ErrBusy         = errors.New("The session is busy: stop the current turn first")
-	ErrNotFound     = errors.New("No session with that id")
-	ErrEmptyText    = errors.New("The message is empty: type something or attach a file")
-	ErrNotLast      = errors.New("That is not the last message: only the last one can be sent again")
-	ErrNoProject    = errors.New("That folder is not in the project list: add it first")
-	ErrNoAgent      = errors.New("No agent is selected: create one in the agents dialog")
-	ErrAgentsOff    = errors.New("Every agent is disabled: enable one in the agents dialog")
-	ErrAgentOff     = errors.New("The agent is disabled: enable it in the agents dialog")
-	ErrNoAddress    = errors.New("The agent has no address: add it in the agents dialog")
-	ErrNoModel      = errors.New("The agent has no model: choose one in the agents dialog")
-	ErrCompacting   = errors.New("The conversation is being compacted: that finishes on its own")
-	ErrTooShort     = errors.New("Not enough content to compact: keep working and try again later")
-	ErrNoShell      = errors.New("That command is not running in the foreground any more")
-	ErrStillRunning = errors.New("A background command of the session did not stop: try the delete again")
-	// ErrUnknownAgent is an agent id that names no agent at all, which is not
-	// the same as one that exists and is switched off.
-	ErrUnknownAgent = errors.New("No agent with that id: choose one from the agent list")
+	ErrBusy              = errors.New("The session is busy: stop the current turn first")
+	ErrNotFound          = errors.New("No session with that id")
+	ErrEmptyText         = errors.New("The message is empty: type something or attach a file")
+	ErrNotLast           = errors.New("That is not the last message: only the last one can be sent again")
+	ErrNoProject         = errors.New("That folder is not in the project list: add it first")
+	ErrNoAgent           = errors.New("No agent is selected: create one in the agents dialog")
+	ErrAgentsOff         = errors.New("Every agent is disabled: enable one in the agents dialog")
+	ErrAgentOff          = errors.New("The agent is disabled: enable it in the agents dialog")
+	ErrNoAddress         = errors.New("The agent has no address: add it in the agents dialog")
+	ErrNoModel           = errors.New("The agent has no model: choose one in the agents dialog")
+	ErrCompacting        = errors.New("The conversation is being compacted: that finishes on its own")
+	ErrTooShort          = errors.New("Not enough content to compact: keep working and try again later")
+	ErrNoShell           = errors.New("That command is not running in the foreground any more")
+	ErrStillRunning      = errors.New("A background command of the session did not stop: try the delete again")
+	ErrAssignedAgentGone = errors.New("The agent assigned to this conversation is no longer configured")
+	ErrChildAgent        = errors.New("A subagent keeps the agent it was launched with")
+	ErrUnknownAgent      = errors.New("No agent with that id: choose one from the agent list")
 )
 
 // Engine owns every live session and dispatches turns.
@@ -328,12 +328,15 @@ func (e *Engine) writeSession(s *Session) {
 		durable := s.durable
 		s.dirty, s.durable = false, false
 		doc := s.doc()
+		s.writeMu.Lock()
 		s.mu.Unlock()
 		write := e.store.SaveNoSync
 		if durable {
 			write = e.store.Save
 		}
-		if err := write(doc); err != nil {
+		err := write(doc)
+		s.writeMu.Unlock()
+		if err != nil {
 			e.publish(s.ID, ev("error", map[string]any{"kind": "save", "message": err.Error()}))
 		}
 		s.mu.Lock()
@@ -562,7 +565,7 @@ func (e *Engine) Send(id, text string, files []string) (Sent, error) {
 	if err := e.cfg.CheckProject(project); err != nil {
 		return Sent{}, err
 	}
-	attachments, err := e.readAttachments(files)
+	attachments, err := readAttachments(files)
 	if err != nil {
 		return Sent{}, err
 	}
@@ -604,13 +607,13 @@ func (e *Engine) deliverFrom(s *Session, from sender, text string, attachments [
 	if err := e.lockForWork(s); err != nil {
 		return Sent{}, err
 	}
-	return e.deliverLocked(s, from, text, attachments)
+	return e.deliverLocked(s, from, text, attachments, true)
 }
 
 // deliverLocked is deliverFrom once the session is locked for work. It
 // releases the lock.
-func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments []store.Attachment) (Sent, error) {
-	a, note, err := e.deliveryAgentLocked(s, attachments)
+func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments []store.Attachment, copyFiles bool) (Sent, error) {
+	a, note, err := e.deliveryAgentLocked(s, attachments, copyFiles)
 	if err != nil {
 		s.mu.Unlock()
 		return Sent{}, err
@@ -680,21 +683,6 @@ var errHeld = errors.New("held until the delete ends")
 // taken under the engine's, so a delete either reserves first or finds it busy.
 func (e *Engine) lockForWork(s *Session) error { return e.lockOrHold(s, nil) }
 
-// lockWhenSaved locks for work after an idle session's writer has finished.
-// Waiting releases the session lock, so deletion is checked again afterwards.
-func (e *Engine) lockWhenSaved(s *Session) error {
-	for {
-		if err := e.lockForWork(s); err != nil {
-			return err
-		}
-		if !s.saving || s.state != StateIdle {
-			return nil
-		}
-		e.waitSavedLocked(s)
-		s.mu.Unlock()
-	}
-}
-
 // lockOrHold is lockForWork that keeps m for a reserved session instead of
 // refusing it, and answers errHeld.
 func (e *Engine) lockOrHold(s *Session, m *heldMessage) error {
@@ -730,7 +718,7 @@ func (e *Engine) handOver(s *Session, from sender, text string) {
 		return
 	}
 	if err == nil {
-		_, err = e.deliverLocked(s, from, text, nil)
+		_, err = e.deliverLocked(s, from, text, nil, false)
 	}
 	if err != nil {
 		e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": err.Error()}))
@@ -781,7 +769,7 @@ func (e *Engine) flushSteer(s *Session) {
 		return
 	}
 	s.steer = nil
-	sent, err := e.deliverLocked(s, held.From, held.Text, held.Attachments)
+	sent, err := e.deliverLocked(s, held.From, held.Text, held.Attachments, false)
 	if err != nil {
 		e.dropFiles(held.Attachments)
 		e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": err.Error()}))
@@ -853,7 +841,9 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 		s.mu.Unlock()
 		return 0, ErrEmptyText
 	}
-	a, note, err := e.deliveryAgentLocked(s, previous.Attachments)
+	// A passive probe may release the session lock while another turn updates its history.
+	previous.Attachments = slices.Clone(previous.Attachments)
+	a, note, err := e.deliveryAgentLocked(s, previous.Attachments, false)
 	if err != nil {
 		s.mu.Unlock()
 		return 0, err
@@ -916,37 +906,18 @@ func (e *Engine) startTurn(ctx context.Context, s *Session, a config.Agent, canc
 	}()
 }
 
-// readAttachments reads every attached file at once, so the message is either
-// sent with all of them or not sent at all. Text is kept with the entry;
-// an image goes to the file store and the entry keeps its id.
-func (e *Engine) readAttachments(paths []string) (_ []store.Attachment, err error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
+// readAttachments collects the file types and text before the message is admitted.
+func readAttachments(paths []string) ([]store.Attachment, error) {
 	if len(paths) > maxAttachments {
 		return nil, fmt.Errorf("Attach %d files: at most %d fit in one message", len(paths), maxAttachments)
 	}
-	out := make([]store.Attachment, 0, len(paths))
-	defer func() {
-		if err != nil {
-			e.dropFiles(out)
-		}
-	}()
-	for _, p := range paths {
-		read, err := tools.ReadAttachment(p)
+	var out []store.Attachment
+	for _, path := range paths {
+		read, err := tools.ReadAttachment(path)
 		if err != nil {
 			return nil, err
 		}
-		a := store.Attachment{Path: p, Kind: read.Kind, Mime: read.Mime,
-			Bytes: read.Bytes, Content: read.Content}
-		if read.Kind != "text" {
-			id, size, err := e.files.Put(p)
-			if err != nil {
-				return nil, err
-			}
-			a.File, a.Bytes, a.Content = id, size, ""
-		}
-		out = append(out, a)
+		out = append(out, store.Attachment{Path: path, Kind: read.Kind, Mime: read.Mime, Bytes: read.Bytes, Content: read.Content})
 	}
 	return out, nil
 }
@@ -1002,14 +973,14 @@ func (e *Engine) Compact(id string) error {
 	if err := e.cfg.CheckProject(project); err != nil {
 		return err
 	}
-	if err := e.lockWhenSaved(s); err != nil {
+	if err := e.lockForWork(s); err != nil {
 		return err
 	}
 	if s.state != StateIdle {
 		s.mu.Unlock()
 		return ErrBusy
 	}
-	a, _, err := e.sessionAgentLocked(s, false)
+	a, note, err := e.sessionAgentLocked(s, true)
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -1018,16 +989,20 @@ func (e *Engine) Compact(id string) error {
 		s.mu.Unlock()
 		return ErrTooShort
 	}
+	changed := s.AgentID != a.ID || s.Model != a.Model
 	if err := e.saveChoiceLocked(s, a); err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	s.beginTurn(a, "")
+	s.beginTurn(a, note)
 	s.state = StateCompacting
 	ctx, cancel := context.WithCancel(e.ctx)
 	s.cancel = cancel
 	s.mu.Unlock()
 
+	if changed {
+		e.publish(s.ID, ev("resync", nil))
+	}
 	e.announce(s, StateCompacting)
 	e.wg.Add(1)
 	go func() {
@@ -1089,7 +1064,7 @@ func (e *Engine) sessionAgentLocked(s *Session, replace bool) (config.Agent, str
 	if !ok || !a.Enabled {
 		if !replace || s.Parent != "" {
 			if !ok {
-				return config.Agent{}, "", ErrNoAgent
+				return config.Agent{}, "", ErrAssignedAgentGone
 			}
 			return config.Agent{}, "", ErrAgentOff
 		}
@@ -1108,6 +1083,7 @@ func (e *Engine) sessionAgentLocked(s *Session, replace bool) (config.Agent, str
 	return a, note, usable(a)
 }
 
+// beginTurn pins the configuration and records a replacement in the transcript.
 func (s *Session) beginTurn(a config.Agent, note string) {
 	s.turnAgent = &a
 	if note != "" {
@@ -1130,7 +1106,7 @@ func (e *Engine) UseAgent(id, agentID string) error {
 	if err != nil {
 		return err
 	}
-	if err := e.lockWhenSaved(s); err != nil {
+	if err := e.lockForWork(s); err != nil {
 		return err
 	}
 	defer s.mu.Unlock()
@@ -1138,7 +1114,7 @@ func (e *Engine) UseAgent(id, agentID string) error {
 		return ErrBusy
 	}
 	if s.Parent != "" {
-		return errors.New("A subagent keeps the agent it was launched with")
+		return ErrChildAgent
 	}
 	a, ok := e.cfg.Config().AgentByID(agentID)
 	if !ok {
@@ -1158,7 +1134,7 @@ func (e *Engine) UseAgent(id, agentID string) error {
 }
 
 // saveChoiceLocked commits the choice before it becomes visible to a caller.
-// The session is idle and its previous writer has finished.
+// The caller holds the idle session lock.
 func (e *Engine) saveChoiceLocked(s *Session, a config.Agent) error {
 	if s.AgentID == a.ID && s.Model == a.Model {
 		return nil
@@ -1170,7 +1146,10 @@ func (e *Engine) saveChoiceLocked(s *Session, a config.Agent) error {
 	doc.Agent, doc.Model = a.ID, a.Model
 	doc.NCtx, doc.NCtxSource, doc.ContextBase = 0, "", nil
 	doc.UsageSince = s.turnSeq + 1
-	if err := e.store.Save(doc); err != nil {
+	s.writeMu.Lock()
+	err := e.store.Save(doc)
+	s.writeMu.Unlock()
+	if err != nil {
 		return err
 	}
 	s.repoint(a.ID, a.Model)

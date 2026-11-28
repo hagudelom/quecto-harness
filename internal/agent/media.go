@@ -26,57 +26,62 @@ type readable struct {
 	unsure   bool
 }
 
-// deliveryAgentLocked validates media for the same model that accepts the message.
-// A passive probe releases the lock, so the choice is checked again afterwards.
-func (e *Engine) deliveryAgentLocked(s *Session, files []store.Attachment) (config.Agent, string, error) {
-	var checked config.Agent
-	var probe *readable
-retry:
-	for {
-		a, note, err := e.sessionAgentLocked(s, true)
-		if err != nil {
+// deliveryAgentLocked checks the model's media support before copying new files.
+// The caller holds the session lock on entry and return.
+func (e *Engine) deliveryAgentLocked(s *Session, files []store.Attachment, copyFiles bool) (config.Agent, string, error) {
+	needsProbe := false
+	hasBinary := false
+	for _, f := range files {
+		hasBinary = hasBinary || f.Kind != "text"
+		needsProbe = needsProbe || f.Refused == "" && (f.Kind == "document" || f.Kind == "video")
+	}
+	copyFiles = copyFiles && hasBinary
+	a, note, err := e.sessionAgentLocked(s, true)
+	for err == nil && (needsProbe || copyFiles) {
+		checked := a
+		prepared := s.prepared && s.AgentID == a.ID && s.Model == a.Model
+		r := &readable{features: s.features}
+		if !copyFiles && prepared {
+			return a, note, r.check(files)
+		}
+		s.mu.Unlock()
+		if needsProbe && !prepared {
+			r = e.readableBy(a)
+		}
+		mediaErr := r.check(files)
+		if mediaErr == nil && copyFiles {
+			mediaErr = e.copyAttachments(files)
+			copyFiles = false
+			if mediaErr != nil {
+				s.mu.Lock()
+				return a, "", mediaErr
+			}
+		}
+		if err := e.lockForWork(s); err != nil {
+			s.mu.Lock()
 			return a, "", err
 		}
-		if s.saving && s.state == StateIdle && (s.AgentID != a.ID || s.Model != a.Model) {
-			e.waitSavedLocked(s)
-			s.mu.Unlock()
-			if err := e.resumeDelivery(s); err != nil {
-				return a, "", err
-			}
-			continue
+		a, note, err = e.sessionAgentLocked(s, true)
+		if err == nil && a.ID == checked.ID && a.Model == checked.Model && a.URL == checked.URL && a.Key == checked.Key && a.Protocol == checked.Protocol {
+			return a, note, mediaErr
 		}
-		for _, file := range files {
-			if file.Refused != "" || (file.Kind != "document" && file.Kind != "video") {
-				continue
-			}
-			r := probe
-			if s.prepared && a.ID == s.AgentID && a.Model == s.Model {
-				r = &readable{features: s.features}
-			} else if r == nil || a.ID != checked.ID || a.Model != checked.Model || a.URL != checked.URL || a.Key != checked.Key || a.Protocol != checked.Protocol {
-				s.mu.Unlock()
-				probe = e.readableBy(a)
-				checked = a
-				if err := e.resumeDelivery(s); err != nil {
-					return a, "", err
-				}
-				continue retry
-			}
-			if err := r.takes(file.Path, file.Kind); err != nil {
-				return a, "", err
-			}
-		}
-		return a, note, nil
 	}
+	return a, note, err
 }
 
-// resumeDelivery reacquires the session lock even on refusal so that the
-// caller returns from validation holding the same lock it started with.
-func (e *Engine) resumeDelivery(s *Session) error {
-	err := e.lockForWork(s)
-	if err != nil {
-		s.mu.Lock()
+// copyAttachments stores binary files after the chosen model accepts their types.
+func (e *Engine) copyAttachments(files []store.Attachment) error {
+	for i, f := range files {
+		if f.Kind == "text" {
+			continue
+		}
+		id, size, err := e.files.Put(f.Path)
+		if err != nil {
+			return err
+		}
+		files[i].File, files[i].Bytes, files[i].Content = id, size, ""
 	}
-	return err
+	return nil
 }
 
 // readableBy reads the chosen model's media support without loading it.
@@ -94,14 +99,21 @@ func (e *Engine) readableBy(a config.Agent) *readable {
 	return &readable{}
 }
 
-// takes refuses a file of a kind the server does not read.
-func (r *readable) takes(path, kind string) error {
-	switch {
-	case r.unsure:
-	case kind == "document" && !r.features.Documents:
-		return fmt.Errorf("Attach %s: the model server does not read documents", path)
-	case kind == "video" && !r.features.Video:
-		return fmt.Errorf("Attach %s: the model does not read video on this server", path)
+// check refuses files the server is known to reject.
+func (r *readable) check(files []store.Attachment) error {
+	if r.unsure {
+		return nil
+	}
+	for _, f := range files {
+		if f.Refused != "" {
+			continue
+		}
+		switch {
+		case f.Kind == "document" && !r.features.Documents:
+			return fmt.Errorf("Attach %s: the model server does not read documents", f.Path)
+		case f.Kind == "video" && !r.features.Video:
+			return fmt.Errorf("Attach %s: the model does not read video on this server", f.Path)
+		}
 	}
 	return nil
 }
