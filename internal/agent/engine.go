@@ -148,7 +148,7 @@ func usable(a config.Agent) error {
 	return nil
 }
 
-// active is the agent every session answers with, checked before it is used.
+// active returns the default for a new conversation.
 func (e *Engine) active() (config.Agent, error) {
 	cfg := e.cfg.Config()
 	a, ok := cfg.Agent()
@@ -558,10 +558,11 @@ func (e *Engine) Send(id, text string, files []string) (Sent, error) {
 		return Sent{}, err
 	}
 	// The project is checked before anything is read or copied.
-	if err := e.cfg.CheckProject(s.Project); err != nil {
+	project, _ := s.Where()
+	if err := e.cfg.CheckProject(project); err != nil {
 		return Sent{}, err
 	}
-	attachments, err := e.readAttachments(s, files)
+	attachments, err := e.readAttachments(files)
 	if err != nil {
 		return Sent{}, err
 	}
@@ -596,7 +597,8 @@ func (e *Engine) deliver(s *Session, text string, attachments []store.Attachment
 func (e *Engine) deliverFrom(s *Session, from sender, text string, attachments []store.Attachment) (Sent, error) {
 	// Nothing works on a project that overlaps the state folder: a turn
 	// would read its rules and run tools there.
-	if err := e.cfg.CheckProject(s.Project); err != nil {
+	project, _ := s.Where()
+	if err := e.cfg.CheckProject(project); err != nil {
 		return Sent{}, err
 	}
 	if err := e.lockForWork(s); err != nil {
@@ -608,6 +610,11 @@ func (e *Engine) deliverFrom(s *Session, from sender, text string, attachments [
 // deliverLocked is deliverFrom once the session is locked for work. It
 // releases the lock.
 func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments []store.Attachment) (Sent, error) {
+	a, note, err := e.deliveryAgentLocked(s, attachments)
+	if err != nil {
+		s.mu.Unlock()
+		return Sent{}, err
+	}
 	if s.state != StateIdle {
 		if err := s.queue(from, text, attachments); err != nil {
 			s.mu.Unlock()
@@ -618,6 +625,12 @@ func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments
 		e.publish(s.ID, ev("queued", steerFields(held)))
 		return Sent{Queued: true, Steer: held}, nil
 	}
+	changed := s.AgentID != a.ID || s.Model != a.Model
+	if err := e.saveChoiceLocked(s, a); err != nil {
+		s.mu.Unlock()
+		return Sent{}, err
+	}
+	s.beginTurn(a, note)
 	var memory *string
 	var warning string
 	if s.Parent == "" && s.lastUserEntry() < 0 {
@@ -639,6 +652,9 @@ func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments
 	if warning != "" {
 		e.showNote(s, &s.memoryNote, warning)
 	}
+	if changed {
+		e.publish(s.ID, ev("resync", nil))
+	}
 	// A message from another agent was typed into no composer, so nothing has
 	// drawn it and the turn it starts would answer a message the page cannot
 	// see. One from a person is already on the page it was typed into.
@@ -646,7 +662,7 @@ func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments
 		e.publishMessage(s, entry)
 	}
 	e.announce(s, StatePreflight)
-	e.startTurn(ctx, s, cancel)
+	e.startTurn(ctx, s, a, cancel)
 	return Sent{Seq: entry.Seq}, nil
 }
 
@@ -663,6 +679,21 @@ var errHeld = errors.New("held until the delete ends")
 // a delete has reserved or an instance no longer live. The session's lock is
 // taken under the engine's, so a delete either reserves first or finds it busy.
 func (e *Engine) lockForWork(s *Session) error { return e.lockOrHold(s, nil) }
+
+// lockWhenSaved locks for work after an idle session's writer has finished.
+// Waiting releases the session lock, so deletion is checked again afterwards.
+func (e *Engine) lockWhenSaved(s *Session) error {
+	for {
+		if err := e.lockForWork(s); err != nil {
+			return err
+		}
+		if !s.saving || s.state != StateIdle {
+			return nil
+		}
+		e.waitSavedLocked(s)
+		s.mu.Unlock()
+	}
+}
 
 // lockOrHold is lockForWork that keeps m for a reserved session instead of
 // refusing it, and answers errHeld.
@@ -797,7 +828,8 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := e.cfg.CheckProject(s.Project); err != nil {
+	project, _ := s.Where()
+	if err := e.cfg.CheckProject(project); err != nil {
 		return 0, err
 	}
 	if err := e.lockForWork(s); err != nil {
@@ -821,9 +853,23 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 		s.mu.Unlock()
 		return 0, ErrEmptyText
 	}
+	a, note, err := e.deliveryAgentLocked(s, previous.Attachments)
+	if err != nil {
+		s.mu.Unlock()
+		return 0, err
+	}
+	if s.state != StateIdle || s.lastUserEntry() != i || s.Entries[i].Seq != seq {
+		s.mu.Unlock()
+		return 0, ErrBusy
+	}
 	// Nothing in the file store is left unreferenced by this: the only
 	// message in the discarded range is the one whose files carry over.
+	if err := e.saveChoiceLocked(s, a); err != nil {
+		s.mu.Unlock()
+		return 0, err
+	}
 	s.rewindTo(i)
+	s.beginTurn(a, note)
 	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: content,
 		Memory: previous.Memory, Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true})
 	// A session takes its name from its opening message, so a rewritten one
@@ -841,14 +887,14 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 	// they refetch rather than being patched.
 	e.publish(s.ID, ev("resync", nil))
 	e.announce(s, StatePreflight)
-	e.startTurn(ctx, s, cancel)
+	e.startTurn(ctx, s, a, cancel)
 	return entry.Seq, nil
 }
 
 // startTurn runs one turn in the background. The session is already in
 // preflight with its cancel function set. A list whose every step is completed
 // is cleared first; one with work left carries into the turn.
-func (e *Engine) startTurn(ctx context.Context, s *Session, cancel context.CancelFunc) {
+func (e *Engine) startTurn(ctx context.Context, s *Session, a config.Agent, cancel context.CancelFunc) {
 	s.mu.Lock()
 	done, _ := tallyTodos(s.Todos)
 	finished := len(s.Todos) > 0 && done == len(s.Todos)
@@ -863,7 +909,7 @@ func (e *Engine) startTurn(ctx context.Context, s *Session, cancel context.Cance
 	go func() {
 		defer e.wg.Done()
 		defer cancel()
-		e.run(ctx, s)
+		e.run(ctx, s, a)
 		if s.Parent != "" {
 			e.report(s)
 		}
@@ -873,7 +919,7 @@ func (e *Engine) startTurn(ctx context.Context, s *Session, cancel context.Cance
 // readAttachments reads every attached file at once, so the message is either
 // sent with all of them or not sent at all. Text is kept with the entry;
 // an image goes to the file store and the entry keeps its id.
-func (e *Engine) readAttachments(s *Session, paths []string) ([]store.Attachment, error) {
+func (e *Engine) readAttachments(paths []string) (_ []store.Attachment, err error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -881,44 +927,28 @@ func (e *Engine) readAttachments(s *Session, paths []string) ([]store.Attachment
 		return nil, fmt.Errorf("Attach %d files: at most %d fit in one message", len(paths), maxAttachments)
 	}
 	out := make([]store.Attachment, 0, len(paths))
-	var server *readable
-	for _, p := range paths {
-		a, err := e.readAttachment(s, p, &server)
+	defer func() {
 		if err != nil {
-			// The copies already taken belong to a message that is not sent.
 			e.dropFiles(out)
+		}
+	}()
+	for _, p := range paths {
+		read, err := tools.ReadAttachment(p)
+		if err != nil {
 			return nil, err
+		}
+		a := store.Attachment{Path: p, Kind: read.Kind, Mime: read.Mime,
+			Bytes: read.Bytes, Content: read.Content}
+		if read.Kind != "text" {
+			id, size, err := e.files.Put(p)
+			if err != nil {
+				return nil, err
+			}
+			a.File, a.Bytes, a.Content = id, size, ""
 		}
 		out = append(out, a)
 	}
 	return out, nil
-}
-
-// readAttachment reads one attached file, storing a copy of anything that is
-// not text. server is what the model server reads, asked for once per message.
-func (e *Engine) readAttachment(s *Session, p string, server **readable) (store.Attachment, error) {
-	read, err := tools.ReadAttachment(p)
-	if err != nil {
-		return store.Attachment{}, err
-	}
-	if read.Kind == "document" || read.Kind == "video" {
-		if *server == nil {
-			*server = e.readableBy(s)
-		}
-		if err := (*server).takes(p, read.Kind); err != nil {
-			return store.Attachment{}, err
-		}
-	}
-	a := store.Attachment{Path: p, Kind: read.Kind, Mime: read.Mime,
-		Bytes: read.Bytes, Content: read.Content}
-	if read.Kind != "text" {
-		id, size, err := e.files.Put(p)
-		if err != nil {
-			return store.Attachment{}, err
-		}
-		a.File, a.Bytes, a.Content = id, size, ""
-	}
-	return a, nil
 }
 
 // Stop cancels the turn. It never appends: the loop reaches stopped and
@@ -968,26 +998,31 @@ func (e *Engine) Compact(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := e.cfg.CheckProject(s.Project); err != nil {
+	project, _ := s.Where()
+	if err := e.cfg.CheckProject(project); err != nil {
 		return err
 	}
-	// The agent is resolved before the session is marked busy, so a harness
-	// with none to answer with refuses here rather than inside the goroutine.
-	a, err := e.point(s)
-	if err != nil {
-		return err
-	}
-	if err := e.lockForWork(s); err != nil {
+	if err := e.lockWhenSaved(s); err != nil {
 		return err
 	}
 	if s.state != StateIdle {
 		s.mu.Unlock()
 		return ErrBusy
 	}
+	a, _, err := e.sessionAgentLocked(s, false)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if !s.compactable() {
 		s.mu.Unlock()
 		return ErrTooShort
 	}
+	if err := e.saveChoiceLocked(s, a); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.beginTurn(a, "")
 	s.state = StateCompacting
 	ctx, cancel := context.WithCancel(e.ctx)
 	s.cancel = cancel
@@ -1010,34 +1045,6 @@ func (e *Engine) Compact(id string) error {
 	return nil
 }
 
-// SetAgent moves the live sessions whose agent was deleted or disabled onto the
-// agent answering now. Every other conversation keeps the agent it was given.
-//
-// Nothing is sent to the model server. Making a model ready can cost minutes
-// of another machine's memory, so it waits for a message that needs the model
-// rather than following a choice made in a menu.
-func (e *Engine) SetAgent() {
-	cfg := e.cfg.Config()
-	def, ok := cfg.Agent()
-	if !ok {
-		return
-	}
-	for _, s := range e.liveSessions() {
-		s.mu.Lock()
-		mine := s.AgentID
-		s.mu.Unlock()
-		if s.Parent != "" || mine == "" {
-			continue
-		}
-		a, found := cfg.AgentByID(mine)
-		if found && a.Enabled {
-			continue
-		}
-		e.pointTo(s, def.ID, def.Model)
-		e.showAgentNote(s, lostAgent(a, found), def)
-	}
-}
-
 // Forget drops what a session read from one agent, for when that agent's
 // address or key changed. What answered before may not be what answers next,
 // so the window and the template capabilities are read again.
@@ -1045,7 +1052,9 @@ func (e *Engine) Forget(agentID string) {
 	for _, s := range e.liveSessions() {
 		s.mu.Lock()
 		hit := s.AgentID == agentID
-		if hit {
+		if hit && s.turnAgent != nil {
+			s.forgetAfterTurn = true
+		} else if hit {
 			s.forgetModel()
 		}
 		s.mu.Unlock()
@@ -1065,63 +1074,45 @@ func (e *Engine) liveSessions() []*Session {
 	return live
 }
 
-// pointTo moves a session onto an agent and a model, forgetting everything the
-// last one's tokenizer implied.
-func (e *Engine) pointTo(s *Session, agentID, model string) {
-	s.mu.Lock()
-	changed := s.AgentID != agentID || s.Model != model
-	if changed {
-		s.repoint(agentID, model)
+// sessionAgentLocked returns the accepted turn's snapshot or resolves the stored
+// choice. Only admission to a new principal turn may choose a replacement.
+func (e *Engine) sessionAgentLocked(s *Session, replace bool) (config.Agent, string, error) {
+	if s.gone {
+		return config.Agent{}, "", ErrBusy
 	}
-	s.mu.Unlock()
-	if changed {
-		e.save(s)
+	if s.turnAgent != nil {
+		return *s.turnAgent, "", nil
 	}
-}
-
-// point answers with the agent this conversation was given. One whose agent was
-// deleted or disabled takes the agent answering now and says so in the
-// transcript. A subagent was launched on an agent by name and stays on it.
-func (e *Engine) point(s *Session) (config.Agent, error) {
 	cfg := e.cfg.Config()
-	s.mu.Lock()
-	child, mine := s.Parent != "", s.AgentID
-	s.mu.Unlock()
-	if child {
-		a, ok := cfg.AgentByID(mine)
-		if !ok {
-			return config.Agent{}, ErrNoAgent
-		}
-		return a, usable(a)
-	}
-	a, ok := cfg.AgentByID(mine)
+	a, ok := cfg.AgentByID(s.AgentID)
+	note := ""
 	if !ok || !a.Enabled {
-		return e.fallToDefault(s, lostAgent(a, ok))
+		if !replace || s.Parent != "" {
+			if !ok {
+				return config.Agent{}, "", ErrNoAgent
+			}
+			return config.Agent{}, "", ErrAgentOff
+		}
+		lost := lostAgent(a, ok)
+		a, ok = cfg.Agent()
+		if !ok {
+			return config.Agent{}, "", noAgent(cfg)
+		}
+		if s.AgentID != "" {
+			note = lost + ": " + a.Name + " answers this conversation now."
+		}
 	}
-	e.pointTo(s, a.ID, a.Model)
-	s.mu.Lock()
-	if s.Effort != "" {
+	if s.Effort != "" && s.AgentID == a.ID {
 		a.Effort = s.Effort
 	}
-	s.mu.Unlock()
-	return a, usable(a)
+	return a, note, usable(a)
 }
 
-// fallToDefault moves a conversation whose agent no longer answers onto the
-// agent answering now, and names the loss once in the transcript.
-func (e *Engine) fallToDefault(s *Session, lost string) (config.Agent, error) {
-	a, err := e.active()
-	if err != nil {
-		return config.Agent{}, err
+func (s *Session) beginTurn(a config.Agent, note string) {
+	s.turnAgent = &a
+	if note != "" {
+		s.appendEntry(store.Entry{Kind: "status", Content: note, Visible: true})
 	}
-	e.pointTo(s, a.ID, a.Model)
-	s.mu.Lock()
-	if s.Effort != "" {
-		a.Effort = s.Effort
-	}
-	s.mu.Unlock()
-	e.showAgentNote(s, lost, a)
-	return a, nil
 }
 
 // lostAgent names what a conversation can no longer answer with. A deleted
@@ -1133,30 +1124,21 @@ func lostAgent(a config.Agent, found bool) string {
 	return "The agent this conversation was on is gone"
 }
 
-// showAgentNote records that a conversation lost the agent it answered with. A
-// note already shown is not repeated, so a loss is named once and not on every
-// turn.
-func (e *Engine) showAgentNote(s *Session, lost string, a config.Agent) {
-	note := lost + ": " + a.Name + " answers this conversation now."
-	s.mu.Lock()
-	if s.agentNote == note {
-		s.mu.Unlock()
-		return
-	}
-	s.agentNote = note
-	entry := s.appendEntry(store.Entry{Kind: "status", Content: note, InContext: false, Visible: true})
-	s.mu.Unlock()
-	e.save(s)
-	e.publish(s.ID, ev("status_entry", map[string]any{"content": entry.Content}))
-}
-
-// UseAgent gives one conversation an agent of its own, which it keeps across a
-// change of the one answering now. A turn already running keeps the agent it
-// started with, which is the one it read at its start.
+// UseAgent persists an explicit choice while the main conversation is idle.
 func (e *Engine) UseAgent(id, agentID string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
+	}
+	if err := e.lockWhenSaved(s); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if s.state != StateIdle {
+		return ErrBusy
+	}
+	if s.Parent != "" {
+		return errors.New("A subagent keeps the agent it was launched with")
 	}
 	a, ok := e.cfg.Config().AgentByID(agentID)
 	if !ok {
@@ -1165,7 +1147,33 @@ func (e *Engine) UseAgent(id, agentID string) error {
 	if !a.Enabled {
 		return fmt.Errorf("%s is disabled: enable it to answer a conversation", a.Name)
 	}
-	e.pointTo(s, a.ID, a.Model)
+	if s.AgentID == a.ID && s.Model == a.Model {
+		return nil
+	}
+	if err := e.saveChoiceLocked(s, a); err != nil {
+		return err
+	}
+	e.publish(s.ID, ev("resync", nil))
+	return nil
+}
+
+// saveChoiceLocked commits the choice before it becomes visible to a caller.
+// The session is idle and its previous writer has finished.
+func (e *Engine) saveChoiceLocked(s *Session, a config.Agent) error {
+	if s.AgentID == a.ID && s.Model == a.Model {
+		return nil
+	}
+	doc := s.doc()
+	if doc.Agent != a.ID {
+		doc.Effort = ""
+	}
+	doc.Agent, doc.Model = a.ID, a.Model
+	doc.NCtx, doc.NCtxSource, doc.ContextBase = 0, "", nil
+	doc.UsageSince = s.turnSeq + 1
+	if err := e.store.Save(doc); err != nil {
+		return err
+	}
+	s.repoint(a.ID, a.Model)
 	return nil
 }
 
@@ -1554,20 +1562,13 @@ func cleanTitle(reply string) string {
 	return store.Title(line)
 }
 
-// ensureReady points the session at the agent answering now and makes sure its
-// model has been read, inside the turn about to use it. It is the only place a
-// model is read, so a message is what makes one ready. It answers with the
-// agent, which is the snapshot the rest of the turn is shaped by.
-func (e *Engine) ensureReady(ctx context.Context, s *Session) (config.Agent, error) {
-	a, err := e.point(s)
-	if err != nil {
-		return config.Agent{}, err
-	}
+// ensureReady prepares the model chosen at turn admission.
+func (e *Engine) ensureReady(ctx context.Context, s *Session, a config.Agent) error {
 	s.mu.Lock()
 	done := s.prepared
 	s.mu.Unlock()
 	if done {
-		return a, nil
+		return nil
 	}
 	e.setState(s, StateLoading)
 	// loadTimeout applies to the read alone. The turn around it has no
@@ -1576,10 +1577,10 @@ func (e *Engine) ensureReady(ctx context.Context, s *Session) (config.Agent, err
 	defer cancel()
 	r, err := e.backends.For(a).Prepare(ctx, a.Model)
 	if err != nil {
-		return config.Agent{}, err
+		return err
 	}
 	e.apply(s, a, r)
-	return a, nil
+	return nil
 }
 
 // apply writes what a model answered onto a session, unless it has moved to
@@ -1742,6 +1743,12 @@ func (e *Engine) finish(s *Session, next State, finishReason string, iterations 
 	e.save(s)
 	s.mu.Lock()
 	s.state = next
+	s.turnAgent = nil
+	if s.forgetAfterTurn {
+		s.forgetModel()
+		s.forgetAfterTurn = false
+		e.markLocked(s, true)
+	}
 	s.cancel = nil
 	s.mu.Unlock()
 	fields := map[string]any{"finish_reason": finishReason, "iterations": iterations}
@@ -1752,7 +1759,7 @@ func (e *Engine) finish(s *Session, next State, finishReason string, iterations 
 	e.announce(s, next)
 }
 
-func (e *Engine) run(ctx context.Context, s *Session) {
+func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 	// A turn that was stopped part way through a run of subagent calls leaves
 	// launches nobody will wait on.
 	s.mu.Lock()
@@ -1762,8 +1769,7 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 	// this one reads the project.
 	e.applyMove(s)
 	clock := turnClock{started: time.Now()}
-	a, err := e.ensureReady(ctx, s)
-	if err != nil {
+	if err := e.ensureReady(ctx, s, a); err != nil {
 		e.endWithError(s, err, 0, clock, nil)
 		return
 	}

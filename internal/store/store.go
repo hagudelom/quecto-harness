@@ -242,6 +242,7 @@ type Session struct {
 	Compactions int       `json:"compactions"`
 	// ContextBase is the estimated fixed part of every prompt this model sees.
 	ContextBase *ContextBase `json:"context_base,omitempty"`
+	UsageSince  int          `json:"usage_since,omitempty"`
 	Todos       []Todo       `json:"todos,omitempty"`
 	Entries     []Entry      `json:"entries"`
 
@@ -1380,7 +1381,7 @@ func (s *Sessions) lockFor(id string) *sync.Mutex {
 
 func summarise(sess *Session, size int64) Summary {
 	fill := 0
-	if _, u := LastMeasured(sess.Entries); u != nil {
+	if i, u := LastMeasured(sess.Entries); u != nil && sess.Entries[i].Seq >= sess.UsageSince {
 		fill = u.Prompt + u.Completion
 	}
 	messages := 0

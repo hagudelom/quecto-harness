@@ -170,7 +170,6 @@ func TestChildRunsOnItsNamedAgent(t *testing.T) {
 	}
 
 	// Moving the chip must not move work already under way.
-	h.engine.SetAgent()
 	child.mu.Lock()
 	after := child.AgentID
 	child.mu.Unlock()

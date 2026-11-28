@@ -187,7 +187,7 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	// An address or a key that moved leaves a reading of something else, and
 	// the sessions on this agent holding a window it may no longer have.
-	if stored.URL != before.URL || stored.Key != before.Key {
+	if stored.URL != before.URL || stored.Key != before.Key || stored.Protocol != before.Protocol {
 		s.forget(before)
 		s.engine.Forget(id)
 	}
@@ -204,7 +204,6 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.forget(gone)
-	s.engine.SetAgent()
 	s.writeAgents(w, http.StatusOK, cfg, nil)
 }
 
@@ -216,7 +215,6 @@ func (s *Server) selectAgent(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, err)
 		return
 	}
-	s.engine.SetAgent()
 	if a, ok := cfg.Agent(); ok {
 		go s.Detect(context.Background())
 		_ = a
@@ -281,12 +279,11 @@ func (s *Server) probeAgent(w http.ResponseWriter, r *http.Request) {
 // afterAgentWrite keeps the client pool to the addresses in use and reads the
 // active agent again, since a write may have been what made it usable. The
 // selection it is given is the one from before the write: disabling an agent
-// moves the selection, and the live sessions follow it.
+// can change the default for new conversations.
 func (s *Server) afterAgentWrite(a config.Agent, was string) {
 	s.pool.Retain(s.cfg.AgentKeys())
 	cfg := s.cfg.Config()
 	if cfg.AgentID == a.ID || cfg.AgentID != was {
-		s.engine.SetAgent()
 		go s.Detect(context.Background())
 	}
 }

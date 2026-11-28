@@ -1153,6 +1153,9 @@ func TestBusySession(t *testing.T) {
 	if f.engine.State(id) != agent.StateStreaming {
 		t.Fatalf("the turn is %s, want it waiting on the model", f.engine.State(id))
 	}
+	if w := f.do(t, "POST", "/api/sessions/"+id+"/agent", map[string]string{"agent": f.cfg.Config().AgentID}); w.Code != http.StatusConflict {
+		t.Fatalf("change during streaming: %d", w.Code)
+	}
 	// A message waits for the turn rather than being refused, and the snapshot
 	// carries it so a tab that refetches still draws it.
 	w := f.do(t, "POST", "/api/sessions/"+id+"/message", map[string]string{"text": "again"})

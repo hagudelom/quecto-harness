@@ -119,10 +119,10 @@ type Session struct {
 	// mcpNote is the last report of MCP servers left out of a turn, kept so
 	// the same report is not written twice.
 	mcpNote string
-	// agentNote is the last warning that this conversation lost the agent it
-	// answered with, so the same loss is not named on every turn. It is not in
-	// the document either: a restart re-warns once.
-	agentNote string
+
+	// turnAgent holds the configuration accepted for work still in progress.
+	turnAgent       *config.Agent
+	forgetAfterTurn bool
 	// prepared reports that the model has been read: its window and its chat
 	// template are known and a request can be shaped for it.
 	prepared bool
@@ -222,6 +222,7 @@ func fromDoc(d *store.Session) *Session {
 		NCtx:         d.NCtx,
 		NCtxSource:   d.NCtxSource,
 		ContextBase:  d.ContextBase,
+		usageSince:   d.UsageSince,
 		Compactions:  d.Compactions,
 		Todos:        append([]store.Todo(nil), d.Todos...),
 		Scratch:      d.Scratch,
@@ -274,7 +275,7 @@ func (s *Session) doc() *store.Session {
 		Model: s.Model, Mode: s.Mode, Effort: s.Effort, Toolset: s.Toolset, Plan: copyPlan(s.Plan), Draft: copyPlan(s.Draft), Title: s.Title, Named: s.Named,
 		Created: s.Created, Updated: s.Updated,
 		NCtx: s.NCtx, NCtxSource: s.NCtxSource,
-		Compactions: s.Compactions, ContextBase: s.ContextBase,
+		Compactions: s.Compactions, ContextBase: s.ContextBase, UsageSince: s.usageSince,
 		Todos:   append([]store.Todo(nil), s.Todos...),
 		Entries: entries,
 		Scratch: s.Scratch, ScratchID: s.ScratchID, Folders: slices.Clone(s.Folders), Pending: s.Pending, PendingGrant: s.PendingGrant,

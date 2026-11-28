@@ -116,6 +116,10 @@ func TestAMoveOutOfScratchSurvivesARestart(t *testing.T) {
 	if p, _ := s.Where(); p != dir {
 		t.Errorf("the project moved before the turn ended: %s", p)
 	}
+	other := h.addAgent(t, "Other", h.url, "Beta-30B")
+	if err := h.engine.UseAgent(s.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
 	h.engine.applyMove(s)
 
 	e := h.reopen(t)
@@ -126,6 +130,9 @@ func TestAMoveOutOfScratchSurvivesARestart(t *testing.T) {
 	e.applyMove(r)
 	if p, scratch := r.Where(); p != h.project || scratch {
 		t.Errorf("after a restart project = %s, scratch = %v", p, scratch)
+	}
+	if r.AgentID != other.ID || r.Model != other.Model {
+		t.Errorf("reopened with %s/%s, want %s/%s", r.AgentID, r.Model, other.ID, other.Model)
 	}
 	if n := movedEntries(r); n != 1 {
 		t.Errorf("the transcript has %d move notes, want 1", n)

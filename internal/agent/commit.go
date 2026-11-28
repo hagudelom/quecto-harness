@@ -36,13 +36,13 @@ func (e *Engine) DraftCommit(ctx context.Context, id, diff string, recent []stri
 	if err != nil {
 		return "", "", err
 	}
-	a, err := e.point(s)
+	s.mu.Lock()
+	a, _, err := e.sessionAgentLocked(s, false)
+	ready := s.prepared && s.Model == a.Model
+	s.mu.Unlock()
 	if err != nil {
 		return "", "", err
 	}
-	s.mu.Lock()
-	ready := s.prepared
-	s.mu.Unlock()
 	if !ready {
 		return "", "", ErrNotReady
 	}

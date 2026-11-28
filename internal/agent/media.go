@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
@@ -25,26 +26,61 @@ type readable struct {
 	unsure   bool
 }
 
-// readableBy asks what the session's model takes. A prepared session already
-// knows. Otherwise the model is read without loading it, and failing that the
-// server is read without naming one.
-func (e *Engine) readableBy(s *Session) *readable {
-	s.mu.Lock()
-	prepared, features, child, agentID := s.prepared, s.features, s.Parent != "", s.AgentID
-	s.mu.Unlock()
-	if prepared {
-		return &readable{features: features}
-	}
-	a, err := e.active()
-	if child {
-		var ok bool
-		if a, ok = e.cfg.Config().AgentByID(agentID); !ok {
-			err = ErrNoAgent
+// deliveryAgentLocked validates media for the same model that accepts the message.
+// A passive probe releases the lock, so the choice is checked again afterwards.
+func (e *Engine) deliveryAgentLocked(s *Session, files []store.Attachment) (config.Agent, string, error) {
+	var checked config.Agent
+	var probe *readable
+retry:
+	for {
+		a, note, err := e.sessionAgentLocked(s, true)
+		if err != nil {
+			return a, "", err
 		}
+		if s.saving && s.state == StateIdle && (s.AgentID != a.ID || s.Model != a.Model) {
+			e.waitSavedLocked(s)
+			s.mu.Unlock()
+			if err := e.resumeDelivery(s); err != nil {
+				return a, "", err
+			}
+			continue
+		}
+		for _, file := range files {
+			if file.Refused != "" || (file.Kind != "document" && file.Kind != "video") {
+				continue
+			}
+			r := probe
+			if s.prepared && a.ID == s.AgentID && a.Model == s.Model {
+				r = &readable{features: s.features}
+			} else if r == nil || a.ID != checked.ID || a.Model != checked.Model || a.URL != checked.URL || a.Key != checked.Key || a.Protocol != checked.Protocol {
+				s.mu.Unlock()
+				probe = e.readableBy(a)
+				checked = a
+				if err := e.resumeDelivery(s); err != nil {
+					return a, "", err
+				}
+				continue retry
+			}
+			if err := r.takes(file.Path, file.Kind); err != nil {
+				return a, "", err
+			}
+		}
+		return a, note, nil
 	}
+}
+
+// resumeDelivery reacquires the session lock even on refusal so that the
+// caller returns from validation holding the same lock it started with.
+func (e *Engine) resumeDelivery(s *Session) error {
+	err := e.lockForWork(s)
 	if err != nil {
-		return &readable{}
+		s.mu.Lock()
 	}
+	return err
+}
+
+// readableBy reads the chosen model's media support without loading it.
+func (e *Engine) readableBy(a config.Agent) *readable {
 	ctx, cancel := context.WithTimeout(e.ctx, mediaReadTimeout)
 	defer cancel()
 	back := e.backends.For(a)

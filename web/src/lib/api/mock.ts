@@ -873,7 +873,6 @@ export class MockApi implements HarnessApi {
     this.agents[at] = next;
     if (!next.enabled && id === this.config.agent) this.config.agent = this.firstEnabled();
     if (this.config.agent === "") this.config.agent = this.firstEnabled();
-    this.repoint(this.active()?.model ?? "");
     return { ...next };
   }
 
@@ -882,7 +881,6 @@ export class MockApi implements HarnessApi {
     this.agents = this.agents.filter((a) => a.id !== id);
     if (this.config.agent === id) {
       this.config.agent = this.firstEnabled();
-      this.repoint(this.active()?.model ?? "");
     }
     return this.agents.map((a) => ({ ...a }));
   }
@@ -897,7 +895,6 @@ export class MockApi implements HarnessApi {
       throw new Error(`Agent "${agent.name}" is disabled: enable it to select it`);
     }
     this.config.agent = id;
-    this.repoint(this.active()?.model ?? "");
     return this.agents.map((a) => ({ ...a }));
   }
 
@@ -910,9 +907,24 @@ export class MockApi implements HarnessApi {
     return this.probe({ url: at.url, key: at.key ?? stored?.key });
   }
 
-  /** One agent answers, so its model is every session's model. */
-  private repoint(model: string): void {
-    for (const t of this.transcripts.values()) t.session.model = model;
+  private choose(t: Transcript, a: Agent): void {
+    if (t.session.agent === a.id && t.session.model === a.model) return;
+    if (t.session.agent !== a.id) t.effort = "";
+    t.session = { ...t.session, agent: a.id, model: a.model };
+    t.usage = { prompt_tokens: 0, completion_tokens: 0, n_ctx: 0 };
+    const row = this.sessions.find((s) => s.id === t.session.id);
+    if (row) Object.assign(row, t.session);
+  }
+
+  private turnAgent(t: Transcript): Agent {
+    const own = this.agents.find((a) => a.id === t.session.agent && a.enabled);
+    const a = own ?? (t.session.parent ? undefined : this.active());
+    if (!a?.enabled) throw new Error("Enable an agent before sending a message");
+    if (t.session.agent !== a.id || t.session.model !== a.model) {
+      this.choose(t, a);
+      void this.getSession(t.session.id).then(transcript => this.emit(t.session.id, { type: "resync", transcript }));
+    }
+    return a;
   }
 
   async pickDirectory(): Promise<string | null> {
@@ -999,12 +1011,9 @@ export class MockApi implements HarnessApi {
     const found = this.agents.find((a) => a.id === agent);
     if (!found || !found.enabled) throw new Error(`${agent} cannot answer`);
     const t = this.transcripts.get(id);
-    if (t) t.session = { ...t.session, agent, model: found.model };
-    const s = this.sessions.find((x) => x.id === id);
-    if (s) {
-      s.agent = agent;
-      s.model = found.model;
-    }
+    if (!t) throw new Error("Conversation not found");
+    if (this.running?.session === id || t.status !== "idle" || t.session.parent) throw new Error("Choose an idle main conversation");
+    this.choose(t, found);
   }
 
   async getGit(_project: string): Promise<Git> {
@@ -1569,10 +1578,11 @@ export class MockApi implements HarnessApi {
       this.emit(session, { type: "queued", steer: queued });
       return { queued: true, seq: 0, files: [], steer: queued };
     }
+    const agent = this.turnAgent(t);
     const seq = this.mintSeq(session);
     pushUser(t.items, text, attached, seq);
     if (t.session.title === "New session") t.session.title = title(text);
-    void this.runTurn(session, t);
+    void this.runTurn(session, t, agent);
     return { queued: false, seq, files: attached, steer: null };
   }
 
@@ -1593,11 +1603,12 @@ export class MockApi implements HarnessApi {
     if (!message || message.kind !== "user" || message.seq !== seq) {
       throw new Error("That is not the last message: only the last one can be sent again");
     }
+    const agent = this.turnAgent(t);
     t.items.length = at;
     const words = text ?? message.text;
     pushUser(t.items, words, message.files, this.mintSeq(session), words !== message.text);
     this.emit(session, { type: "resync", transcript: await this.getSession(session) });
-    void this.runTurn(session, t);
+    void this.runTurn(session, t, agent);
   }
 
   /** Entry numbers are never reused, so an edit cannot land on a number the
@@ -1610,7 +1621,7 @@ export class MockApi implements HarnessApi {
 
   // internals
 
-  private async runTurn(session: string, t: Transcript): Promise<void> {
+  private async runTurn(session: string, t: Transcript, agent: Agent): Promise<void> {
     const turn = { session, cancelled: false };
     this.running = turn;
     this.turnStart = Date.now();
@@ -1634,9 +1645,9 @@ export class MockApi implements HarnessApi {
       }));
       this.emit(session, { type: "todos", todos: t.todos });
       await this.sleep(420, turn);
-      this.settle(t.session.model, t);
+      this.settle(agent, t);
 
-      if ((this.active()?.effort ?? "medium") !== "off") {
+      if ((t.effort || agent.effort) !== "off") {
         for (const chunk of chunks(script.reasoning, 5)) {
           this.send(session, t, { type: "reasoning", text: chunk });
           await this.sleep(120, turn);
@@ -1787,13 +1798,13 @@ export class MockApi implements HarnessApi {
       t.usage = split({
         prompt_tokens: t.usage.prompt_tokens + grown,
         completion_tokens: t.usage.completion_tokens + 240,
-        n_ctx: this.ctxOf(t.session.model),
+        n_ctx: this.ctxOf(agent.model, agent),
         tok_per_s: 52,
         cached_pct: Math.min(94, 61 + index * 6),
       });
       this.emit(session, { type: "usage", ...t.usage });
-      if (this.absorb(session, t)) return;
-      this.finish(session, t);
+      if (this.absorb(session, t, agent)) return;
+      this.finish(session, t, agent);
       if (index === 0) this.nameSession(session, t);
     } catch (err) {
       const cut = err instanceof Cancelled;
@@ -1802,7 +1813,7 @@ export class MockApi implements HarnessApi {
       } else {
         this.send(session, t, { type: "error", message: "Turn stopped by user" });
       }
-      this.finish(session, t, cut);
+      this.finish(session, t, agent, cut);
     } finally {
       if (this.running === turn) this.running = null;
       this.flushSteer(session, t);
@@ -1819,7 +1830,7 @@ export class MockApi implements HarnessApi {
   }
 
   /** Picks up a message typed against this turn, so it carries on with it. */
-  private absorb(session: string, t: Transcript): boolean {
+  private absorb(session: string, t: Transcript, agent: Agent): boolean {
     const held = t.steer;
     if (!held) return false;
     t.steer = null;
@@ -1827,7 +1838,7 @@ export class MockApi implements HarnessApi {
     pushUser(t.items, held.text, held.files, seq, false, held.from);
     this.emit(session, { type: "message", seq, text: held.text, from: held.from, files: held.files });
     if (this.running?.session === session) this.running = null;
-    void this.runTurn(session, t);
+    void this.runTurn(session, t, agent);
     return true;
   }
 
@@ -1841,7 +1852,7 @@ export class MockApi implements HarnessApi {
     this.emit(session, { type: "title", title: named });
   }
 
-  private finish(session: string, t: Transcript, cut = false): void {
+  private finish(session: string, t: Transcript, agent: Agent, cut = false): void {
     const ms = Date.now() - this.turnStart;
     const tokens = t.items.reduce(
       (n, i) => n + (i.kind === "assistant" || i.kind === "reasoning" ? tokensIn(i.text) : 0),
@@ -1866,8 +1877,8 @@ export class MockApi implements HarnessApi {
         genMs: Math.round(ms * 0.6),
         firstMs: 2800,
         toolMs: Math.round(ms * 0.15),
-        agent: this.active()?.name,
-        model: this.active()?.model,
+        agent: agent.name,
+        model: agent.model,
         perRequest: cut
           ? undefined
           : [0.82, 0.88, 0.94, 1].map((f, i) => ({
@@ -2033,19 +2044,19 @@ export class MockApi implements HarnessApi {
     return true;
   }
 
-  private settle(id: string, t: Transcript): void {
+  private settle(agent: Agent, t: Transcript): void {
+    const id = agent.model;
     const model = this.models.find((m) => m.id === id);
     if (model && model.status === "loading") {
       model.status = "loaded";
       model.ctxIsHint = false;
     }
-    t.usage.n_ctx = this.ctxOf(id);
+    t.usage.n_ctx = this.ctxOf(id, agent);
   }
 
   // The window a session is measured against: the answering agent's override,
   // else what the model reports, else nothing, which is no limit.
-  private ctxOf(id: string): number {
-    const agent = this.agents.find((a) => a.id === this.config.agent);
+  private ctxOf(id: string, agent = this.active()): number {
     if (agent?.max_context) return agent.max_context;
     return this.models.find((m) => m.id === id)?.ctx ?? 0;
   }

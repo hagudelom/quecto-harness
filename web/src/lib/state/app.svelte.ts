@@ -436,7 +436,7 @@ export async function selectSession(id: string): Promise<void> {
   unsubscribe = null;
   app.sessionId = id;
   const t = await guard(() => api.getSession(id));
-  if (!t) return;
+  if (!t || app.sessionId !== id) return;
   // A session opened from another project's list makes that project the one
   // a new session, a file path and an @ search go to.
   const project = placeOf(t.session);
@@ -502,6 +502,7 @@ async function createSession(): Promise<boolean> {
   );
   if (!session) return false;
   app.sessionId = session.id;
+  app.opened = session;
   unsubscribe = api.events(session.id, onEvent);
   return true;
 }
@@ -946,13 +947,8 @@ export async function removeAgent(id: string): Promise<void> {
     choice: the next message that needs the model is what loads it. */
 export async function setActiveAgent(id: string): Promise<void> {
   if (app.config?.agent === id) return;
-  // An effort was picked against the previous agent's model. The harness
-  // drops it on the session's next turn, and the chip stops showing it now.
-  app.sessionEffort = "";
-  // The split was estimated against the previous prompt, so it goes with it
-  // rather than being shown beside a total the new model reported.
-  app.usage.breakdown = undefined;
   if ((await guard(() => api.selectAgent(id))) === null) return;
+  if (!app.sessionId) app.sessionEffort = "";
   await refreshState();
 }
 
@@ -961,7 +957,7 @@ export async function setActiveAgent(id: string): Promise<void> {
     with, and the agent answering now is what the next one starts on. */
 export function conversationAgent(): Agent | undefined {
   const own = app.opened?.agent ?? "";
-  return agentById(own) ?? activeAgent();
+  return own ? agentById(own) : activeAgent();
 }
 
 /** Gives the open conversation an agent of its own. It keeps it across a change
@@ -969,12 +965,15 @@ export function conversationAgent(): Agent | undefined {
 export async function setConversationAgent(id: string): Promise<void> {
   const session = app.sessionId;
   if (!session || conversationAgent()?.id === id) return;
-  app.usage.breakdown = undefined;
   if ((await guard(() => api.setSessionAgent(session, id))) === null) return;
   // The agent answers with its own model, so the session and its sidebar row
   // take that model along with the agent.
   const model = agentById(id)?.model ?? "";
-  if (app.opened) app.opened = { ...app.opened, agent: id, model };
+  if (app.sessionId === session && app.opened?.id === session && app.opened.agent !== id) {
+    app.opened = { ...app.opened, agent: id, model };
+    app.sessionEffort = "";
+    app.usage = { prompt_tokens: 0, completion_tokens: 0, n_ctx: 0 };
+  }
   for (const list of Object.values(app.sessions)) {
     const at = list.findIndex((s) => s.id === session);
     if (at >= 0 && list[at]) list[at] = { ...list[at], agent: id, model };
@@ -1001,17 +1000,18 @@ export async function saveConfig(patch: Partial<Config>): Promise<boolean> {
 /** The thinking level the next turn uses: the session's when it set one,
     otherwise the agent's. */
 export function effectiveEffort(): Effort | "" {
-  return app.sessionEffort || activeAgent()?.effort || "";
+  return app.sessionEffort || conversationAgent()?.effort || "";
 }
 
 /** Sets the thinking level for this session only. Picking the agent's own
     level clears the override, so the session follows later edits to it. */
 export async function setSessionEffort(effort: Effort | ""): Promise<void> {
-  const next = effort === activeAgent()?.effort ? "" : effort;
+  const next = effort === conversationAgent()?.effort ? "" : effort;
   const before = app.sessionEffort;
   app.sessionEffort = next;
-  if (!app.sessionId) return;
-  if ((await guard(() => api.setEffort(app.sessionId, next))) === null) app.sessionEffort = before;
+  const session = app.sessionId;
+  if (!session) return;
+  if ((await guard(() => api.setEffort(session, next))) === null && app.sessionId === session && app.sessionEffort === next) app.sessionEffort = before;
 }
 
 /** Turns web search off or on and keeps the provider named. */
@@ -1506,6 +1506,9 @@ function waiting(t: Transcript): boolean {
 
 function onEvent(event: HarnessEvent): void {
   if (event.type === "resync") {
+    if (event.transcript.session.id !== app.sessionId) return;
+    app.opened = event.transcript.session;
+    app.sessionEffort = event.transcript.effort ?? "";
     app.items = event.transcript.items;
     app.usage = event.transcript.usage;
     app.todos = event.transcript.todos;

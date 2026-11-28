@@ -84,7 +84,7 @@
       {/if}
     {:else}
       <Robot class={app.agents.length > 0 ? "text-crit" : ""} />
-      <span>{app.agents.length > 0 ? "No agent is enabled" : "Add an agent"}</span>
+      <span>{app.opened?.agent ? "Agent unavailable" : app.agents.length > 0 ? "No agent is enabled" : "Add an agent"}</span>
     {/if}
     <CaretDown class="chip-caret" />
   </button>
@@ -125,7 +125,7 @@
         {#if view === "agents"}
           <div class="popover-head">{app.sessionId ? "This conversation" : "New conversations"}</div>
           {#each choices as agent (agent.id)}
-            <button class="popover-item" onclick={() => pick(agent.id)}>
+            <button class="popover-item" disabled={!!app.sessionId && (app.status !== "idle" || !!app.opened?.parent)} onclick={() => pick(agent.id)}>
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-left">{agent.name}</span>
                 <span class="block truncate text-left text-[12px] text-muted">

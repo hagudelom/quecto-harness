@@ -178,8 +178,7 @@ func defaultSearchAccounts() []SearchAccount {
 }
 
 // Agent is one model server the harness can answer with: where it is, what key
-// opens it, which model, and how that model is asked. One is active at a time
-// and every session uses it.
+// opens it, which model, and how that model is asked. The active one is the default for new conversations.
 type Agent struct {
 	ID   string
 	Name string

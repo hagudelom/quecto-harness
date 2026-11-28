@@ -174,7 +174,6 @@ func (h *harness) setAgent(t *testing.T, fn func(*config.Agent)) config.Agent {
 		t.Fatal(err)
 	}
 	h.agent = a
-	h.engine.SetAgent()
 	return a
 }
 
@@ -1666,7 +1665,6 @@ func TestSetAgentLeavesConversationsOnTheirOwnAgent(t *testing.T) {
 	if _, err := h.cfg.SelectAgent(other.ID); err != nil {
 		t.Fatal(err)
 	}
-	h.engine.SetAgent()
 	h.engine.Wait(5 * time.Second)
 
 	doc, state, _, caps := s.Snapshot()
@@ -1704,7 +1702,7 @@ func TestSetAgentLeavesConversationsOnTheirOwnAgent(t *testing.T) {
 // A conversation whose agent was deleted takes the one answering now, and the
 // transcript says so once rather than on every turn.
 func TestAConversationWhoseAgentIsGoneFallsToTheDefault(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, "stream_plain.txt")
 	other := h.addAgent(t, "Other", h.url, "Delta3.8-27B Q5")
 	s := h.sessionWith(t, "Beta-30B")
 	if err := h.engine.UseAgent(s.ID, other.ID); err != nil {
@@ -1713,8 +1711,10 @@ func TestAConversationWhoseAgentIsGoneFallsToTheDefault(t *testing.T) {
 	if _, err := h.cfg.RemoveAgent(other.ID); err != nil {
 		t.Fatal(err)
 	}
-	h.engine.SetAgent()
-	h.engine.Wait(5 * time.Second)
+	if _, err := h.engine.Send(s.ID, "Hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
 
 	doc, _, _, _ := s.Snapshot()
 	if doc.Agent != h.agent.ID {
@@ -1742,7 +1742,7 @@ func TestAConversationWhoseAgentIsGoneFallsToTheDefault(t *testing.T) {
 // A conversation whose agent was switched off, rather than deleted, is named in
 // the note, since it is still in the list to be switched back on.
 func TestAConversationWhoseAgentIsDisabledIsToldSo(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, "stream_plain.txt")
 	own := h.addAgent(t, "Own", h.url, "Beta-30B")
 	s := h.session(t)
 	if err := h.engine.UseAgent(s.ID, own.ID); err != nil {
@@ -1751,8 +1751,10 @@ func TestAConversationWhoseAgentIsDisabledIsToldSo(t *testing.T) {
 	if _, _, err := h.cfg.UpdateAgent(own.ID, func(a *config.Agent) { a.Enabled = false }); err != nil {
 		t.Fatal(err)
 	}
-	h.engine.SetAgent()
-	h.engine.Wait(5 * time.Second)
+	if _, err := h.engine.Send(s.ID, "Hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
 
 	var notes []string
 	doc, _, _, _ := s.Snapshot()
@@ -1783,7 +1785,6 @@ func TestAConversationKeepsItsOwnAgent(t *testing.T) {
 	if _, err := h.cfg.SelectAgent(third.ID); err != nil {
 		t.Fatal(err)
 	}
-	h.engine.SetAgent()
 	h.engine.Wait(5 * time.Second)
 
 	doc, _, _, _ := s.Snapshot()
