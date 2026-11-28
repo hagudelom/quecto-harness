@@ -121,6 +121,8 @@ export function stepName(item: TranscriptItem): string {
       return "Move";
     case "request_directory":
       return "Folder";
+    case "remember":
+      return "Memory";
     default:
       return "Shell";
   }
