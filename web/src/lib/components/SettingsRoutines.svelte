@@ -188,7 +188,7 @@
   </div>
   {#each routines.definitions as r (r.id)}
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
-    <div class="field-card">
+    <div class="field-card routine-summary">
       <div class="flex items-center justify-between gap-3">
         <h4 class="field-head min-w-0 break-words">{r.name}</h4>
         {#if !r.enabled}<span class="shrink-0 text-[12px] text-muted">Paused</span>{/if}
@@ -213,3 +213,11 @@
     <p class="text-[13px] text-muted">{!routines.loaded ? "Loading routines" : app.projects.length ? "No routines yet." : "Add a project to schedule a routine."}</p>
   {/each}
 {/if}
+
+<style>
+  .routine-summary { container-type: inline-size; }
+  @container (max-width: 285px) {
+    .routine-summary :global(dl) { grid-template-columns: minmax(0, 1fr); }
+    .routine-summary :global(dt:not(:first-child)) { margin-top: 0.25rem; }
+  }
+</style>
