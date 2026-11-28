@@ -193,8 +193,8 @@ func TestCatalogRequestHistory(t *testing.T) {
 				!strings.Contains(tail(removed), update) {
 				t.Fatalf("last tool result or queued update misplaced: %s", removed.Messages[resultIndex:])
 			}
-			if s.consulted(defs[0]) {
-				t.Fatal("removed tool retained its grant")
+			if !s.consulted(defs[0]) {
+				t.Fatal("disabling the server hid an in-context search result")
 			}
 			if err := h.store.Save(s.doc()); err != nil {
 				t.Fatal(err)
@@ -348,6 +348,10 @@ func TestCatalogDiscoveryScope(t *testing.T) {
 	mode = config.WorkPlan
 	if _, err := h.engine.resolveCall(t.Context(), restored, mode, call); err != mcp.ErrToolChanged {
 		t.Fatalf("plan: %v", err)
+	}
+	restored.rewindTo(0)
+	if _, err := h.engine.resolveCall(t.Context(), restored, config.WorkExecute, call); err != mcp.ErrToolChanged {
+		t.Fatalf("rewound search: %v", err)
 	}
 }
 
