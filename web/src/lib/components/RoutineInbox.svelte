@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app } from "../state/app.svelte";
+  import type { RoutineRun } from "../api";
+  import { app, sessionsOf } from "../state/app.svelte";
   import { inspectRun, markRunRead, openRoutineRun, routines, routineDeleted, runOrigins, runLabels, runTone, runTime } from "../state/routines.svelte";
   import CaretLeft from "phosphor-svelte/lib/CaretLeftIcon";
   import { fileName } from "../format";
@@ -7,7 +8,18 @@
   import RoutineRuns from "./RoutineRuns.svelte";
   import Modal from "./Modal.svelte";
 
-  const detail = $derived(routines.runs.find((r) => r.id === routines.detailId));
+  let receipt = $state<RoutineRun>();
+  const live = $derived(routines.runs.find((r) => r.id === routines.detailId));
+  const detail = $derived(live ?? (receipt?.id === routines.detailId ? receipt : undefined));
+  const hasSession = $derived(detail?.sessionId && (live || sessionsOf(detail.project).some((s) => s.id === detail.sessionId)));
+
+  // The final result stays readable in this dialog after its inbox row is removed.
+  $effect(() => {
+    if (!live?.dismissOnRead || (receipt?.id === live.id && receipt.revision === live.revision)) return;
+    receipt = { ...live, seen: live.revision };
+    void markRunRead(live);
+  });
+
   function manage() {
     routines.inboxOpen = false;
     app.settingsAt = "routines";
@@ -49,14 +61,14 @@
           {#if detail.skippedCount !== undefined}
             <dt class="text-muted">Skipped</dt><dd>{detail.skippedCount}</dd>
           {/if}
-          {#if !detail.sessionId}
-            <dt class="text-muted">Conversation</dt><dd class="text-muted">{detail.sessionDeleted ? "Deleted" : "None created"}</dd>
+          {#if !hasSession}
+            <dt class="text-muted">Conversation</dt><dd class="text-muted">{detail.sessionDeleted || detail.sessionId ? "Deleted" : "None created"}</dd>
           {/if}
         </RoutineFacts>
-        {#if blocking || detail.sessionId || detail.seen < detail.revision}
+        {#if blocking || hasSession || detail.seen < detail.revision}
           <div class="flex flex-wrap items-center gap-2 border-t border-hair pt-3">
             {#if blocking}<button class="btn btn-sm btn-ghost" onclick={() => inspectRun(blocking)}>Open blocking run</button>{/if}
-            {#if detail.sessionId}<button class="btn btn-sm btn-primary" onclick={() => openRoutineRun(detail)}>Open conversation</button>{/if}
+            {#if hasSession}<button class="btn btn-sm btn-primary" onclick={() => openRoutineRun(detail)}>Open conversation</button>{/if}
             {#if detail.seen < detail.revision}<button class="btn btn-sm btn-ghost" onclick={() => markRunRead(detail)}>Mark as read</button>{/if}
           </div>
         {/if}

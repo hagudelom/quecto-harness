@@ -117,7 +117,11 @@
   }
 
   async function remove(r: Routine) {
-    if (!(await confirm({ title: `Delete ${r.name}?`, body: "Future runs are removed from the schedule. Existing runs stay in the inbox.", confirmLabel: "Delete" }))) return;
+    const active = routines.runs.some((run) => run.routineId === r.id && !run.finishedAt);
+    const body = active
+      ? "Its conversations stay in the sidebar. The current run continues until it finishes."
+      : "Its conversations stay in the sidebar.";
+    if (!(await confirm({ title: `Delete ${r.name}?`, body, confirmLabel: "Delete" }))) return;
     await act(async () => {
       await api.deleteRoutine(r.id);
       await refreshRoutines();

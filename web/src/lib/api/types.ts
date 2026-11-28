@@ -908,6 +908,7 @@ export type RoutineProposal = RoutineDraft & { next: string; zone: string };
 
 export interface RoutineRun {
   id: string;
+  dismissOnRead?: boolean;
   routineId: string;
   name: string;
   project: string;

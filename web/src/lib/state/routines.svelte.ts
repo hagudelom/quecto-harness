@@ -105,27 +105,33 @@ export async function markRunRead(run: RoutineRun) {
   if (run.seen >= run.revision) return;
   try {
     await api.readRoutineRun(run.id, run.revision);
-    await refreshRoutines();
   } catch (err) {
-    toast(err instanceof Error ? err.message : "Could not mark the run as read.");
+    if (!(err instanceof ApiError && err.status === 404)) {
+      toast(err instanceof Error ? err.message : "Could not mark the run as read.");
+      return;
+    }
   }
+  await refreshRoutines();
 }
 
 export function inspectRun(run: RoutineRun) {
   openInbox(run.id);
-  void markRunRead(run);
+  // The detail acknowledges a final result after displaying it.
+  if (!run.dismissOnRead) void markRunRead(run);
 }
 
 export async function openRoutineRun(run: RoutineRun) {
   if (run.sessionId) {
     const opened = await selectSession(run.sessionId, () => {
       inspectRun(run);
+      void loadSessions();
       void refreshRoutines();
     });
     if (!opened) return;
     routines.inboxOpen = false;
   } else {
-    openInbox(run.id);
+    inspectRun(run);
+    return;
   }
   await markRunRead(run);
 }

@@ -2,6 +2,7 @@ package routines
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -196,8 +197,113 @@ func TestCalendarReservationsAndReadState(t *testing.T) {
 	if err := r.Delete(run.RoutineID); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Snapshot().Runs) != 2 {
-		t.Fatal("Deleted history")
+	s = r.Snapshot()
+	if len(s.Runs) != 1 || s.Runs[0].RoutineID != second.ID || s.Runs[0].BlockingRun != "" || s.Unread != 1 {
+		t.Fatal(s)
+	}
+	if r.eng.states[run.SessionID] != "completed" {
+		t.Fatal("Lost the conversation")
+	}
+	if err := r.Delete(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.Snapshot(); len(s.Runs) != 0 || s.Unread != 0 {
+		t.Fatal(s)
+	}
+}
+
+func TestDeleteWaitsForTheFinalRevisionToBeRead(t *testing.T) {
+	for _, status := range []string{"running", "waiting_permission", "waiting_answer"} {
+		t.Run(status, func(t *testing.T) {
+			r := newRig(t)
+			d := r.add(t, "Check", "@daily", "/project")
+			run, err := r.Manual(d.ID, "manual")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.eng.states[run.SessionID] = status
+			if err := r.Delete(d.ID); err != nil {
+				t.Fatal(err)
+			}
+			s := r.Snapshot()
+			if len(s.Routines) != 0 || len(s.Runs) != 1 || s.Runs[0].Status != status {
+				t.Fatal(s)
+			}
+			rev := s.Runs[0].Revision
+			if err := r.Read(run.ID, rev); err != nil {
+				t.Fatal(err)
+			}
+			r.eng.states[run.SessionID] = "completed"
+			r.step(t)
+			fresh := Open(context.Background(), filepath.Dir(r.path), r.eng, r.check)
+			if err := fresh.Read(run.ID, rev); err != nil {
+				t.Fatal(err)
+			}
+			s = fresh.Snapshot()
+			if len(s.Runs) != 1 || s.Unread != 1 || s.Runs[0].Status != "completed" || !s.Runs[0].DismissOnRead {
+				t.Fatal(s)
+			}
+			if err := fresh.Read(run.ID, s.Runs[0].Revision); err != nil {
+				t.Fatal(err)
+			}
+			reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, r.check).Snapshot()
+			if reopened.Error != "" || len(reopened.Runs) != 0 || reopened.Unread != 0 || r.eng.states[run.SessionID] != "completed" {
+				t.Fatal(reopened)
+			}
+		})
+	}
+}
+
+func TestDeleteObservesCompletionBeforeTheNextTick(t *testing.T) {
+	for _, status := range []string{"completed", "failed", "interrupted", "stopped"} {
+		t.Run(status, func(t *testing.T) {
+			r := newRig(t)
+			d := r.add(t, "Check", "@daily", "/project")
+			run, err := r.Manual(d.ID, "manual")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.eng.states[run.SessionID] = status
+			if err := r.Delete(d.ID); err != nil {
+				t.Fatal(err)
+			}
+			if s := r.Snapshot(); len(s.Runs) != 0 || s.Unread != 0 {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+
+func TestReopenCleansDeletedHistoryAndRecoversActiveRun(t *testing.T) {
+	r := newRig(t)
+	d := r.add(t, "Check", "@daily", "/project")
+	first, err := r.Manual(d.ID, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.eng.states[first.SessionID] = "completed"
+	r.step(t)
+	last, err := r.Manual(d.ID, "last")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := r.state.clone()
+	saved.Routines = []Definition{}
+	if err := r.put(saved); err != nil {
+		t.Fatal(err)
+	}
+	fresh := Open(context.Background(), filepath.Dir(r.path), r.eng, r.check)
+	s := fresh.Snapshot()
+	if s.Error != "" || len(s.Runs) != 1 || s.Unread != 1 || s.Runs[0].ID != last.ID || s.Runs[0].Status != "interrupted" {
+		t.Fatal(s)
+	}
+	raw, err := os.ReadFile(r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk state
+	if err := json.Unmarshal(raw, &disk); err != nil || len(disk.Runs) != 1 || disk.Runs[0].ID != last.ID || !disk.Runs[0].DismissOnRead {
+		t.Fatalf("Saved inbox: %s (%v)", raw, err)
 	}
 }
 
