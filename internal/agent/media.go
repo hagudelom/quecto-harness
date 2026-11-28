@@ -99,6 +99,12 @@ func (e *Engine) readableBy(a config.Agent) *readable {
 	return &readable{}
 }
 
+// unsupportedMedia identifies a file type refused for this delivery.
+type unsupportedMedia struct {
+	kind string
+	error
+}
+
 // check refuses files the server is known to reject.
 func (r *readable) check(files []store.Attachment) error {
 	if r.unsure {
@@ -110,9 +116,9 @@ func (r *readable) check(files []store.Attachment) error {
 		}
 		switch {
 		case f.Kind == "document" && !r.features.Documents:
-			return fmt.Errorf("Attach %s: the model server does not read documents", f.Path)
+			return &unsupportedMedia{f.Kind, fmt.Errorf("Attach %s: the model server does not read documents", f.Path)}
 		case f.Kind == "video" && !r.features.Video:
-			return fmt.Errorf("Attach %s: the model does not read video on this server", f.Path)
+			return &unsupportedMedia{f.Kind, fmt.Errorf("Attach %s: the model does not read video on this server", f.Path)}
 		}
 	}
 	return nil

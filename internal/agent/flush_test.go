@@ -1,0 +1,171 @@
+package agent
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
+	"github.com/jesdga95/quecto-harness/internal/store"
+)
+
+func queuedFile(t *testing.T, h *harness, kind, path string, data []byte) store.Attachment {
+	t.Helper()
+	id, size, err := h.engine.files.PutBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.Attachment{Kind: kind, Path: path, File: id, Bytes: size}
+}
+
+func TestFlushSteerKeepsFilesDeliveredDuringProbe(t *testing.T) {
+	for _, state := range []string{"running", "another queue"} {
+		t.Run(state, func(t *testing.T) {
+			h := newHarness(t, "stream_plain.txt")
+			s := h.session(t)
+			asked, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			var probing atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/props" && probing.CompareAndSwap(false, true) {
+					close(asked)
+					<-release
+					h.replay.serveProps(w, "props-model.json")
+					return
+				}
+				http.Redirect(w, r, h.url+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			}))
+			defer server.Close()
+			defer resume()
+			h.setAgent(t, func(a *config.Agent) { a.URL = server.URL })
+			pdf := queuedFile(t, h, "document", "note.pdf", []byte("%PDF-1.7"))
+			s.steer = []Steer{{Text: "Read the note", Attachments: []store.Attachment{pdf}}}
+			s.Named = true
+			releaseChat := h.replay.hold(h.agent.Model)
+			defer releaseChat()
+			done := make(chan struct{})
+			go func() {
+				h.engine.flushSteer(s)
+				close(done)
+			}()
+			select {
+			case <-asked:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the queue did not reach the media probe")
+			}
+			if sent, err := h.engine.Send(s.ID, "Continue", nil); err != nil || sent.Queued {
+				t.Fatalf("competing send = %+v, %v", sent, err)
+			}
+			if state == "another queue" {
+				releaseChat()
+				h.engine.wg.Wait()
+				s.mu.Lock()
+				s.steer = []Steer{{Text: "New report"}}
+				s.mu.Unlock()
+			}
+			resume()
+			<-done
+			if data, err := h.engine.files.Read(pdf.File); err != nil || string(data) != "%PDF-1.7" {
+				t.Fatalf("delivered document = %q, %v", data, err)
+			}
+			if held := s.Steer(); state == "another queue" && (held == nil || held.Text != "New report") {
+				t.Fatal("the old probe discarded the new queue")
+			}
+			if got := h.rec.ofType("error"); len(got) > 0 {
+				t.Fatalf("obsolete probe reported an error: %v", got)
+			}
+			releaseChat()
+			h.engine.wg.Wait()
+		})
+	}
+}
+
+func TestFlushSteerRejectsOnlyUnsupportedMessages(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	s := h.session(t)
+	old := h.addAgent(t, "Previous", h.url, "Beta-30B")
+	if err := h.engine.UseAgent(s.ID, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cfg.RemoveAgent(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	pdf := queuedFile(t, h, "document", "note.pdf", []byte("%PDF-1.7"))
+	image := queuedFile(t, h, "image", "photo.png", onePixelPNG())
+	s.steer = []Steer{
+		{Text: "Report", From: sender{Name: "Worker", Session: "child"}},
+		{Text: "Read this", Attachments: []store.Attachment{pdf}},
+		{Text: "See the picture", Attachments: []store.Attachment{image}},
+		{Text: "Finished", From: sender{Name: "Background process"}},
+	}
+	h.engine.flushSteer(s)
+	h.engine.wg.Wait()
+	doc, err := h.store.Load(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent []store.Entry
+	for _, entry := range doc.Entries {
+		if entry.Kind == "user" {
+			sent = append(sent, entry)
+		}
+	}
+	if doc.Agent != h.agent.ID || len(sent) != 3 || sent[0].FromSession != "child" || sent[0].Content != "Report" ||
+		sent[1].Content != "See the picture" || len(sent[1].Attachments) != 1 || sent[1].Attachments[0].File != image.File ||
+		sent[2].From != "Background process" || sent[2].Content != "Finished" {
+		t.Fatalf("messages on the replacement = %+v", sent)
+	}
+	if _, err := h.engine.files.Read(pdf.File); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected copy still present: %v", err)
+	}
+	if _, err := h.engine.files.Read(image.File); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.rec.ofType("error"); len(got) != 1 || !strings.Contains(got[0].Fields["message"].(string), "note.pdf") {
+		t.Fatalf("refusal = %v", got)
+	}
+}
+
+func TestFlushSteerSaveFailureReleasesQueue(t *testing.T) {
+	h := newHarness(t)
+	s := h.session(t)
+	h.engine.save(s)
+	h.setAgent(t, func(a *config.Agent) { a.Model = "Beta-30B" })
+	file := queuedFile(t, h, "image", "photo.png", onePixelPNG())
+	s.steer = []Steer{{Text: "Look", Attachments: []store.Attachment{file}}}
+
+	path := filepath.Join(h.paths.Sessions, s.ID+".json")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.flushSteer(s)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if s.State() != StateIdle || s.Steer() != nil || len(h.rec.ofType("error")) != 1 || h.replay.Count() != 0 {
+		t.Fatal("a failed save must report the error and release the pending turn")
+	}
+	doc, _, _, _ := s.Snapshot()
+	if len(doc.Entries) == 0 || doc.Entries[len(doc.Entries)-1].Content != h.rec.ofType("error")[0].Fields["message"] {
+		t.Fatal("the queue refresh lost the save error")
+	}
+	if _, err := h.engine.files.Read(file.File); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("undelivered file was kept: %v", err)
+	}
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatalf("delete after the save failure: %v", err)
+	}
+}

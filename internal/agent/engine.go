@@ -637,6 +637,9 @@ func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments
 func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message *Steer) (Sent, error) {
 	changed := s.AgentID != a.ID || s.Model != a.Model
 	if err := e.saveChoiceLocked(s, a); err != nil {
+		if message == nil {
+			e.rejectQueued(s, err)
+		}
 		s.mu.Unlock()
 		return Sent{}, err
 	}
@@ -772,29 +775,49 @@ func (e *Engine) flushSteer(s *Session) {
 	if err := e.lockForWork(s); err != nil {
 		return
 	}
-	if s.state != StateIdle || len(s.steer) == 0 {
-		s.mu.Unlock()
-		return
-	}
-	var files []store.Attachment
-	for _, m := range s.steer {
-		files = append(files, m.Attachments...)
-	}
-	a, note, err := e.deliveryAgentLocked(s, files, false)
-	if err == nil && (s.state != StateIdle || len(s.steer) == 0) {
-		s.mu.Unlock()
-		return
-	}
-	if err == nil {
-		_, err = e.startWithQueue(s, a, note, nil)
-	} else {
-		s.steer = nil
-		s.mu.Unlock()
-		e.dropFiles(files)
-	}
-	if err != nil {
+	for s.state == StateIdle && len(s.steer) > 0 {
+		head := &s.steer[0]
+		var files []store.Attachment
+		for _, m := range s.steer {
+			files = append(files, m.Attachments...)
+		}
+		a, note, err := e.deliveryAgentLocked(s, files, false)
+		// A turn may have taken this batch while the media probe held no lock.
+		if s.state != StateIdle || len(s.steer) == 0 || &s.steer[0] != head {
+			break
+		}
+		if err == nil {
+			if _, err = e.startWithQueue(s, a, note, nil); err != nil {
+				e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": err.Error()}))
+			}
+			return
+		}
+		e.rejectQueued(s, err)
+		e.markLocked(s, false)
 		e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": err.Error()}))
 	}
+	s.mu.Unlock()
+}
+
+// rejectQueued removes messages carrying a refused type, or the entire batch
+// when the turn cannot start. The caller holds the session lock.
+func (e *Engine) rejectQueued(s *Session, err error) {
+	var refusal *unsupportedMedia
+	errors.As(err, &refusal)
+	var kept []Steer
+	for _, m := range s.steer {
+		if refusal != nil && !slices.ContainsFunc(m.Attachments, func(a store.Attachment) bool {
+			return a.Kind == refusal.kind && a.Refused == ""
+		}) {
+			kept = append(kept, m)
+			continue
+		}
+		e.dropFiles(m.Attachments)
+	}
+	s.steer = kept
+	// A browser refetching the queue also needs the reason it changed.
+	s.appendEntry(store.Entry{Kind: "status", Content: err.Error(), Visible: true})
+	e.publish(s.ID, ev("resync", nil))
 }
 
 // steerFields renders a queued message for the browser.
