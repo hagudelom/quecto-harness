@@ -369,7 +369,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, id := range ids {
-		failure, err := s.engine.DeleteWithResult(id, nil)
+		failure, err := s.removeSession(id, nil)
 		switch {
 		case err == nil:
 			removed++
@@ -637,6 +637,9 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts := sess.Breakdown(); parts != nil {
 		body["breakdown"] = parts
+	}
+	if doc.Routine != nil {
+		body["routine"] = doc.Routine
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -927,6 +930,13 @@ func (s *Server) putEffort(w http.ResponseWriter, r *http.Request) {
 // deleteSession removes a session. A body carries kept, deferred and
 // carry_token from the preview the person saw, and the delete answers 409
 // when any of them changed.
+func (s *Server) removeSession(id string, preview *agent.DeletionPreview) (*store.TrashFailure, error) {
+	if err := s.preserveRoutineResult(id); err != nil {
+		return nil, err
+	}
+	return s.engine.DeleteWithResult(id, preview)
+}
+
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !store.ValidID(id) {
@@ -965,7 +975,7 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		}
 		preview = &told
 	}
-	failure, err := s.engine.DeleteWithResult(id, preview)
+	failure, err := s.removeSession(id, preview)
 	var aside *store.AsideMoveError
 	switch {
 	case err == nil:

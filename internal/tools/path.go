@@ -53,6 +53,19 @@ func (r *Runner) resolve(p string) (string, error) {
 	return resolved, nil
 }
 
+// CheckWrite reports whether a write can reach its target before permission is requested.
+func (r *Runner) CheckWrite(path string) error {
+	_, err := r.resolveWrite(path)
+	return err
+}
+
+func (r *Runner) resolveWrite(path string) (string, error) {
+	if r.ProjectWritesOnly {
+		return r.resolveInside(path)
+	}
+	return r.resolve(path)
+}
+
 // resolveInside is resolve for what only the project may be read through,
 // such as the browser's file panel.
 func (r *Runner) resolveInside(p string) (string, error) {
@@ -118,41 +131,39 @@ func (r *Runner) reachable(dir string, walk fenceWalk) bool {
 // inHidden reports whether p, its links already followed, is the state
 // directory or lies inside it. Folders are compared by identity as well as by
 // name, so another casing on a volume that ignores case does not slip by.
-func (r *Runner) inHidden(p string) bool {
-	if r.Hidden == "" {
+func (r *Runner) inHidden(path string) bool {
+	if r.Hidden == "" && r.sessionDir == "" {
 		return false
 	}
-	if config.Within(r.Hidden, p) {
-		return true
-	}
-	prefix, _ := splitExisting(p)
-	for q := prefix; ; q = filepath.Dir(q) {
-		if r.isHidden(q) {
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if r.isHidden(dir) {
 			return true
 		}
-		if filepath.Dir(q) == q {
+		if dir == filepath.Dir(dir) {
 			return false
 		}
 	}
 }
 
-// isHidden reports whether dir is the state directory itself, by name or by
-// identity.
-func (r *Runner) isHidden(dir string) bool {
-	if r.Hidden == "" {
-		return false
+// isHidden also compares directory identities on filesystems that fold case.
+func (r *Runner) isHidden(path string) bool {
+	for _, hidden := range []string{r.Hidden, r.sessionDir} {
+		if hidden == "" {
+			continue
+		}
+		if config.Within(hidden, path) {
+			return true
+		}
+		root, err := os.Stat(hidden)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err == nil && os.SameFile(root, info) {
+			return true
+		}
 	}
-	if config.Within(r.Hidden, dir) {
-		return true
-	}
-	// The identity is read on every check, since the folder can be replaced
-	// during a turn. One that cannot be read holds nothing to reach.
-	id, err := os.Stat(r.Hidden)
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(dir)
-	return err == nil && os.SameFile(info, id)
+	return false
 }
 
 // realPath follows the links in the part of p that exists.
@@ -198,3 +209,6 @@ func (r *Runner) rel(abs string) string {
 	}
 	return abs
 }
+
+// ProjectVisible reports whether the project lies outside the protected state folders.
+func (r *Runner) ProjectVisible() bool { return !r.inHidden(r.Root) }

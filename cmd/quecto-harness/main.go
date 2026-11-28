@@ -202,6 +202,8 @@ func serve(argv []string) error {
 		}
 	}
 
+	stopCalendar := srv.StartRoutines(ctx)
+	defer stopCalendar()
 	httpSrv := &http.Server{Handler: srv.Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
@@ -215,6 +217,7 @@ func serve(argv []string) error {
 	}
 
 	stop()
+	stopCalendar()
 	broker.CancelAll()
 	engine.Wait(3 * time.Second)
 	servers.Close()

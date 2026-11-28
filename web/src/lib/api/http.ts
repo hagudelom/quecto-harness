@@ -1,4 +1,8 @@
 import type {
+  Routine,
+  RoutineDraft,
+  RoutineInbox,
+  RoutineRun,
   Agent,
   AgentPatch,
   UnreadableSession,
@@ -195,6 +199,7 @@ interface WireState {
 }
 
 interface WireSummary {
+  routine?: { mode?: string };
   id?: string;
   project?: string;
   model?: string;
@@ -268,6 +273,7 @@ type WireSent =
   | { queued: false; seq: number; attachments?: WireAttachment[] };
 
 interface WireSnapshot {
+  routine?: { mode?: string };
   id?: string;
   project?: string;
   scratch?: boolean;
@@ -370,11 +376,11 @@ interface WireEvent {
 
 // transport
 
-async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin" };
+async function call<T>(path: string, method = "GET", body?: unknown, headers?: Record<string, string>): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin", headers };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
-    init.headers = { "content-type": "application/json" };
+    init.headers = { ...headers, "content-type": "application/json" };
   }
 
   let res: Response;
@@ -521,8 +527,13 @@ function toStatus(value: string | undefined): TurnStatus {
   return TURN_STATES[value ?? ""] ?? "idle";
 }
 
+function toRoutineMode(value?: string): Session["routineMode"] {
+  return value === "ask" || value === "allowlist" ? value : undefined;
+}
+
 function toSession(s: WireSummary): Session {
   return {
+    routineMode: toRoutineMode(s.routine?.mode),
     id: s.id ?? "",
     project: s.project ?? "",
     model: s.model ?? "",
@@ -1133,6 +1144,7 @@ function toTranscript(snap: WireSnapshot): Transcript {
   const id = snap.id ?? "";
   const known = summaries.get(id);
   const session: Session = {
+    routineMode: toRoutineMode(snap.routine?.mode) ?? known?.routineMode,
     id,
     project: snap.project ?? known?.project ?? "",
     model: snap.model ?? known?.model ?? "",
@@ -1568,6 +1580,36 @@ async function created(body: Record<string, unknown>): Promise<Session> {
 }
 
 class HttpApi implements HarnessApi {
+  previewRoutine(schedule: string, id?: string): Promise<{ next: string; zone: string }> {
+    const query = new URLSearchParams({ schedule });
+    if (id) query.set("id", id);
+    return call(`/routines/preview?${query}`);
+  }
+
+  routineInbox(): Promise<RoutineInbox> {
+    return call("/routines");
+  }
+
+  createRoutine(draft: RoutineDraft): Promise<Routine> {
+    return call("/routines", "POST", draft);
+  }
+
+  updateRoutine(id: string, patch: Partial<RoutineDraft>): Promise<Routine> {
+    return call(`/routines/${encodeURIComponent(id)}`, "PATCH", patch);
+  }
+
+  deleteRoutine(id: string): Promise<void> {
+    return call(`/routines/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  runRoutine(id: string, key: string): Promise<RoutineRun> {
+    return call(`/routines/${encodeURIComponent(id)}/runs`, "POST", undefined, { "Idempotency-Key": key });
+  }
+
+  readRoutineRun(id: string, revision: number): Promise<void> {
+    return call(`/routine-runs/${encodeURIComponent(id)}/read`, "PUT", { revision });
+  }
+
   async trashFailures(): Promise<TrashFailure[]> {
     const result = await call<{ trash_failures?: unknown }>("/storage");
     return retainedFolders(result.trash_failures);

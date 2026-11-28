@@ -234,7 +234,7 @@ func (e *Engine) dispatchPermission(s *Session, owner, project string, t mcp.Off
 			return false
 		}
 		if record != nil && (record.Decision == "auto" || record.Decision == "full") {
-			return e.perms.EvaluateMCP(t.Server, t.Tool, e.cfg.Config().Mode) == perms.ActionAllow
+			return e.perms.EvaluateMCP(t.Server, t.Tool, e.toolPolicy(s, e.cfg.Config().Mode)) == perms.ActionAllow
 		}
 		return true
 	}

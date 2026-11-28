@@ -5584,3 +5584,17 @@
 .detail-back:hover {
   background: var(--surface-2);
 }
+
+.routine-run {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--color-hair);
+  text-align: left;
+  font-size: 13px;
+}
+.routine-run:hover { background: var(--color-panel); }
+.routine-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; }
+.routine-dot.is-unread { background: var(--color-accent); }

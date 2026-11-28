@@ -22,13 +22,14 @@ import (
 // Runner executes the file and shell tools against one project root. Relative
 // paths are resolved against Root; no path may enter Hidden.
 type Runner struct {
-	Root        string
-	Shell       string
-	Timeout     time.Duration
-	MaxTimeout  time.Duration
-	OutputLimit int
-	ReadLimit   int
-	ReadLines   int
+	ProjectWritesOnly bool
+	Root              string
+	Shell             string
+	Timeout           time.Duration
+	MaxTimeout        time.Duration
+	OutputLimit       int
+	ReadLimit         int
+	ReadLines         int
 
 	// Search is the provider web_search reaches, nil where none is configured.
 	// SearchHits, SearchChars and SearchTimeout are its limits, read from the
@@ -46,7 +47,8 @@ type Runner struct {
 	// Hidden is the harness's own state directory, which the file tools do not
 	// reach even when the project contains it: it holds the token and the allowlist.
 	// A bash command is not confined by it.
-	Hidden string
+	Hidden     string
+	sessionDir string
 
 	// Folders are folders outside Root the conversation was given. A path in
 	// one is not outside the project.
@@ -72,6 +74,14 @@ type Runner struct {
 func (r *Runner) Hide(dir string) {
 	if abs, err := filepath.Abs(dir); err == nil {
 		r.Hidden = realPath(abs)
+	}
+}
+
+// HideState protects the session transcripts even when their folder is redirected.
+func (r *Runner) HideState(paths config.Paths) {
+	r.Hide(paths.Home)
+	if abs, err := filepath.Abs(paths.Sessions); err == nil {
+		r.sessionDir = realPath(abs)
 	}
 }
 
@@ -159,9 +169,18 @@ var sameFenceDir = func(a, b string) bool {
 // SpillTo sets the folder cut-off output is saved to. It may not exist yet;
 // the first command that needs it creates it.
 func (r *Runner) SpillTo(dir string) {
-	if abs, err := filepath.Abs(dir); err == nil {
-		r.Spill = realPath(abs)
+	r.Spill = ""
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return
 	}
+	// A session's output cannot redirect its read exception to another state folder.
+	for _, path := range []string{abs, filepath.Dir(abs)} {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return
+		}
+	}
+	r.Spill = realPath(abs)
 }
 
 // Result is what the model is told. Output is already truncated and, for

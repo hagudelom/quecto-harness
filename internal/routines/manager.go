@@ -1,0 +1,758 @@
+package routines
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jesdga95/quecto-harness/internal/config"
+	"github.com/jesdga95/quecto-harness/internal/store"
+)
+
+type Definition struct {
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	Schedule string      `json:"schedule"`
+	Project  string      `json:"project"`
+	Agent    string      `json:"agent,omitempty"`
+	Prompt   string      `json:"prompt"`
+	Mode     config.Mode `json:"mode"`
+	Enabled  bool        `json:"enabled"`
+	Missed   string      `json:"missed"`
+	Anchor   time.Time   `json:"anchor"`
+	Next     *time.Time  `json:"next,omitempty"`
+}
+
+type Edit struct {
+	Name     *string      `json:"name"`
+	Schedule *string      `json:"schedule"`
+	Project  *string      `json:"project"`
+	Agent    *string      `json:"agent"`
+	Prompt   *string      `json:"prompt"`
+	Mode     *config.Mode `json:"mode"`
+	Enabled  *bool        `json:"enabled"`
+	Missed   *string      `json:"missed"`
+}
+
+type Run struct {
+	ID               string     `json:"id"`
+	RoutineID        string     `json:"routineId"`
+	Name             string     `json:"name"`
+	Project          string     `json:"project"`
+	SessionID        string     `json:"sessionId,omitempty"`
+	SessionDeleted   bool       `json:"sessionDeleted,omitempty"`
+	Reserved         string     `json:"reservedSession,omitempty"`
+	Key              string     `json:"idempotencyKey,omitempty"`
+	ScheduledAt      time.Time  `json:"scheduledAt"`
+	FirstScheduledAt *time.Time `json:"firstScheduledAt,omitempty"`
+	SkippedCount     int64      `json:"skippedCount,omitempty"`
+	BlockingRun      string     `json:"blockingRun,omitempty"`
+	StartedAt        time.Time  `json:"startedAt"`
+	FinishedAt       *time.Time `json:"finishedAt,omitempty"`
+	Trigger          string     `json:"trigger"`
+	Status           string     `json:"status"`
+	Detail           string     `json:"detail,omitempty"`
+	Category         string     `json:"category,omitempty"`
+	Revision         int64      `json:"revision"`
+	Seen             int64      `json:"seen"`
+}
+
+func (r Run) active() bool {
+	return r.Status == "running" || r.Status == "waiting_permission" || r.Status == "waiting_answer"
+}
+
+type state struct {
+	Version  int          `json:"version"`
+	Zone     string       `json:"zone"`
+	Routines []Definition `json:"routines"`
+	Runs     []Run        `json:"runs"`
+}
+
+func (s state) clone() state {
+	s.Routines = slices.Clone(s.Routines)
+	s.Runs = slices.Clone(s.Runs)
+	return s
+}
+
+type Snapshot struct {
+	Routines []Definition `json:"routines"`
+	Runs     []Run        `json:"runs"`
+	Zone     string       `json:"zone"`
+	Unread   int          `json:"unread"`
+	Error    string       `json:"error,omitempty"`
+}
+
+type Engine interface {
+	StartRoutine(sessionID, routineID, runID, name, project, agentID, prompt, trigger string, scheduledAt time.Time, mode config.Mode) error
+	RoutineStatus(sessionID string) (status, detail string, exists bool)
+	RoutineOutcome(sessionID string) (finished time.Time, category string)
+}
+
+type Manager struct {
+	mu       sync.Mutex
+	path     string
+	state    state
+	problem  error
+	check    func(Definition) error
+	engine   Engine
+	now      func() time.Time
+	location func() (*time.Location, string)
+	wake     chan struct{}
+	ctx      context.Context
+	// Admission failures can arrive after the reservation is on disk.
+	// Keep them until the result can be saved or the process stops.
+	failures map[string]string
+}
+
+var ErrMissing = errors.New("Routine or execution not found")
+var ErrBusy = errors.New("A routine is still active in this project")
+var ErrClosed = errors.New("The routine calendar is unavailable")
+
+type InputError struct{ error }
+
+func invalid(s string) error { return InputError{errors.New(s)} }
+
+func Open(ctx context.Context, home string, engine Engine, check func(Definition) error) *Manager {
+	m := &Manager{
+		ctx: ctx, path: filepath.Join(home, "routines.json"),
+		engine: engine, check: check,
+		now: time.Now, location: systemZone(),
+		wake: make(chan struct{}, 1), failures: make(map[string]string),
+	}
+	_, zone := m.location()
+	m.state = state{Version: 1, Zone: zone, Routines: []Definition{}, Runs: []Run{}}
+	if !config.DirectoryLocksSupported {
+		m.problem = errors.New("Routines require exclusive state directory locks on this platform")
+		return m
+	}
+	raw, err := os.ReadFile(m.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m
+	}
+	if err == nil {
+		var saved state
+		if err = json.Unmarshal(raw, &saved); err == nil {
+			err = validateState(saved)
+		}
+		if err == nil {
+			m.state = saved
+		}
+	}
+	if err != nil {
+		m.problem = fmt.Errorf("Read routines.json: %w", err)
+		return m
+	}
+	if err = m.refresh(true); err != nil {
+		m.problem = err
+	}
+	return m
+}
+
+func validateState(s state) error {
+	if s.Version != 1 || s.Routines == nil || s.Runs == nil || s.Zone == "" {
+		return errors.New("Invalid calendar format or version")
+	}
+	ids := map[string]bool{}
+	for _, d := range s.Routines {
+		if d.ID == "" || ids[d.ID] || d.Anchor.IsZero() || d.Enabled != (d.Next != nil) || (d.Next != nil && d.Next.IsZero()) {
+			return errors.New("Invalid routine record")
+		}
+		spec, err := validateDefinition(d)
+		if err != nil {
+			return err
+		}
+		if spec.interval == 0 && spec.next(d.Anchor, d.Anchor, time.UTC).IsZero() {
+			return errors.New("The saved schedule has no possible date")
+		}
+		ids[d.ID] = true
+	}
+	ids = map[string]bool{}
+	for _, r := range s.Runs {
+		if r.ID == "" || ids[r.ID] || r.RoutineID == "" || r.Revision < 1 || r.Seen < 0 || r.Seen > r.Revision {
+			return errors.New("Invalid execution record")
+		}
+		switch r.Status {
+		case "running", "waiting_permission", "waiting_answer":
+			if r.Reserved == "" || r.FinishedAt != nil {
+				return errors.New("Invalid active reservation")
+			}
+		case "completed", "failed", "skipped", "interrupted", "stopped":
+			if r.FinishedAt == nil {
+				return errors.New("Missing execution end time")
+			}
+		default:
+			return errors.New("Unknown execution status")
+		}
+		ids[r.ID] = true
+	}
+	return nil
+}
+
+func (m *Manager) ready() error {
+	if m.problem != nil {
+		return fmt.Errorf("%w: %v", ErrClosed, m.problem)
+	}
+	if m.ctx.Err() != nil {
+		return ErrClosed
+	}
+	return nil
+}
+
+func (m *Manager) put(s state) error {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err == nil {
+		err = config.WriteAtomic(m.path, append(raw, '\n'), 0600)
+	}
+	if err == nil {
+		m.state = s
+	}
+	return err
+}
+
+func (m *Manager) Snapshot() Snapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.state.clone()
+	zone, name := m.location()
+	snap := Snapshot{Routines: s.Routines, Runs: s.Runs, Zone: displayZone(name)}
+	for i, d := range snap.Routines {
+		snap.Routines[i].Next = localTime(d.Next, zone)
+	}
+	slices.Reverse(snap.Runs)
+	for i, r := range snap.Runs {
+		snap.Runs[i].ScheduledAt = r.ScheduledAt.In(zone)
+		snap.Runs[i].StartedAt = r.StartedAt.In(zone)
+		snap.Runs[i].FinishedAt = localTime(r.FinishedAt, zone)
+		snap.Runs[i].FirstScheduledAt = localTime(r.FirstScheduledAt, zone)
+		snap.Runs[i].Key = ""
+		snap.Runs[i].Reserved = ""
+		if r.Seen < r.Revision {
+			snap.Unread++
+		}
+	}
+	if m.problem != nil {
+		snap.Error = m.problem.Error()
+	}
+	return snap
+}
+
+func validateDefinition(d Definition) (schedule, error) {
+	if d.Name == "" || strings.TrimSpace(d.Prompt) == "" || d.Project == "" {
+		return schedule{}, invalid("Enter a name, project and prompt")
+	}
+	if d.Mode != config.ModeAsk && d.Mode != config.ModeAllowlist {
+		return schedule{}, invalid("Choose ask or allowlist for the routine permissions")
+	}
+	if d.Missed != "run_once" && d.Missed != "skip" {
+		return schedule{}, invalid("Choose run_once or skip for missed runs")
+	}
+	spec, err := parseSchedule(d.Schedule)
+	if err != nil {
+		return schedule{}, InputError{err}
+	}
+	return spec, nil
+}
+
+func (m *Manager) signal() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+func routineIndex(s state, id string) int {
+	return slices.IndexFunc(s.Routines, func(d Definition) bool { return d.ID == id })
+}
+
+// Preview uses the same interval anchor as an unchanged, enabled definition.
+func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
+	spec, err := parseSchedule(strings.TrimSpace(expression))
+	if err != nil {
+		return time.Time{}, "", InputError{err}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err = m.ready(); err != nil {
+		return time.Time{}, "", err
+	}
+	now := m.now().UTC()
+	anchor := now
+	if id != "" {
+		idx := routineIndex(m.state, id)
+		if idx < 0 {
+			return time.Time{}, "", ErrMissing
+		}
+		d := m.state.Routines[idx]
+		if d.Enabled && d.Schedule == strings.TrimSpace(expression) {
+			anchor = d.Anchor
+		}
+	}
+	zone, name := m.location()
+	at := spec.next(now, anchor, zone)
+	if at.IsZero() {
+		return at, name, invalid("The schedule has no possible date")
+	}
+	return at.In(zone), displayZone(name), nil
+}
+
+func (m *Manager) Edit(id string, p Edit) (Definition, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ready(); err != nil {
+		return Definition{}, err
+	}
+	now := m.now().UTC()
+	d := Definition{ID: store.NewID(), Mode: config.ModeAsk, Enabled: true, Missed: "run_once", Anchor: now}
+	idx := routineIndex(m.state, id)
+	if id != "" {
+		if idx < 0 {
+			return Definition{}, ErrMissing
+		}
+		d = m.state.Routines[idx]
+	}
+	old := d
+	if p.Name != nil {
+		d.Name = strings.TrimSpace(*p.Name)
+	}
+	if p.Project != nil {
+		d.Project = *p.Project
+	}
+	if p.Agent != nil {
+		d.Agent = *p.Agent
+	}
+	if p.Prompt != nil {
+		d.Prompt = *p.Prompt
+	}
+	if p.Missed != nil {
+		d.Missed = *p.Missed
+	}
+	if p.Mode != nil {
+		d.Mode = *p.Mode
+	}
+	if p.Schedule != nil {
+		d.Schedule = strings.TrimSpace(*p.Schedule)
+	}
+	if p.Enabled != nil {
+		d.Enabled = *p.Enabled
+	}
+	spec, err := validateDefinition(d)
+	if err != nil {
+		return Definition{}, err
+	}
+	// Pausing a definition must still work after its folder disappears.
+	if id == "" || d.Enabled || d.Project != old.Project || d.Agent != old.Agent {
+		if err = m.check(d); err != nil {
+			return Definition{}, InputError{err}
+		}
+	}
+	if id == "" || d.Schedule != old.Schedule || d.Enabled != old.Enabled {
+		zone, _ := m.location()
+		d.Anchor = now
+		next := spec.next(now, d.Anchor, zone).UTC()
+		if next.IsZero() {
+			return Definition{}, invalid("The schedule has no possible date")
+		}
+		d.Next = nil
+		if d.Enabled {
+			d.Next = &next
+		}
+	}
+	s := m.state.clone()
+	if idx < 0 {
+		s.Routines = append(s.Routines, d)
+	} else {
+		s.Routines[idx] = d
+	}
+	if err = m.put(s); err != nil {
+		return Definition{}, err
+	}
+	m.signal()
+	return d, nil
+}
+
+func (m *Manager) Delete(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ready(); err != nil {
+		return err
+	}
+	s := m.state.clone()
+	idx := routineIndex(s, id)
+	if idx < 0 {
+		return ErrMissing
+	}
+	s.Routines = slices.Delete(s.Routines, idx, idx+1)
+	err := m.put(s)
+	m.signal()
+	return err
+}
+
+func (m *Manager) Read(id string, rev int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ready(); err != nil {
+		return err
+	}
+	for i, r := range m.state.Runs {
+		if r.ID != id {
+			continue
+		}
+		if rev <= 0 || rev > r.Revision {
+			return invalid("Choose a displayed execution revision")
+		}
+		if r.Seen >= rev {
+			return nil
+		}
+		s := m.state.clone()
+		s.Runs[i].Seen = rev
+		return m.put(s)
+	}
+	return ErrMissing
+}
+
+// Contains compares directory ancestry and accounts for names that refer to the
+// same directory on a case-insensitive filesystem.
+func Contains(a, b string) bool {
+	relative, err := filepath.Rel(a, b)
+	if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return true
+	}
+	root, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	for dir := b; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil && os.SameFile(root, info) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
+func conflict(s state, d Definition) (Run, bool) {
+	for _, r := range s.Runs {
+		if r.active() && (r.RoutineID == d.ID || Contains(r.Project, d.Project) || Contains(d.Project, r.Project)) {
+			return r, true
+		}
+	}
+	return Run{}, false
+}
+
+// BeforeSessionDelete records the original turn's result while its transcript
+// still exists. An active reservation keeps the session until the turn ends.
+func (m *Manager) BeforeSessionDelete(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, r := range m.state.Runs {
+		if !r.active() || r.Reserved != id {
+			continue
+		}
+		if err := m.refresh(false); err != nil {
+			return err
+		}
+		if m.state.Runs[i].active() {
+			return ErrBusy
+		}
+		break
+	}
+	return nil
+}
+
+func (m *Manager) Manual(id, key string) (Run, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ready(); err != nil {
+		return Run{}, err
+	}
+	if len(key) > 256 || strings.TrimSpace(key) == "" {
+		return Run{}, invalid("Supply an Idempotency-Key for this run")
+	}
+	for _, r := range m.state.Runs {
+		if r.RoutineID == id && r.Key == key {
+			return r, nil
+		}
+	}
+	index := routineIndex(m.state, id)
+	if index < 0 {
+		return Run{}, ErrMissing
+	}
+	if err := m.refresh(false); err != nil {
+		return Run{}, err
+	}
+	d := m.state.Routines[index]
+	if r, busy := conflict(m.state, d); busy {
+		return r, ErrBusy
+	}
+	now := m.now().UTC()
+	run, err := m.reserve(m.state.clone(), d, key, "manual", now, now)
+	m.signal()
+	return run, err
+}
+
+func (m *Manager) reserve(s state, d Definition, key, trigger string, due, now time.Time) (Run, error) {
+	run := Run{
+		ID: store.NewID(), RoutineID: d.ID, Name: d.Name, Project: d.Project,
+		ScheduledAt: due, StartedAt: now, Trigger: trigger, Status: "running",
+		Revision: 1, Seen: 1, Key: key,
+	}
+	run.Reserved = store.NewID()
+	if trigger == "recovered" {
+		run.Seen = 0
+	}
+	s.Runs = append(s.Runs, run)
+	if err := m.put(s); err != nil {
+		return Run{}, err
+	}
+	err := m.check(d)
+	if err == nil {
+		err = m.engine.StartRoutine(run.Reserved, d.ID, run.ID, d.Name, d.Project, d.Agent, d.Prompt, trigger, due, d.Mode)
+	}
+	if err != nil {
+		m.failures[run.ID] = err.Error()
+	}
+	if err = m.refresh(false); err != nil {
+		return run, err
+	}
+	return m.state.Runs[len(s.Runs)-1], nil
+}
+
+func (m *Manager) refresh(recovering bool) error {
+	var updated state
+	now := m.now().UTC()
+	for i, r := range m.state.Runs {
+		if !r.active() {
+			continue
+		}
+		status, detail, exists := m.engine.RoutineStatus(r.Reserved)
+		if msg, failed := m.failures[r.ID]; failed {
+			status, detail = "failed", msg
+		} else if recovering && (status == "" || status == "running" || status == "waiting_permission" || status == "waiting_answer") {
+			status, detail = "interrupted", "The server stopped before the execution finished"
+		} else if status == "" {
+			status, detail = "interrupted", "The execution session is unavailable"
+		}
+		session := r.SessionID
+		if exists {
+			session = r.Reserved
+		}
+		if status == r.Status && detail == r.Detail && session == r.SessionID {
+			continue
+		}
+		if updated.Version == 0 {
+			updated = m.state.clone()
+		}
+		if status != r.Status || detail != r.Detail {
+			r.Revision++
+		}
+		r.Status, r.Detail, r.SessionID = status, detail, session
+		if !r.active() {
+			finished, category := m.engine.RoutineOutcome(r.Reserved)
+			if finished.IsZero() {
+				finished = now
+			}
+			if status == "failed" && category == "" {
+				category = "admission"
+			}
+			r.FinishedAt, r.Category = &finished, category
+		}
+		updated.Runs[i] = r
+	}
+	if updated.Version == 0 {
+		return nil
+	}
+	if err := m.put(updated); err != nil {
+		return err
+	}
+	for id := range m.failures {
+		delete(m.failures, id)
+	}
+	return nil
+}
+
+// Consecutive omissions for the same reason share one history entry. The
+// range stays useful even if downtime spans too many cron dates to enumerate.
+func recordSkipped(s *state, d Definition, spec schedule, first, last, now time.Time, reason, blocking string) {
+	count := int64(0)
+	if first.Equal(last) {
+		count = 1
+	} else if spec.interval != 0 {
+		count = int64(last.Sub(first)/spec.interval) + 1
+	}
+	for i := len(s.Runs) - 1; i >= 0; i-- {
+		r := &s.Runs[i]
+		if r.RoutineID != d.ID {
+			continue
+		}
+		if r.Status != "skipped" || r.Detail != reason || r.BlockingRun != blocking || r.Project != d.Project || r.Name != d.Name {
+			break
+		}
+		r.ScheduledAt = last
+		r.FinishedAt = &now
+		r.Revision++
+		if r.SkippedCount != 0 && count != 0 {
+			r.SkippedCount += count
+		} else {
+			r.SkippedCount = 0
+		}
+		newest := *r
+		copy(s.Runs[i:], s.Runs[i+1:])
+		s.Runs[len(s.Runs)-1] = newest
+		return
+	}
+	s.Runs = append(s.Runs, Run{
+		ID: store.NewID(), RoutineID: d.ID, Name: d.Name, Project: d.Project,
+		Trigger: "scheduled", Status: "skipped", Detail: reason, BlockingRun: blocking,
+		FirstScheduledAt: &first, ScheduledAt: last, StartedAt: now, FinishedAt: &now,
+		SkippedCount: count, Revision: 1,
+	})
+}
+
+func (m *Manager) tick() (time.Duration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ready(); err != nil {
+		return time.Minute, err
+	}
+	if err := m.refresh(false); err != nil {
+		return time.Second, err
+	}
+	now := m.now().UTC()
+	zone, name := m.location()
+	if name != m.state.Zone {
+		s := m.state.clone()
+		s.Zone = name
+		for i, d := range s.Routines {
+			spec, _ := parseSchedule(d.Schedule)
+			if d.Enabled && spec.interval == 0 {
+				next := spec.next(now, d.Anchor, zone).UTC()
+				s.Routines[i].Next = &next
+			}
+		}
+		if err := m.put(s); err != nil {
+			return time.Second, err
+		}
+	}
+	type dueRoutine struct {
+		index int
+		spec  schedule
+		at    time.Time
+	}
+	var due []dueRoutine
+	for i, d := range m.state.Routines {
+		if d.Next == nil || d.Next.After(now) {
+			continue
+		}
+		spec, _ := parseSchedule(d.Schedule)
+		at := spec.latest(now, d.Anchor, zone).UTC()
+		if at.Before(*d.Next) {
+			at = *d.Next
+		}
+		due = append(due, dueRoutine{i, spec, at})
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].at.Equal(due[j].at) {
+			return m.state.Routines[due[i].index].ID < m.state.Routines[due[j].index].ID
+		}
+		return due[i].at.Before(due[j].at)
+	})
+	// Keep simultaneous claims until this pass ends, even if a fast turn
+	// finishes before the next routine is admitted.
+	var claims state
+	for _, item := range due {
+		if m.ctx.Err() != nil {
+			return time.Minute, ErrClosed
+		}
+		d := m.state.Routines[item.index]
+		s := m.state.clone()
+		first, at := *d.Next, item.at
+		next := item.spec.next(now, d.Anchor, zone).UTC()
+		s.Routines[item.index].Next = &next
+		trigger, reason, blocking := "scheduled", "", ""
+		if !at.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) {
+			switch {
+			case d.Missed == "skip":
+				reason = "Missed while the server was unavailable"
+			case now.Sub(at) > 168*time.Hour:
+				reason = "Missed more than seven days ago"
+			default:
+				trigger = "recovered"
+			}
+		}
+		active, busy := conflict(s, d)
+		if !busy {
+			active, busy = conflict(claims, d)
+		}
+		if busy {
+			reason = "Overlaps an active execution"
+			blocking = active.ID
+		}
+		if reason != "" {
+			recordSkipped(&s, d, item.spec, first, at, now, reason, blocking)
+			if err := m.put(s); err != nil {
+				return time.Second, err
+			}
+			continue
+		}
+		if first.Before(at) {
+			previous := item.spec.latest(at.Add(-time.Nanosecond), d.Anchor, zone).UTC()
+			recordSkipped(&s, d, item.spec, first, previous, now, "Superseded by a more recent occurrence", "")
+		}
+		run, err := m.reserve(s, d, "", trigger, at, now)
+		if err != nil {
+			return time.Second, err
+		}
+		run.Status = "running"
+		claims.Runs = append(claims.Runs, run)
+	}
+	delay := time.Minute
+	for _, r := range m.state.Runs {
+		if r.active() {
+			delay = time.Second
+			break
+		}
+	}
+	for _, d := range m.state.Routines {
+		if d.Next != nil {
+			delay = min(delay, d.Next.Sub(m.now()))
+		}
+	}
+	return max(time.Millisecond, delay), nil
+}
+
+// WaitAdmissions joins a manual request that began before cancellation.
+func (m *Manager) WaitAdmissions() {
+	m.mu.Lock()
+	m.mu.Unlock()
+}
+
+func (m *Manager) Serve() {
+	if m.problem != nil {
+		return
+	}
+	for m.ctx.Err() == nil {
+		delay, err := m.tick()
+		if err != nil && m.ctx.Err() == nil {
+			log.Printf("Update routine calendar: %v", err)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-m.ctx.Done():
+			timer.Stop()
+			return
+		case <-m.wake:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}

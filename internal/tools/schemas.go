@@ -17,6 +17,7 @@ var schemas = buildSchemas()
 // Offer says which tools belong in this turn's request, which of them the
 // harness toolset offers at all, and which of those the session's mode lets run.
 type Offer struct {
+	FixedProject  bool
 	Set           config.Toolset
 	Mode          config.WorkMode
 	Ask           bool
@@ -123,6 +124,9 @@ func InSet(set config.Toolset, name string) bool {
 }
 
 func (o Offer) InSet(name string) bool {
+	if o.FixedProject && (name == "change_directory" || name == "request_directory") {
+		return false
+	}
 	return InSet(o.Set, name) && (name != "remember" || o.Ask) && (o.MCPConfigured || !slices.Contains(catalogTools, name))
 }
 

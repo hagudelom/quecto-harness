@@ -984,11 +984,14 @@ func (e *Engine) Stop(id string) (State, error) {
 	s.mu.Lock()
 	cancel := s.cancel
 	state := s.state
+	if s.routineTurn && e.ctx.Err() == nil {
+		s.routineStopped = true
+	}
 	s.mu.Unlock()
 	if state == StateIdle || cancel == nil {
 		return StateIdle, nil
 	}
-	if state == StateCompacting {
+	if state == StateCompacting && s.routine == nil {
 		return state, ErrCompacting
 	}
 	cancel()
@@ -1673,6 +1676,11 @@ func (e *Engine) fail(s *Session, err error, clock turnClock) {
 	if kind == "" {
 		kind = "internal"
 	}
+	s.mu.Lock()
+	if s.routineTurn {
+		s.routineDetail, s.routineCategory = err.Error(), kind
+	}
+	s.mu.Unlock()
 	e.setState(s, StateFailed)
 	e.publish(s.ID, ev("error", map[string]any{"kind": kind, "message": err.Error()}))
 	e.endTurn(s, StateIdle, "error", 0, clock)
@@ -1756,9 +1764,10 @@ func (e *Engine) finish(s *Session, next State, finishReason string, iterations 
 	// A move change_directory asked for happens once the turn is over, and
 	// before a new message can start another.
 	e.applyMove(s)
-	// The steps of the turn were written without a flush. The file reaches
-	// the disk before the session reads as idle.
-	e.save(s)
+	// The terminal marker and transcript reach disk before the root is released.
+	if !e.finishRoutine(s, finishReason) {
+		e.save(s)
+	}
 	s.mu.Lock()
 	s.state = next
 	s.turnAgent = nil
@@ -1818,7 +1827,8 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 	s.mu.Lock()
 	runner.Folders = slices.Clone(s.Folders)
 	s.mu.Unlock()
-	runner.Hide(e.cfg.Paths().Home)
+	runner.HideState(e.cfg.Paths())
+	runner.ProjectWritesOnly = s.routine != nil
 	runner.FenceOff(e.Fence(s))
 	runner.Seen = s.seen
 	runner.SpillTo(e.store.SpillDir(s.ID))
@@ -2062,6 +2072,14 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 				if call.Function.Name == "subagent" {
 					e.prelaunch(s, res.ToolCalls, i)
 				}
+			}
+			if s.routine != nil && record.Decision == "auto" && !e.autoAllow(s, runner, e.toolPolicy(s, cfg.Mode), concrete.offered, record) {
+				decision, stopped = e.decide(ctx, s, cfg, a, runner, concrete, record)
+				if stopped {
+					e.stopWith(s, call, record, clock)
+					return
+				}
+				e.setState(s, StateExecuting)
 			}
 			began := time.Now()
 			result := e.runTool(ctx, s, runner, concrete, decision, b.offer.Mode, a.ID, record)
@@ -2449,7 +2467,10 @@ func (e *Engine) autoAllow(s *Session, runner *tools.Runner, mode config.Mode, t
 // decide applies the policy and reports whether the session stopped while waiting for a card.
 func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a config.Agent, runner *tools.Runner, call resolvedCall, record *store.PermissionRecord) (perms.Decision, bool) {
 	tool, command, path := record.Tool, record.Command, record.Path
-	policy := cfg.Mode
+	if d, refused := routineRefusal(s, runner, call.ToolCall, record); refused {
+		return d, false
+	}
+	policy := e.toolPolicy(s, cfg.Mode)
 	if tool == "change_directory" || tool == "request_directory" {
 		req, ask, refused := e.directoryRequest(s, call.ToolCall, policy)
 		if refused != nil {
@@ -2577,6 +2598,9 @@ type readCall struct {
 
 // readRun binds each consecutive read to its own definition and permission.
 func (e *Engine) readRun(ctx context.Context, s *Session, cfg config.Config, offer tools.Offer, runner *tools.Runner, calls []llm.ToolCall) []readCall {
+	if s.routine != nil {
+		return nil
+	}
 	if len(calls) < 2 {
 		return nil
 	}
@@ -2765,6 +2789,9 @@ func (e *Engine) runBash(ctx context.Context, s *Session, runner *tools.Runner, 
 	if err := tools.DecodeArgs("bash", raw, &args); err != nil {
 		return tools.Result{}, err
 	}
+	if args.Background && s.routine != nil {
+		return tools.Result{}, errors.New("Routine commands must finish in the foreground")
+	}
 	if !args.Background {
 		return e.watchBash(ctx, s, runner, call, args, runner.ShellTimeout(raw))
 	}
@@ -2814,7 +2841,7 @@ func (e *Engine) watchBash(ctx context.Context, s *Session, runner *tools.Runner
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	var after <-chan time.Time
-	if wait := runner.BackgroundAfter; wait > 0 && wait < timeout {
+	if wait := runner.BackgroundAfter; s.routine == nil && wait > 0 && wait < timeout {
 		t := time.NewTimer(wait)
 		defer t.Stop()
 		after = t.C
@@ -2868,6 +2895,10 @@ func (e *Engine) ShellAction(id, callID, action string) error {
 		return err
 	}
 	s.mu.Lock()
+	if s.routine != nil && action == shellBackground {
+		s.mu.Unlock()
+		return errors.New("Routine commands must finish in the foreground")
+	}
 	actions := s.shells[callID]
 	s.mu.Unlock()
 	if actions == nil {
