@@ -186,7 +186,7 @@ func TestARepositoryKeptInTheStateIsRefused(t *testing.T) {
 // would run in overlaps the state folder, before anything starts.
 func TestTheMCPProbeRefusesAnOverlappingProject(t *testing.T) {
 	f := newFixture(t)
-	m := mcp.NewManager(filepath.Join(f.cfg.Paths().Home, "mcp"), "", "test")
+	m := mcp.NewManager(filepath.Join(f.cfg.Paths().Home, "mcp"), "", "test", testToken)
 	f.engine.SetMCP(m)
 	t.Cleanup(m.Close)
 	home := f.cfg.Paths().Home

@@ -717,8 +717,7 @@ func (s *Session) systemMessage(a config.Agent, osName, date string, b brief) ll
 		Rules: b.rules, RulesName: b.rulesName,
 		Instructions: a.Instructions,
 		Tools:        names,
-		NotAllTools:  len(names) < tools.AllCount(),
-		MCPServers:   b.offer.MCPServers(),
+		NotAllTools:  len(names) < b.offer.AllCount(),
 		Scratch:      b.scratch,
 		Recent:       b.recent,
 		Moved:        b.moved,
@@ -763,12 +762,15 @@ func (s *Session) contextMessagesUntil(a config.Agent, osName, date string, b br
 		}
 		content := prompts.Compaction(prompts.CompactionVars{
 			Summary: e.Content, Todos: todos, Carry: carry, LastUser: last, Kept: kept})
-		msgs = append(msgs, llm.Message{Role: "user", Content: prompts.MemoryPrefix(e.Memory) + content})
+		msgs = append(msgs, llm.Message{Role: "user", Content: prompts.MemoryPrefix(e.Memory) + joinMessages(catalogText(e), content)})
 	}
 	for i := 0; i < end; i++ {
 		e := s.Entries[i]
 		if !e.InContext {
 			continue
+		}
+		if i < summary {
+			e.Catalog = nil
 		}
 		switch e.Kind {
 		case "user":
@@ -795,7 +797,7 @@ func (s *Session) contextMessagesUntil(a config.Agent, osName, date string, b br
 			}
 			msgs = append(msgs, llm.Message{Role: "assistant", Content: e.Content,
 				ReasoningContent: reasoning, ToolCalls: e.ToolCalls})
-			msgs = append(msgs, repairToolResults(s.Entries, i, e.ToolCalls, images)...)
+			msgs = append(msgs, repairToolResults(s.Entries[:end], i, e.ToolCalls, images, summary)...)
 		case "tool":
 			// Tool results are emitted beside their assistant, so a tool
 			// message that lost its assistant is dropped rather than sent.
@@ -887,7 +889,7 @@ func userMessage(e store.Entry, images map[string]llm.Part, rules string, featur
 	if rules != "" {
 		text = rules + "\n\n" + text
 	}
-	text = prompts.MemoryPrefix(e.Memory) + text
+	text = prompts.MemoryPrefix(e.Memory) + joinMessages(catalogText(e), text)
 	return withAttachments(text, e.Attachments, images, features)
 }
 
@@ -939,14 +941,18 @@ func withText(text string, parts []llm.Part) []llm.Part {
 
 // repairToolResults returns one tool message per call, synthesising the ones
 // a crash left unanswered so the history stays valid.
-func repairToolResults(entries []store.Entry, at int, calls []llm.ToolCall, images map[string]llm.Part) []llm.Message {
+func repairToolResults(entries []store.Entry, at int, calls []llm.ToolCall, images map[string]llm.Part, summary int) []llm.Message {
 	answered := map[string]store.Entry{}
 	for j := at + 1; j < len(entries); j++ {
 		if entries[j].Kind == "assistant" {
 			break
 		}
 		if entries[j].Kind == "tool" && entries[j].InContext {
-			answered[entries[j].ToolCallID] = entries[j]
+			entry := entries[j]
+			if j < summary {
+				entry.Catalog = nil
+			}
+			answered[entry.ToolCallID] = entry
 		}
 	}
 	out := make([]llm.Message, 0, len(calls))
@@ -981,6 +987,12 @@ func toolMessage(id string, e store.Entry, images map[string]llm.Part) llm.Messa
 	}
 	if len(parts) > 0 {
 		m.Parts = withText(e.Content, parts)
+	}
+	if signal := catalogText(e); signal != "" {
+		m.Content = joinMessages(m.Content, signal)
+		if len(m.Parts) > 0 {
+			m.Parts = append(m.Parts, llm.TextPart(signal))
+		}
 	}
 	return m
 }

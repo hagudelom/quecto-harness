@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/llm"
@@ -16,46 +17,13 @@ var schemas = buildSchemas()
 // Offer says which tools belong in this turn's request, which of them the
 // harness toolset offers at all, and which of those the session's mode lets run.
 type Offer struct {
-	Set     config.Toolset
-	Mode    config.WorkMode
-	Ask     bool
-	Agents  bool
-	Message bool
-	Search  bool
-	// MCP are the tools MCP servers offer this turn, in the order sent. They
-	// follow the built-in tools and only the full toolset carries them.
-	MCP []mcp.Offered
-}
-
-// MCPTool finds an MCP tool this turn offers by the name it is sent under.
-func (o Offer) MCPTool(name string) (mcp.Offered, bool) {
-	for _, t := range o.MCP {
-		if t.Wire == name {
-			return t, true
-		}
-	}
-	return mcp.Offered{}, false
-}
-
-// MCPServers names the servers whose tools this turn offers, each once, in
-// the order sent.
-func (o Offer) MCPServers() []string {
-	var out []string
-	for _, t := range o.MCP {
-		if len(out) == 0 || out[len(out)-1] != t.Server {
-			out = append(out, t.Server)
-		}
-	}
-	return out
-}
-
-// Knows reports whether a tool is one the harness has or one an MCP server
-// offers this turn.
-func (o Offer) Knows(name string) bool {
-	if _, ok := o.MCPTool(name); ok {
-		return true
-	}
-	return Known(name)
+	Set           config.Toolset
+	Mode          config.WorkMode
+	Ask           bool
+	Agents        bool
+	Message       bool
+	Search        bool
+	MCPConfigured bool
 }
 
 // modeTools is the fixed list each mode may run. Plan holds no tool that
@@ -64,10 +32,10 @@ func (o Offer) Knows(name string) bool {
 // same tools, so a mode switch leaves the head of the prompt as it was; a
 // call outside the mode's list is answered, not run.
 var modeTools = map[config.WorkMode][]string{
-	config.WorkPlan: {"read", "read_image", "grep", "web_search", "remember", "ask_user_question",
+	config.WorkPlan: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "remember", "ask_user_question",
 		"subagent", "send_message", "write_plan", "exit_plan_mode", "bash", "processes",
 		"request_directory"},
-	config.WorkExecute: {"read", "read_image", "grep", "web_search", "write", "edit",
+	config.WorkExecute: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit",
 		"remember", "todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 }
@@ -75,35 +43,25 @@ var modeTools = map[config.WorkMode][]string{
 // setTools is the fixed list each harness toolset offers. A set outside it is
 // a call that is answered rather than run, whatever the mode.
 var setTools = map[config.Toolset][]string{
-	config.ToolsetFull: {"read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
+	config.ToolsetFull: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 	config.ToolsetMinimal: {"read", "write", "edit", "bash", "processes"},
 }
 
 // Schemas returns the tool definitions in the order the model sees them,
-// without the ones this turn does not offer. MCP tools come last, each
-// schema as its server listed it.
+// without the ones this turn does not offer.
 func Schemas(o Offer) []llm.Tool {
-	out := make([]llm.Tool, 0, len(schemas)+len(o.MCP))
+	out := make([]llm.Tool, 0, len(schemas))
 	for _, t := range schemas {
 		if o.Sends(t.Function.Name) {
 			out = append(out, t)
 		}
 	}
-	if !o.InSet(mcp.WirePrefix) {
-		return out
-	}
-	for _, t := range o.MCP {
-		out = append(out, llm.Tool{Type: "function", Function: llm.FunctionSpec{
-			Name: t.Wire, Description: t.Description, Parameters: t.Schema,
-		}})
-	}
 	return out
 }
 
-// Names lists the built-in tools Schemas returns, in the same order. MCP
-// tools are named by their servers instead.
+// Names lists the tools Schemas returns in the same order.
 func Names(o Offer) []string {
 	var out []string
 	for _, t := range schemas {
@@ -114,10 +72,15 @@ func Names(o Offer) []string {
 	return out
 }
 
-// AllCount is the number of tools the harness knows, which is the ceiling a
-// turn's list can reach. A list short of it means the rules or the history
-// may name a tool the model cannot reach.
-func AllCount() int { return len(schemas) }
+var catalogTools = []string{"tool_search", "tool_call"}
+
+// AllCount is the number of tools available before toolset and session restrictions.
+func (o Offer) AllCount() int {
+	if o.MCPConfigured {
+		return len(schemas)
+	}
+	return len(schemas) - len(catalogTools)
+}
 
 // Known reports whether a tool of that name exists in any mode.
 func Known(name string) bool {
@@ -130,16 +93,8 @@ func Known(name string) bool {
 }
 
 // InMode reports whether the offer's mode runs a tool, whatever the session is
-// offered. A call to a tool outside it is answered and not run. Plan mode runs
-// an MCP tool only when the user marked its server read only.
+// offered.
 func (o Offer) InMode(name string) bool {
-	if mcp.IsWire(name) {
-		if o.Mode != config.WorkPlan {
-			return true
-		}
-		t, ok := o.MCPTool(name)
-		return ok && t.ReadOnly
-	}
 	for _, n := range modeTools[o.Mode] {
 		if n == name {
 			return true
@@ -167,7 +122,9 @@ func InSet(set config.Toolset, name string) bool {
 	return false
 }
 
-func (o Offer) InSet(name string) bool { return InSet(o.Set, name) && (name != "remember" || o.Ask) }
+func (o Offer) InSet(name string) bool {
+	return InSet(o.Set, name) && (name != "remember" || o.Ask) && (o.MCPConfigured || !slices.Contains(catalogTools, name))
+}
 
 // Sends reports whether a tool is in this turn's request, which depends on
 // what the harness offers and what the session is offered, and not on its mode.
@@ -460,6 +417,14 @@ func buildSchemas() []llm.Tool {
 				"properties":           map[string]any{},
 				"additionalProperties": false,
 			}),
+		}},
+		{Type: "function", Function: llm.FunctionSpec{
+			Name: "tool_search", Description: prompts.ToolSearch(),
+			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		}},
+		{Type: "function", OpenArguments: true, Function: llm.FunctionSpec{
+			Name: "tool_call", Description: prompts.ToolCall(),
+			Parameters: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":true}},"required":["name","arguments"],"additionalProperties":false}`),
 		}},
 	}
 }

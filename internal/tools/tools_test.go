@@ -563,10 +563,10 @@ func TestLooksBinary(t *testing.T) {
 }
 
 func TestSchemasMatchTheDescriptions(t *testing.T) {
-	s := Schemas(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true})
+	s := Schemas(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true, MCPConfigured: true})
 	names := []string{"read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash",
-		"change_directory", "request_directory", "processes"}
+		"change_directory", "request_directory", "processes", "tool_search", "tool_call"}
 	if len(s) != len(names) {
 		t.Fatalf("got %d schemas, want %d", len(s), len(names))
 	}

@@ -1825,7 +1825,6 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 	if e.mcp != nil {
 		runner.MCP = e.mcp
 	}
-	runner.MCPTools = mcpTable(b.offer)
 	// The provider and the offer both read the same config, so a tool that is
 	// sent and a tool that is built cannot disagree within the turn. A
 	// provider that fails to build leaves Search nil, and the tool answers
@@ -1886,6 +1885,9 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 		}
 
 		e.setState(s, StateStreaming)
+		if e.refreshCatalog(ctx, s, b.offer) {
+			e.saveSoon(s)
+		}
 		msgs := e.messages(s, a, b)
 		s.mu.Lock()
 		req := llm.ChatRequest{
@@ -2009,10 +2011,10 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 			call := res.ToolCalls[i]
 			// Calls that only read and need no card, made one after another,
 			// run at the same time.
-			if records := e.readRun(s, cfg, b.offer, runner, res.ToolCalls[i:]); len(records) > 1 {
-				run := len(records)
+			if batch := e.readRun(ctx, s, cfg, b.offer, runner, res.ToolCalls[i:]); len(batch) > 1 {
+				run := len(batch)
 				calls += run
-				e.runReads(ctx, s, runner, res.ToolCalls[i:i+run], records, i, &seen, b.offer, &clock)
+				e.runReads(ctx, s, a, runner, res.ToolCalls[i:i+run], batch, i, &seen, b.offer, &clock)
 				i += run - 1
 				if ctx.Err() != nil {
 					e.markStopped(s, clock, nil)
@@ -2024,13 +2026,20 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 			// A tool the mode does not run or the toolset does not offer is
 			// answered here; a tool withheld from this session alone reaches
 			// its own tool, which says why it is not taken.
-			record, err := permissionRecord(call)
 			var rejected store.Entry
-			if b.offer.Knows(call.Function.Name) &&
-				(!b.offer.InMode(call.Function.Name) || !b.offer.InSet(call.Function.Name)) {
+			var concrete resolvedCall
+			var record *store.PermissionRecord
+			if tools.Known(call.Function.Name) && (!b.offer.InMode(call.Function.Name) || !b.offer.InSet(call.Function.Name)) {
 				rejected = e.unavailable(s, call, b.offer)
-			} else if err != nil {
-				rejected = e.appendTool(s, call, nil, outcome{content: err.Error(), meta: map[string]any{"error": true}})
+			} else {
+				var err error
+				concrete, err = e.resolveCall(ctx, s, b.offer.Mode, call)
+				if err == nil {
+					record, err = permissionRecord(concrete.ToolCall)
+				}
+				if err != nil {
+					rejected = e.appendTool(s, call, nil, failedTool(err))
+				}
 			}
 			if rejected.Kind != "" {
 				e.saveSoon(s)
@@ -2041,7 +2050,7 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 				continue
 			}
 			note := seen.see(call)
-			decision, stopped := e.decide(ctx, s, cfg, a, runner, call, record)
+			decision, stopped := e.decide(ctx, s, cfg, a, runner, concrete, record)
 			if stopped {
 				e.stopWith(s, call, record, clock)
 				return
@@ -2049,15 +2058,14 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 			e.setState(s, StateExecuting)
 			if decision.Kind != perms.DecideDeny {
 				e.publishStarted(s, runner, call, i)
-			}
-			if decision.Kind != perms.DecideDeny {
 				e.markStarted(s, call)
 				if call.Function.Name == "subagent" {
 					e.prelaunch(s, res.ToolCalls, i)
 				}
 			}
 			began := time.Now()
-			entry := e.execute(ctx, s, runner, call, decision, record, i)
+			result := e.runTool(ctx, s, runner, concrete, decision, b.offer.Mode, a.ID, record)
+			entry := e.appendTool(s, call, record, result)
 			if note != "" {
 				entry = e.addNote(s, entry, note)
 			}
@@ -2081,11 +2089,7 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 		// next request carries execute's prompt and tools, and the budget
 		// starts again for the work the plan describes.
 		if e.takeApproval(s) {
-			// The MCP tools stay the ones the turn started with, and the new
-			// mode's rules apply to them; a change saved meanwhile waits for
-			// the next turn.
-			b = e.briefWith(ctx, s, cfg, true, b.offer.MCP)
-			runner.MCPTools = mcpTable(b.offer)
+			b = e.briefFor(ctx, s, cfg)
 			calls = 0
 			e.estimateBase(s, a, b)
 		}
@@ -2255,7 +2259,7 @@ func (e *Engine) noteLimit(s *Session, calls int) {
 
 // sideEffects are the tools whose call may have changed something outside the
 // session by the time a crash cut it off. Every MCP tool counts as one too.
-var sideEffects = map[string]bool{"bash": true, "write": true, "edit": true, "subagent": true, "send_message": true}
+var sideEffects = map[string]bool{"tool_call": true, "bash": true, "write": true, "edit": true, "subagent": true, "send_message": true}
 
 // markStarted records on the assistant entry that a call with side effects is
 // about to run, and saves it first. A harness that stops before the result
@@ -2424,14 +2428,17 @@ func (e *Engine) publishUsage(s *Session) {
 	e.publish(s.ID, ev("usage", payload))
 }
 
-// autoAllow reports whether the policy lets the call run without a card, and
-// records which way it did. An MCP call is judged by the server and tool.
-func (e *Engine) autoAllow(s *Session, runner *tools.Runner, mode config.Mode, r *store.PermissionRecord) bool {
-	if e.evaluate(s, runner, r.Tool, r.Command, r.Path, mode) != perms.ActionAllow {
+func (e *Engine) autoAllow(s *Session, runner *tools.Runner, mode config.Mode, t *mcp.Offered, r *store.PermissionRecord) bool {
+	var action perms.Action
+	if t != nil {
+		action = e.perms.EvaluateMCP(t.Server, t.Tool, mode)
+	} else {
+		project, _ := s.Where()
+		action = e.perms.Evaluate(project, r.Tool, r.Command, r.Path, runner.Outside(r.Path), mode)
+	}
+	if action != perms.ActionAllow {
 		return false
 	}
-	// A call skips the card two ways, and the record keeps them apart.
-	// "auto" is a policy that allowed this call, "full" is no policy.
 	r.Decision = "auto"
 	if mode == config.ModeFull {
 		r.Decision = "full"
@@ -2440,11 +2447,11 @@ func (e *Engine) autoAllow(s *Session, runner *tools.Runner, mode config.Mode, r
 }
 
 // decide applies the policy and reports whether the session stopped while waiting for a card.
-func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a config.Agent, runner *tools.Runner, call llm.ToolCall, record *store.PermissionRecord) (perms.Decision, bool) {
+func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a config.Agent, runner *tools.Runner, call resolvedCall, record *store.PermissionRecord) (perms.Decision, bool) {
 	tool, command, path := record.Tool, record.Command, record.Path
 	policy := cfg.Mode
 	if tool == "change_directory" || tool == "request_directory" {
-		req, ask, refused := e.directoryRequest(s, call, policy)
+		req, ask, refused := e.directoryRequest(s, call.ToolCall, policy)
 		if refused != nil {
 			record.Decision = "auto"
 			return perms.Decision{Kind: perms.DecideOnce, Refused: refused.Error()}, false
@@ -2460,7 +2467,7 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 		d, _, stopped := e.askDirectory(ctx, s, a, req, record)
 		return d, stopped
 	}
-	if e.autoAllow(s, runner, policy, record) {
+	if e.autoAllow(s, runner, policy, call.offered, record) {
 		return perms.Decision{Kind: perms.DecideOnce}, false
 	}
 	req := perms.Request{
@@ -2475,8 +2482,11 @@ func (e *Engine) decide(ctx context.Context, s *Session, cfg config.Config, a co
 			req.Description = strings.TrimSpace(a.Description)
 		}
 	}
-	if t, ok := runner.MCPTools[tool]; ok {
+	if t := call.offered; t != nil {
 		req.Server, req.MCPTool, req.Prefix = t.Server, t.Tool, ""
+		project, _ := s.Where()
+		permitted := e.dispatchPermission(s, a.ID, project, *t, nil)
+		req.GrantCurrent = func(srv config.MCPServer) bool { return permitted() && e.mcp.GrantCurrent(project, srv, *t) }
 	}
 	d, stopped := e.askCard(ctx, s, a, req, record)
 	if stopped {
@@ -2518,16 +2528,6 @@ func (e *Engine) askCard(ctx context.Context, s *Session, a config.Agent, req pe
 	return d, false
 }
 
-// evaluate asks the policy about one call. An MCP call is judged as the
-// tool this turn offered under that name, never by the name alone.
-func (e *Engine) evaluate(s *Session, runner *tools.Runner, tool, command, path string, mode config.Mode) perms.Action {
-	if t, ok := runner.MCPTools[tool]; ok {
-		return e.perms.EvaluateMCP(t.Server, t.Tool, mode)
-	}
-	project, _ := s.Where()
-	return e.perms.Evaluate(project, tool, command, path, runner.Outside(path), mode)
-}
-
 // publishDecided closes a card that is open in the browser. The tab that
 // answered it already knows, but a stop answers it for every tab and nothing
 // else tells them, which leaves the composer waiting on a card that is gone.
@@ -2555,19 +2555,13 @@ func (e *Engine) publishStarted(s *Session, runner *tools.Runner, call llm.ToolC
 	e.publish(s.ID, ev("tool_start", fields))
 }
 
-// execute runs the tool or writes the denial, and appends the tool entry that
-// pairs with the assistant message.
-func (e *Engine) execute(ctx context.Context, s *Session, runner *tools.Runner,
-	call llm.ToolCall, d perms.Decision, record *store.PermissionRecord, index int) store.Entry {
-	return e.appendTool(s, call, record, e.runTool(ctx, s, runner, call, d))
-}
-
 // outcome is what one tool call produced, before it is appended.
 type outcome struct {
-	content   string
-	exitCode  *int
-	truncated bool
-	meta      map[string]any
+	discovered map[string]string
+	content    string
+	exitCode   *int
+	truncated  bool
+	meta       map[string]any
 	// images are the pictures the result carries, already in the file store.
 	images []store.Attachment
 }
@@ -2576,48 +2570,39 @@ type outcome struct {
 // once.
 var readTools = map[string]bool{"read": true, "read_image": true, "grep": true, "web_search": true}
 
-// readsOnly reports whether a tool only reads: a built-in one on the list, or
-// an MCP tool whose server the user marked read only.
-func readsOnly(offer tools.Offer, name string) bool {
-	if t, ok := offer.MCPTool(name); ok {
-		return t.ReadOnly
-	}
-	return readTools[name]
+type readCall struct {
+	target resolvedCall
+	record *store.PermissionRecord
 }
 
-// mcpTable keys the turn's MCP tools by the name each is sent under.
-func mcpTable(offer tools.Offer) map[string]mcp.Offered {
-	if len(offer.MCP) == 0 {
+// readRun binds each consecutive read to its own definition and permission.
+func (e *Engine) readRun(ctx context.Context, s *Session, cfg config.Config, offer tools.Offer, runner *tools.Runner, calls []llm.ToolCall) []readCall {
+	if len(calls) < 2 {
 		return nil
 	}
-	out := make(map[string]mcp.Offered, len(offer.MCP))
-	for _, t := range offer.MCP {
-		out[t.Wire] = t
-	}
-	return out
-}
-
-// readRun collects the permissions for consecutive reads that can start without a card.
-func (e *Engine) readRun(s *Session, cfg config.Config, offer tools.Offer, runner *tools.Runner, calls []llm.ToolCall) []*store.PermissionRecord {
-	var records []*store.PermissionRecord
+	var batch []readCall
 	for _, call := range calls {
 		name := call.Function.Name
-		if !readsOnly(offer, name) || !offer.InMode(name) || !offer.InSet(name) {
+		if (!readTools[name] && name != "tool_call") || !offer.InMode(name) || !offer.InSet(name) {
 			break
 		}
-		record, err := permissionRecord(call)
-		if err != nil || !e.autoAllow(s, runner, cfg.Mode, record) {
+		target, err := e.resolveCall(ctx, s, offer.Mode, call)
+		if err != nil || (target.offered != nil && !target.offered.ReadOnly) {
 			break
 		}
-		records = append(records, record)
+		record, err := permissionRecord(target.ToolCall)
+		if err != nil || !e.autoAllow(s, runner, cfg.Mode, target.offered, record) {
+			break
+		}
+		batch = append(batch, readCall{target, record})
 	}
-	return records
+	return batch
 }
 
 // runReads runs calls that only read at the same time, and appends their
 // results in the order the model made them.
-func (e *Engine) runReads(ctx context.Context, s *Session, runner *tools.Runner,
-	calls []llm.ToolCall, records []*store.PermissionRecord, first int, seen *repeats, offer tools.Offer, clock *turnClock) {
+func (e *Engine) runReads(ctx context.Context, s *Session, a config.Agent,
+	runner *tools.Runner, calls []llm.ToolCall, batch []readCall, first int, seen *repeats, offer tools.Offer, clock *turnClock) {
 	notes := make([]string, len(calls))
 	for k, call := range calls {
 		notes[k] = seen.see(call)
@@ -2627,17 +2612,17 @@ func (e *Engine) runReads(ctx context.Context, s *Session, runner *tools.Runner,
 	outs := make([]outcome, len(calls))
 	began := time.Now()
 	var wg sync.WaitGroup
-	for k, call := range calls {
+	for k, bound := range batch {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			outs[k] = e.runTool(ctx, s, runner, call, perms.Decision{Kind: perms.DecideOnce})
+			outs[k] = e.runTool(ctx, s, runner, bound.target, perms.Decision{Kind: perms.DecideOnce}, offer.Mode, a.ID, bound.record)
 		}()
 	}
 	wg.Wait()
 	clock.tools += time.Since(began)
 	for k, call := range calls {
-		entry := e.appendTool(s, call, records[k], outs[k])
+		entry := e.appendTool(s, call, batch[k].record, outs[k])
 		if notes[k] != "" {
 			entry = e.addNote(s, entry, notes[k])
 		}
@@ -2654,7 +2639,8 @@ func (e *Engine) runReads(ctx context.Context, s *Session, runner *tools.Runner,
 }
 
 // runTool runs one call, or writes its denial.
-func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, call llm.ToolCall, d perms.Decision) outcome {
+func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, target resolvedCall, d perms.Decision, mode config.WorkMode, owner string, record *store.PermissionRecord) outcome {
+	call := target.ToolCall
 	var o outcome
 	switch {
 	case d.Kind == perms.DecideDeny:
@@ -2664,6 +2650,8 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 		var res tools.Result
 		var err error
 		switch call.Function.Name {
+		case "tool_search":
+			return e.searchTools(ctx, s, args, runner, mode)
 		case "read":
 			res, err = runner.ReadFile(ctx, args)
 		case "read_image":
@@ -2708,8 +2696,9 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 				res, err = e.requestDirectory(s, runner, call, d)
 			}
 		default:
-			if mcp.IsWire(call.Function.Name) {
-				res, err = runner.CallMCP(ctx, call.Function.Name, args)
+			if t := target.offered; t != nil {
+				allowed := e.dispatchPermission(s, owner, runner.Root, *t, record)
+				res, err = runner.CallMCP(ctx, *t, args, allowed)
 				break
 			}
 			err = fmt.Errorf("no tool named %s: use read, read_image, grep, web_search, write, edit, bash, processes, remember, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, change_directory or request_directory", call.Function.Name)
@@ -2729,6 +2718,12 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 				e.keepImage(&o, &res.Images[i])
 			}
 		}
+	}
+	if t := target.offered; t != nil {
+		if o.meta == nil {
+			o.meta = map[string]any{}
+		}
+		o.meta["server"], o.meta["tool"] = t.Server, t.Tool
 	}
 	return o
 }
@@ -2917,7 +2912,7 @@ func (e *Engine) appendTool(s *Session, call llm.ToolCall, record *store.Permiss
 	return s.appendEntry(store.Entry{Kind: "tool", Role: "tool",
 		ToolCallID: call.ID, ToolName: call.Function.Name, Content: o.content,
 		ExitCode: o.exitCode, Truncated: o.truncated, Permission: record, Meta: o.meta,
-		Attachments: o.images, InContext: true, Visible: true})
+		Discovered: o.discovered, Attachments: o.images, InContext: true, Visible: true})
 }
 
 // refuseImages takes the pictures off the results that follow the last

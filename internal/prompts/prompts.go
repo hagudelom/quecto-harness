@@ -12,7 +12,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
-//go:embed system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md memory.md tool_remember.md remember_text.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md steer.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
+//go:embed tool_search.md tool_call.md system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md memory.md tool_remember.md remember_text.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md steer.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
 var files embed.FS
 
 // hasTool is the has the prompt templates take: whether the tools a turn sends
@@ -112,9 +112,6 @@ type SystemVars struct {
 	// NotAllTools says the list above is short of every tool the harness
 	// knows, so the rules or the history may name one the model cannot reach.
 	NotAllTools bool
-	// MCPServers names the MCP servers whose tools this turn carries. Empty
-	// leaves the prompt as it is without MCP.
-	MCPServers []string
 	// Scratch is set when Project is a folder the app made for a
 	// conversation started without one, and Recent then lists the project
 	// folders used lately, most recent first.
@@ -144,9 +141,8 @@ func System(v SystemVars) string {
 	head := struct {
 		SystemVars
 		ToolsLine string
-		MCPLine   string
 		Body      string
-	}{v, strings.Join(v.Tools, ", "), strings.Join(v.MCPServers, ", "), strings.TrimRight(bb.String(), " \t\r\n")}
+	}{v, strings.Join(v.Tools, ", "), strings.TrimRight(bb.String(), " \t\r\n")}
 	var b strings.Builder
 	if err := systemTmpl.Execute(&b, head); err != nil {
 		panic("prompts: render system.md: " + err.Error())
@@ -352,6 +348,8 @@ func MemoryPrefix(text *string) string {
 	return b.String() + "\n\n"
 }
 
+func ToolSearch() string          { return mustRead("tool_search.md") }
+func ToolCall() string            { return mustRead("tool_call.md") }
 func ToolRead() string            { return mustRead("tool_read.md") }
 func ToolReadImage() string       { return mustRead("tool_read_image.md") }
 func ToolGrep() string            { return mustRead("tool_grep.md") }
