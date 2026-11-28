@@ -678,6 +678,9 @@ export class MockApi implements HarnessApi {
 
   async deleteRoutine(id: string): Promise<void> {
     this.routines = this.routines.filter((r) => r.id !== id);
+    for (const [key, run] of this.routineRuns) {
+      if (run.routineId === id && run.finishedAt) this.routineRuns.delete(key);
+    }
   }
 
   async runRoutine(id: string, key: string): Promise<RoutineRun> {
@@ -688,7 +691,7 @@ export class MockApi implements HarnessApi {
     const now = new Date().toISOString();
     const run: RoutineRun = {
       id: randomID(), routineId: id, name: routine.name, project: routine.project,
-      scheduledAt: now, startedAt: now, trigger: "manual", status: "skipped",
+      scheduledAt: now, startedAt: now, finishedAt: now, trigger: "manual", status: "skipped",
       detail: "Starting a turn requires a running harness.", revision: 1, seen: 0,
     };
     this.routineRuns.set(key, run);

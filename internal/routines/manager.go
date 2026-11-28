@@ -64,6 +64,7 @@ type Run struct {
 	Category         string     `json:"category,omitempty"`
 	Revision         int64      `json:"revision"`
 	Seen             int64      `json:"seen"`
+	DismissOnRead    bool       `json:"dismissOnRead,omitempty"`
 }
 
 func (r Run) active() bool {
@@ -81,6 +82,32 @@ func (s state) clone() state {
 	s.Routines = slices.Clone(s.Routines)
 	s.Runs = slices.Clone(s.Runs)
 	return s
+}
+
+// A run that finishes after deletion stays until its final revision is read.
+// Overlap records can outlive the run that blocked them.
+func (s *state) pruneInbox() bool {
+	defined := make(map[string]bool, len(s.Routines))
+	for _, d := range s.Routines {
+		defined[d.ID] = true
+	}
+	kept := make(map[string]bool, len(s.Runs))
+	before := len(s.Runs)
+	s.Runs = slices.DeleteFunc(s.Runs, func(r Run) bool {
+		if defined[r.RoutineID] || r.active() || (r.DismissOnRead && r.Seen < r.Revision) {
+			kept[r.ID] = true
+			return false
+		}
+		return true
+	})
+	changed := len(s.Runs) != before
+	for i, r := range s.Runs {
+		if r.BlockingRun != "" && !kept[r.BlockingRun] {
+			s.Runs[i].BlockingRun = ""
+			changed = true
+		}
+	}
+	return changed
 }
 
 type Snapshot struct {
@@ -153,6 +180,11 @@ func Open(ctx context.Context, home string, engine Engine, check func(Definition
 	}
 	if err = m.refresh(true); err != nil {
 		m.problem = err
+		return m
+	}
+	s := m.state.clone()
+	if s.pruneInbox() {
+		m.problem = m.put(s)
 	}
 	return m
 }
@@ -441,12 +473,16 @@ func (m *Manager) Delete(id string) error {
 	if err := m.ready(); err != nil {
 		return err
 	}
-	s := m.state.clone()
-	idx := routineIndex(s, id)
+	idx := routineIndex(m.state, id)
 	if idx < 0 {
 		return ErrMissing
 	}
+	if err := m.refresh(false); err != nil {
+		return err
+	}
+	s := m.state.clone()
 	s.Routines = slices.Delete(s.Routines, idx, idx+1)
+	s.pruneInbox()
 	err := m.put(s)
 	m.signal()
 	return err
@@ -470,6 +506,9 @@ func (m *Manager) Read(id string, rev int64) error {
 		}
 		s := m.state.clone()
 		s.Runs[i].Seen = rev
+		if r.DismissOnRead && rev == r.Revision {
+			s.pruneInbox()
+		}
 		return m.put(s)
 	}
 	return ErrMissing
@@ -614,6 +653,7 @@ func (m *Manager) refresh(recovering bool) error {
 		}
 		r.Status, r.Detail, r.SessionID = status, detail, session
 		if !r.active() {
+			r.DismissOnRead = routineIndex(updated, r.RoutineID) < 0
 			finished, category := m.engine.RoutineOutcome(r.Reserved)
 			if finished.IsZero() {
 				finished = now
