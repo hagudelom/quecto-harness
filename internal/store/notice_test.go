@@ -234,7 +234,7 @@ func TestAPendingMoveWithARecordRemovedStaysListed(t *testing.T) {
 				t.Fatal(err)
 			}
 			notice := onlyNotice(t, l)
-			if notice.Trash == "" || !strings.Contains(notice.Reason, removed) {
+			if notice.Trash == "" || !strings.Contains(notice.Reason, removed) || notice.Record != l.failurePath(dir) {
 				t.Fatalf("Notice = %+v", notice)
 			}
 		})

@@ -940,6 +940,7 @@ func (l *ScratchLedger) standing(record trashFailureRecord) *TrashFailure {
 		for _, r := range []struct{ path, name string }{{l.ownerPath(folder), "owner record"}, {l.orderPath(folder), "removal order"}} {
 			if _, statErr := os.Lstat(r.path); errors.Is(statErr, fs.ErrNotExist) {
 				failure.Reason += ", and its " + r.name + " is missing"
+				failure.Record = l.failurePath(folder)
 				return &failure
 			}
 		}
