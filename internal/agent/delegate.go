@@ -109,7 +109,7 @@ func (e *Engine) briefWith(ctx context.Context, s *Session, cfg config.Config, k
 	scratch, leftIn, carried := s.Scratch, s.LeftIn, s.Carried
 	s.mu.Unlock()
 	rules, rulesName, note := readRules(project)
-	e.showRulesNote(s, note)
+	e.showNote(s, &s.rulesNote, note)
 	if !keep {
 		kept = e.mcpTools(ctx, s, project, set)
 	}
@@ -181,16 +181,14 @@ func (e *Engine) mcpTools(ctx context.Context, s *Session, project string, set c
 	return offered
 }
 
-// showRulesNote records that the project's rules are not in the prompt, so
-// the transcript says why. A note already shown is not repeated, and a file
-// that fits again warns nothing.
-func (e *Engine) showRulesNote(s *Session, note string) {
+// showNote records a warning once until the condition clears or changes.
+func (e *Engine) showNote(s *Session, last *string, note string) {
 	s.mu.Lock()
-	if note == s.rulesNote {
+	if note == *last {
 		s.mu.Unlock()
 		return
 	}
-	s.rulesNote = note
+	*last = note
 	var entry store.Entry
 	if note != "" {
 		entry = s.appendEntry(store.Entry{Kind: "status", Content: note, InContext: false, Visible: true})

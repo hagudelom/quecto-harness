@@ -564,7 +564,7 @@ func TestLooksBinary(t *testing.T) {
 
 func TestSchemasMatchTheDescriptions(t *testing.T) {
 	s := Schemas(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true})
-	names := []string{"read", "read_image", "grep", "web_search", "write", "edit", "todo_write",
+	names := []string{"read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash",
 		"change_directory", "request_directory", "processes"}
 	if len(s) != len(names) {
@@ -1278,8 +1278,9 @@ func TestSchemasFollowTheOffer(t *testing.T) {
 			t.Errorf("an empty offer left out %s, which every session has", want)
 		}
 	}
-	// Asking a person also sends the plan tools, since each puts a card to one,
-	// and change_directory, which moves the conversation that person started.
+	// Asking a person also sends the plan tools and remember, since each puts a
+	// card to one, and change_directory, which moves the conversation that
+	// person started.
 	for name, only := range optional {
 		got := names(only)
 		if !slices.Contains(got, name) {
@@ -1287,7 +1288,7 @@ func TestSchemasFollowTheOffer(t *testing.T) {
 		}
 		extra := 1
 		if name == "ask_user_question" {
-			extra = 4
+			extra = 5
 		}
 		if len(got) != len(base)+extra {
 			t.Errorf("offering %s sent %v", name, got)
@@ -1295,7 +1296,7 @@ func TestSchemasFollowTheOffer(t *testing.T) {
 	}
 
 	all := names(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true})
-	if len(all) != len(base)+len(optional)+3 {
+	if len(all) != len(base)+len(optional)+4 {
 		t.Errorf("every offer sent %v", all)
 	}
 	// The order the model sees is the order they are declared, whichever are

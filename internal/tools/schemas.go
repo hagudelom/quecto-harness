@@ -59,23 +59,23 @@ func (o Offer) Knows(name string) bool {
 }
 
 // modeTools is the fixed list each mode may run. Plan holds no tool that
-// writes a file, change_directory included since a move copies files, and
-// write_plan and exit_plan_mode run in plan mode alone. Every mode sends the
+// writes project files, change_directory included since a move copies files,
+// and write_plan and exit_plan_mode run in plan mode alone. Every mode sends the
 // same tools, so a mode switch leaves the head of the prompt as it was; a
 // call outside the mode's list is answered, not run.
 var modeTools = map[config.WorkMode][]string{
-	config.WorkPlan: {"read", "read_image", "grep", "web_search", "ask_user_question",
+	config.WorkPlan: {"read", "read_image", "grep", "web_search", "remember", "ask_user_question",
 		"subagent", "send_message", "write_plan", "exit_plan_mode", "bash", "processes",
 		"request_directory"},
 	config.WorkExecute: {"read", "read_image", "grep", "web_search", "write", "edit",
-		"todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
+		"remember", "todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 }
 
 // setTools is the fixed list each harness toolset offers. A set outside it is
 // a call that is answered rather than run, whatever the mode.
 var setTools = map[config.Toolset][]string{
-	config.ToolsetFull: {"read", "read_image", "grep", "web_search", "write", "edit", "todo_write",
+	config.ToolsetFull: {"read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 	config.ToolsetMinimal: {"read", "write", "edit", "bash", "processes"},
@@ -167,7 +167,7 @@ func InSet(set config.Toolset, name string) bool {
 	return false
 }
 
-func (o Offer) InSet(name string) bool { return InSet(o.Set, name) }
+func (o Offer) InSet(name string) bool { return InSet(o.Set, name) && (name != "remember" || o.Ask) }
 
 // Sends reports whether a tool is in this turn's request, which depends on
 // what the harness offers and what the session is offered, and not on its mode.
@@ -283,6 +283,14 @@ func buildSchemas() []llm.Tool {
 				},
 				"required":             []string{"path", "edits"},
 				"additionalProperties": false,
+			}),
+		}},
+		{Type: "function", Function: llm.FunctionSpec{
+			Name:        "remember",
+			Description: prompts.ToolRemember(),
+			Parameters: mustSchema(map[string]any{
+				"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "description": prompts.RememberText()}},
+				"required": []string{"text"}, "additionalProperties": false,
 			}),
 		}},
 		{Type: "function", Function: llm.FunctionSpec{

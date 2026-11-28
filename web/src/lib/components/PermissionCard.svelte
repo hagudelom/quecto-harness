@@ -70,6 +70,7 @@
       const action = `use ${parts.tool} on ${parts.server}`;
       return agent ? `${agent} wants to ${action}` : `Wants to ${action}`;
     }
+    if (tool === "remember") return "Save this note to memory?";
     if (tool === "change_directory") {
       return agent ? `${agent} wants to move this conversation to a folder` : "Wants to move this conversation to a folder";
     }
