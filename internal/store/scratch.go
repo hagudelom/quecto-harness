@@ -901,6 +901,9 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 	if info.Size() > limit {
 		return 0, errTooLarge
 	}
+	if info.Size() == 0 && info.Mode().IsRegular() {
+		return 0, copyEmpty(to, rel, in, info, log)
+	}
 	tmp := filepath.Join(filepath.Dir(rel), ".carry-"+randomHex(6))
 	out, err := to.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
@@ -957,6 +960,34 @@ func copyOne(from, to *os.Root, rel string, room int64, log *tempLog) (int64, er
 		return n, errAttrs
 	}
 	return n, nil
+}
+
+// copyEmpty creates rel, which must not exist, empty for a source with no
+// bytes. Such a file takes no temporary name: FAT and exFAT give an empty file
+// a new identity when it moves, which no later check could then match.
+func copyEmpty(to *os.Root, rel string, in *os.File, info os.FileInfo, log *tempLog) error {
+	out, err := to.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	attrs := hasAttrs(in)
+	if now, err := in.Stat(); err != nil || now.Size() != 0 {
+		// The source gained bytes, so the empty file is no copy of it.
+		if mine, err := out.Stat(); err == nil && mine.Size() == 0 {
+			if current, err := to.Lstat(rel); err == nil && os.SameFile(current, mine) && current.Size() == 0 {
+				to.Remove(rel)
+			}
+		}
+		return errors.New("the file changed while it was copied")
+	}
+	if err := logCopied(log, out, rel, attrs); err != nil {
+		return err
+	}
+	if attrs {
+		return errAttrs
+	}
+	return nil
 }
 
 // errAttrs is a file copied without the extended attributes, resource fork or

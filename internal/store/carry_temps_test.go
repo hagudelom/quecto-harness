@@ -1312,3 +1312,35 @@ func TestReplayRetiresOnlyItsOwnEmptyStagingDirectory(t *testing.T) {
 		})
 	}
 }
+
+// An empty file is created empty under its final name with no temporary file,
+// on any volume, and counted as copied.
+func TestAnEmptyFileTakesNoTemporaryName(t *testing.T) {
+	savedLink, savedRename := linkFile, dropRename
+	t.Cleanup(func() { linkFile, dropRename = savedLink, savedRename })
+	linkFile = func(*os.Root, string, string) error {
+		t.Error("An empty file was given a temporary name")
+		return &os.LinkError{Op: "link", Err: syscall.ENOTSUP}
+	}
+	dropRename = func(int, string, string) error { return &os.LinkError{Op: "rename", Err: syscall.ENOTSUP} }
+	home := useTrash(t)
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "__init__.py"), "")
+	journal := filepath.Join(t.TempDir(), "carry")
+	c := carryWith(t, src, dst, journal)
+	if !c.Complete() || c.Copied != 1 || c.Interrupted != 0 {
+		t.Fatalf("Copy = %+v", c)
+	}
+	if info, err := os.Lstat(filepath.Join(dst, "__init__.py")); err != nil || info.Size() != 0 {
+		t.Fatalf("Empty file = %v, %v", info, err)
+	}
+	if left := leftTemps(t, dst); len(left) != 0 {
+		t.Fatalf("Temporary files = %v", left)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("The trash holds %d entries", len(entries))
+	}
+	if again := carryWith(t, src, dst, journal); !again.Complete() || again.Copied != 1 {
+		t.Fatalf("The copy run again = %+v", again)
+	}
+}
