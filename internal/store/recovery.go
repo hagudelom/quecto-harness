@@ -433,18 +433,19 @@ func (s *Sessions) DeleteRetained(name, generation string) error {
 	if generation == "" {
 		return fmt.Errorf("Check saved output: %w", errOutputChanged)
 	}
-	if pending.OutputGeneration != generation {
+	freshOrder := pending.OutputGeneration != generation
+	if freshOrder {
 		if err := s.orderOutput(item.ID, generation); err != nil {
 			return fmt.Errorf("Check saved output: %w", err)
 		}
 	}
-	return s.removeOutput(item.ID)
+	return s.removeOutput(item.ID, freshOrder)
 }
 
 // removeConfirmedOutput keeps the recovery marker until every payload entry
 // has gone. An empty directory with the same identity can finish a pending
 // removal interrupted after the marker was removed.
-func removeConfirmedOutput(path string, order relation) error {
+func removeConfirmedOutput(path string, order relation, freshOrder bool) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -473,10 +474,6 @@ func removeConfirmedOutput(path string, order relation) error {
 	if err != nil {
 		return err
 	}
-	current, err := snapshotIn(root, opened, entries, false)
-	if err != nil {
-		return err
-	}
 	if len(entries) == 0 {
 		same, err := sameEmptyOutput(root, opened, saved)
 		if err != nil {
@@ -486,7 +483,11 @@ func removeConfirmedOutput(path string, order relation) error {
 			return errOutputChanged
 		}
 	} else {
-		if current.identity != saved.identity {
+		id, err := outputMarkerID(root, opened, entries, false)
+		if err != nil {
+			return err
+		}
+		if id != saved.identity {
 			return errOutputChanged
 		}
 		approved := saved.approved()
@@ -496,18 +497,16 @@ func removeConfirmedOutput(path string, order relation) error {
 			}
 			return nil
 		}
-		for digest := range strings.FieldsSeq(current.manifest) {
-			if err := check(digest); err != nil {
+		marker := ".recovery-" + token
+		// A new order already checked the full tree under the session lock.
+		// A retry checks every remaining entry before removing the first one.
+		if !freshOrder {
+			if err := walkOutputEntries(root, entries, marker, check, false); err != nil {
 				return err
 			}
 		}
-		marker := ".recovery-" + token
-		for _, e := range entries {
-			if e.Name() != marker {
-				if err := walkOutput(root, e.Name(), e.Name(), check, true); err != nil {
-					return err
-				}
-			}
+		if err := walkOutputEntries(root, entries, marker, check, true); err != nil {
+			return err
 		}
 		info, err := root.Lstat(marker)
 		if err != nil {

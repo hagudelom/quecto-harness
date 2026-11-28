@@ -14,6 +14,10 @@ func TestOnlyConfirmedOutputContentsCanBeDeleted(t *testing.T) {
 		for _, change := range []string{"added", "edited", "link"} {
 			t.Run(action+"/"+change, func(t *testing.T) {
 				s, id, path := newRetainedDirectory(t)
+				sibling := filepath.Join(path, "first")
+				if err := os.WriteFile(sibling, []byte("original"), 0600); err != nil {
+					t.Fatal(err)
+				}
 				sub := filepath.Join(path, "spill")
 				if err := os.Mkdir(sub, 0700); err != nil {
 					t.Fatal(err)
@@ -65,6 +69,9 @@ func TestOnlyConfirmedOutputContentsCanBeDeleted(t *testing.T) {
 					}
 				} else if err := s.DeleteRetained(id+".files", gen); !errors.Is(err, ErrRecoveryConflict) {
 					t.Errorf("Stale confirmation = %v", err)
+				}
+				if data, err := os.ReadFile(sibling); err != nil || string(data) != "original" {
+					t.Fatalf("Unchanged sibling = %q, %v", data, err)
 				}
 				if change == "link" {
 					if target, err := os.Readlink(link); err != nil || target != "changed" {

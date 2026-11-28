@@ -51,20 +51,27 @@ func snapshotIn(root *os.Root, info os.FileInfo, entries []fs.DirEntry, create b
 	}
 	marker, _, _ := strings.Cut(id, ".")
 	var hashes []string
-	for _, e := range entries {
-		if e.Name() == ".recovery-"+marker {
-			continue
-		}
-		err := walkOutput(root, e.Name(), e.Name(), func(digest string) error {
-			hashes = append(hashes, digest)
-			return nil
-		}, false)
-		if err != nil {
-			return outputSnapshot{}, err
-		}
+	err = walkOutputEntries(root, entries, ".recovery-"+marker, func(digest string) error {
+		hashes = append(hashes, digest)
+		return nil
+	}, false)
+	if err != nil {
+		return outputSnapshot{}, err
 	}
 	slices.Sort(hashes)
 	return outputSnapshot{id, strings.Join(hashes, " ")}, nil
+}
+
+func walkOutputEntries(root *os.Root, entries []fs.DirEntry, marker string, check func(string) error, remove bool) error {
+	for _, e := range entries {
+		if e.Name() == marker {
+			continue
+		}
+		if err := walkOutput(root, e.Name(), e.Name(), check, remove); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open each child relative to its parent. A directory that cannot be read can

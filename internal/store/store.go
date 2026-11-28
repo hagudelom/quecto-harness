@@ -773,7 +773,7 @@ func (s *Sessions) finishCleanup(id string) (bool, error) {
 	}
 	sess, size, err := s.readSession(id)
 	if errors.Is(err, ErrNotFound) {
-		return true, s.removeOutput(id)
+		return true, s.removeOutput(id, false)
 	}
 	if err != nil {
 		return false, err
@@ -808,7 +808,7 @@ func (s *Sessions) RemoveMissingRun(parent, id string) error {
 	if err := s.markPending(id); err != nil {
 		return fmt.Errorf("Record cleanup for session %s: %w", id, err)
 	}
-	return s.removeOutput(id)
+	return s.removeOutput(id, false)
 }
 
 // removeFolder removes a session's side folder. Only a folder that is then
@@ -1114,10 +1114,10 @@ func (s *Sessions) Delete(id string) error {
 		}
 		return fmt.Errorf("Delete session %s: %w", id, err)
 	}
-	return s.removeOutput(id)
+	return s.removeOutput(id, false)
 }
 
-func (s *Sessions) removeOutput(id string) error {
+func (s *Sessions) removeOutput(id string, freshOrder bool) error {
 	s.ledMu.Lock()
 	order := s.led.Cleanup[id]
 	s.ledMu.Unlock()
@@ -1125,7 +1125,7 @@ func (s *Sessions) removeOutput(id string) error {
 	if order.OutputGeneration == "" {
 		rmErr = s.removeFolder(id)
 	} else {
-		rmErr = removeConfirmedOutput(s.filesDir(id), order)
+		rmErr = removeConfirmedOutput(s.filesDir(id), order, freshOrder)
 		if errors.Is(rmErr, errOutputChanged) {
 			return fmt.Errorf("Check saved output for %s: %w", id, errors.Join(rmErr, s.settle(id, true)))
 		}

@@ -161,7 +161,7 @@ func TestInterruptedRemovalNeedsEvidenceForAnEmptyDirectory(t *testing.T) {
 		if err := os.Remove(filepath.Join(path, entries[0].Name())); err != nil {
 			t.Fatal(err)
 		}
-		err = removeConfirmedOutput(path, relation{OutputGeneration: gen})
+		err = removeConfirmedOutput(path, relation{OutputGeneration: gen}, false)
 		if legacy || !stable {
 			if !errors.Is(err, ErrRecoveryConflict) {
 				t.Fatalf("Unverified empty output: %v", err)
