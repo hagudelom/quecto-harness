@@ -68,6 +68,7 @@ type Manager struct {
 	lease            *os.File
 	readKey          func(*os.File) ([]byte, error)
 	keyWarningLogged bool
+	lockWarning      sync.Once
 
 	// cacheMu orders cache publication and eviction. When both locks are
 	// needed, cacheMu is taken first.

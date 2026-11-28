@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -106,6 +107,14 @@ func (m *Manager) lastCatalog(s Server, projects []string) (catalogView, bool) {
 	return latest, latest.Tools != nil
 }
 
+var reportedCatalogPaths sync.Map
+
+func warnUnrecognizedCatalog(path string) {
+	if _, reported := reportedCatalogPaths.LoadOrStore(path, struct{}{}); !reported {
+		log.Printf("Unrecognized catalog file %s: inspect it before removing it", path)
+	}
+}
+
 func (m *Manager) evictCatalogs(server string) {
 	entries, _ := os.ReadDir(m.cacheDir)
 	for _, entry := range entries {
@@ -117,7 +126,7 @@ func (m *Manager) evictCatalogs(server string) {
 		path := filepath.Join(m.cacheDir, entry.Name())
 		c, valid := decodeCatalog(os.ReadFile(path))
 		if !valid || !catalogDigest.MatchString(c.Launch) {
-			log.Printf("Unrecognized catalog file %s: inspect it before removing it", path)
+			warnUnrecognizedCatalog(path)
 			continue
 		}
 		_ = os.Remove(path)
@@ -127,9 +136,14 @@ func (m *Manager) evictCatalogs(server string) {
 func (m *Manager) cleanCatalogs(servers map[string]Server, alone bool) {
 	entries, _ := os.ReadDir(m.cacheDir)
 	projectServers := map[string]bool{}
-	// Migrate turn listings before deciding whether a later probe supersedes them.
+	// Check migration targets before their sources and turn listings before probes.
 	sort.SliceStable(entries, func(i, j int) bool {
-		return !strings.HasPrefix(entries[i].Name(), ".last-") && strings.HasPrefix(entries[j].Name(), ".last-")
+		a, probeA := strings.CutPrefix(entries[i].Name(), ".last-")
+		b, probeB := strings.CutPrefix(entries[j].Name(), ".last-")
+		if probeA != probeB {
+			return !probeA
+		}
+		return strings.HasPrefix(a, "~") && !strings.HasPrefix(b, "~")
 	})
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
@@ -155,12 +169,16 @@ func (m *Manager) cleanCatalogs(servers map[string]Server, alone bool) {
 		s, configured := servers[server]
 		c, ok := m.readCatalog(path)
 		if !ok || !catalogDigest.MatchString(c.Launch) {
-			log.Printf("Unrecognized catalog file %s: inspect it before removing it", path)
+			warnUnrecognizedCatalog(path)
+			continue
+		}
+		key := m.catalogKeyFor(false)
+		if key == nil {
 			continue
 		}
 		if !strings.HasPrefix(catalog, "~") {
 			var ambiguous bool
-			s, configured, ambiguous = legacyServer(m.catalogKeyFor(false), servers, server, c, projectHash)
+			s, configured, ambiguous = legacyServer(key, servers, server, c, projectHash)
 			if ambiguous {
 				log.Printf("Inspect %s to identify the server that owns it", path)
 				continue
@@ -178,10 +196,7 @@ func (m *Manager) cleanCatalogs(servers map[string]Server, alone bool) {
 		if projectHash != "" {
 			projectServers[server] = true
 		}
-		digest := m.launchDigest(s, keyFor(s, c.Project))
-		if digest == "" {
-			continue
-		}
+		digest := digestFor(key, s, keyFor(s, c.Project))
 		if projectHash != "" && c.Version == 0 && c.Project == "" {
 			if !s.PerProject() || (c.Template != "" && c.Template != digest) {
 				if alone {
@@ -291,7 +306,7 @@ func (m *Manager) trimProjects(s Server, published string) {
 		path := filepath.Join(m.cacheDir, entry.Name())
 		c, ok := m.readCatalog(path)
 		if !ok || !catalogDigest.MatchString(c.Launch) {
-			log.Printf("Unrecognized catalog file %s: inspect it before removing it", path)
+			warnUnrecognizedCatalog(path)
 			continue
 		}
 		if c.Project == "" || project != fmt.Sprintf("%x", sha256.Sum256([]byte(c.Project))) || c.Launch != digestFor(key, s, keyFor(s, c.Project)) {
@@ -362,10 +377,15 @@ func (m *Manager) withCatalogWrite(work func(alone bool)) {
 	}
 	lock, err := os.OpenFile(filepath.Join(m.cacheDir, ".catalog-write.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
+		m.warnCatalogLock(err)
 		return
 	}
 	defer lock.Close()
-	if lockCatalogKey(lock) != nil || !writableCatalogDir(m.cacheDir) {
+	if err := lockCatalogKey(lock); err != nil {
+		m.warnCatalogLock(err)
+		return
+	}
+	if !writableCatalogDir(m.cacheDir) {
 		return
 	}
 	if m.lease != nil {
@@ -384,10 +404,17 @@ func (m *Manager) withCatalogWrite(work func(alone bool)) {
 	}
 	alone, err := catalogLease(m.lease)
 	if err != nil {
+		m.warnCatalogLock(err)
 		return
 	}
 	defer shareCatalogLease(m.lease)
 	work(alone)
+}
+
+func (m *Manager) warnCatalogLock(err error) {
+	m.lockWarning.Do(func() {
+		log.Printf("MCP disk cache unavailable: could not lock %s: %v. Use a filesystem that supports file locks", m.cacheDir, err)
+	})
 }
 
 // Revalidate staged data under the write lock. A peer can own a listing
@@ -408,7 +435,7 @@ func (m *Manager) publishCatalog(tmp, path string, s Server, k instKey, key []by
 		}
 		prior, ok := m.readCatalog(path)
 		if !ok || !catalogDigest.MatchString(prior.Launch) {
-			log.Printf("Unrecognized catalog file %s: inspect it before removing it", path)
+			warnUnrecognizedCatalog(path)
 			return false
 		}
 		previousKey := k

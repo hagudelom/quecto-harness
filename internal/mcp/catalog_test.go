@@ -80,7 +80,7 @@ func TestProjectLimitPreservesUnknownFilesAndTheLastStatusRead(t *testing.T) {
 	if err := fresh.publishList(fresh.instanceFor(s, "32"), []Tool{}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(bad); err != nil || string(b) != "{" || !strings.Contains(logged.String(), bad) {
+	if b, err := os.ReadFile(bad); err != nil || string(b) != "{" || strings.Count(logged.String(), bad) != 1 {
 		t.Errorf("Unknown catalog = %q, %v, diagnostic %q", b, err, logged.String())
 	}
 	for i := range 33 {
@@ -197,5 +197,68 @@ func TestLegacyBindingCannotReplaceANewPublication(t *testing.T) {
 	<-configured
 	if got, ok := m.readCache(s, k); !ok || got[0].Name != "new" {
 		t.Fatalf("Last published listing = %v", got)
+	}
+}
+
+func TestStartupWaitsForAMissingCatalogKey(t *testing.T) {
+	s := fakeServer("local")
+	m := newTestManager(t, s)
+	seedCache(t, m, s, "saved")
+	m.Close()
+	key := filepath.Join(m.cacheDir, ".catalog-key")
+	if err := os.Rename(key, key+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := NewManager(m.cacheDir, "", "test")
+	defer fresh.Close()
+	fresh.Configure([]Server{s})
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Fatalf("Maintenance replaced the key: %v", err)
+	}
+	if err := os.Rename(key+".aside", key); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := fresh.readCache(s, keyFor(s, "")); !ok || len(got) != 1 || got[0].Name != "saved" {
+		t.Fatal(got)
+	}
+}
+
+func TestStartupMigratesOverAnObsoleteCatalog(t *testing.T) {
+	s := fakeServer("local")
+	m := newTestManager(t, s)
+	seedCache(t, m, s, "obsolete")
+	s.Command += "new"
+	tmp := m.prepareCache(s, keyFor(s, ""), []Tool{{Name: "current"}})
+	if err := os.Rename(tmp, filepath.Join(m.cacheDir, "local.json")); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	fresh := NewManager(m.cacheDir, "", "test")
+	defer fresh.Close()
+	fresh.Configure([]Server{s})
+	if got, ok := fresh.readCache(s, keyFor(s, "")); !ok || len(got) != 1 || got[0].Name != "current" {
+		t.Fatal(got)
+	}
+}
+
+func TestCatalogWriteLockFailureNamesTheCacheOnce(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".catalog-write.lock"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(dir, "", "test")
+	defer m.Close()
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+	for range 2 {
+		m.Configure([]Server{fakeServer("local")})
+	}
+	if strings.Count(buf.String(), "MCP disk cache unavailable") != 1 || !strings.Contains(buf.String(), dir) {
+		t.Fatalf("Lock diagnostic = %q", buf.String())
 	}
 }

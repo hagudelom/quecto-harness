@@ -871,6 +871,9 @@ func TestCatalogMaintenancePreservesUnrelatedFiles(t *testing.T) {
 	write("local.notes.json", "keep")
 	m := NewManager(dir, "", "test")
 	defer m.Close()
+	if m.cacheKey() == nil {
+		t.Fatal("Could not create a private catalog key")
+	}
 	m.Configure([]Server{s})
 	for _, name := range []string{"local.json", ".catalog-123456"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {

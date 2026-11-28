@@ -201,7 +201,8 @@ Each catalog belongs to the transport, command, arguments, environment, working 
 URL and headers that produced it. Disk access checks the private key, the owner of the
 directory, its 0700 mode and the volume’s ownership support. Tool lists remain available
 in memory when disk caching is unavailable. Migration and publication share a file lock.
-While another manager uses the directory, configuration changes preserve other launches.
+Managers that share the directory lock preserve each other’s launches. Running an older
+build without the lock alongside a newer build can require a fresh tool listing.
 Unrecognized catalog files stay on disk and their paths are logged for inspection.
 `notifications/tools/list_changed` requests a fresh list on the next turn. Server stderr
 goes to `log/mcp-<server>.log`.
