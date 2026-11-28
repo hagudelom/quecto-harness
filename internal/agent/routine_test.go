@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/perms"
+	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
@@ -277,5 +279,45 @@ func TestRoutineRetriesTransientChatWithinOriginalTurn(t *testing.T) {
 	}
 	if userMessages != 1 {
 		t.Fatalf("Retry recorded %d user messages", userMessages)
+	}
+}
+
+func TestScheduleWaitsForEachDecision(t *testing.T) {
+	for _, policy := range []config.Mode{config.ModeAsk, config.ModeFull, config.ModeAllowlist} {
+		t.Run(string(policy), func(t *testing.T) {
+			h := newHarness(t, "stream_schedule.txt", "stream_plain.txt", "stream_plain.txt")
+			if _, err := h.cfg.Update(func(c *config.Config) { c.Mode = policy }); err != nil {
+				t.Fatal(err)
+			}
+			calendar := routines.Open(context.Background(), t.TempDir(), h.engine, func(routines.Definition) error { return nil })
+			h.engine.SetCalendar(calendar)
+			s := h.session(t)
+			h.engine.Send(s.ID, "Check the project daily", nil)
+			q := waitForQuestion(t, h, s.ID)
+			if q.Proposal == nil || q.Proposal.Project != h.project || q.Proposal.Missed != "run_once" || len(calendar.Snapshot().Routines) != 0 {
+				t.Fatalf("unexpected proposal: %+v", q)
+			}
+			choice := 0
+			if policy == config.ModeAsk {
+				choice = 1
+			}
+			if err := h.engine.Answer(q.ID, Answer{Options: []int{choice}}); err != nil {
+				t.Fatal(err)
+			}
+			waitIdle(t, s)
+			if err := h.engine.Answer(q.ID, Answer{Options: []int{0}}); err == nil {
+				t.Fatal("accepted a second decision")
+			}
+			got := calendar.Snapshot().Routines
+			doc, _, _, _ := s.Snapshot()
+			result := toolResult(t, doc, "schedule")
+			if choice == 1 {
+				if len(got) != 0 || !strings.Contains(result.Content, "rejected") {
+					t.Fatalf("rejection: %+v, %q", got, result.Content)
+				}
+			} else if len(got) != 1 || got[0].ID != q.Proposal.ID || !strings.Contains(result.Content, got[0].ID) {
+				t.Fatalf("creation: %+v, %q", got, result.Content)
+			}
+		})
 	}
 }

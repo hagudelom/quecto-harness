@@ -66,9 +66,10 @@ Nothing is written into a project folder.
   After downtime the latest occurrence in the past seven days runs once by
   default. Choose Skip for work that only makes sense at its scheduled time.
   Open Routines for unread results, failures and pending approvals.
-  Routine management is available through Settings and the authenticated API.
-  The model has no scheduling tools. Bash and enabled MCP servers retain the
-  rights of their processes.
+  In a project conversation, ask to repeat a task and confirm the schedule with
+  Create routine. Each proposal needs confirmation, including in Full auto.
+  Use Settings to edit, pause or delete a routine. Routine runs cannot propose
+  other routines. Bash and enabled MCP servers retain the rights of their processes.
 - **Permissions.** The card offers Allow once, Allow always and Deny, the
   denial carrying an optional reason back to the model. An always on a shell
   command writes its prefix to the project's allowlist, and a command with a

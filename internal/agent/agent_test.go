@@ -2977,7 +2977,7 @@ func TestForgetDropsWhatWasReadFromAnAgent(t *testing.T) {
 // That agent's own turn takes its only slot, so there is nobody to hand work
 // to and subagent is not sent.
 func topBrief() brief {
-	return brief{offer: tools.Offer{Mode: config.WorkExecute, Ask: true, Message: true}}
+	return brief{offer: tools.Offer{Mode: config.WorkExecute, Ask: true, Schedule: true, Message: true}}
 }
 
 // A compaction keeps the latest messages word for word, starting on an

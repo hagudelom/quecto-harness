@@ -1066,6 +1066,10 @@ func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, agent.ErrNoSuchQuestion.Error())
 		return
 	}
+	if q.Proposal != nil && (len(body.Options) != 1 || body.Text != "") {
+		writeError(w, http.StatusBadRequest, "Choose Create routine or Cancel")
+		return
+	}
 	for _, i := range body.Options {
 		if i < 0 || i >= len(q.Options) {
 			writeError(w, http.StatusBadRequest, agent.ErrNoSuchOption.Error())
@@ -1099,7 +1103,7 @@ func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
 	}
 	day := time.Now().Format("2006-01-02")
 	offer := func(set config.Toolset) tools.Offer {
-		return tools.Offer{Set: set, Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true}
+		return tools.Offer{Set: set, Mode: config.WorkExecute, Schedule: true, Ask: true, Agents: true, Message: true, Search: true}
 	}
 	sent := map[string][]string{}
 	rendered := map[string]string{}

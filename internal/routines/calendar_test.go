@@ -304,3 +304,27 @@ func TestDeletePreservesTerminalBeforeNextTick(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestProposedIntervalKeepsReviewedTime(t *testing.T) {
+	r := newRig(t)
+	p, err := r.Propose(Edit{Name: ptr("Check"), Project: ptr("/project"), Prompt: ptr("Inspect"), Schedule: ptr("@every 1h")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.clock = r.clock.Add(5 * time.Minute)
+	d, err := r.Confirm(p)
+	if err != nil || !d.Next.Equal(*p.Next) || d.ID != p.ID {
+		t.Fatal(d, err)
+	}
+	if _, err = r.Confirm(p); err == nil {
+		t.Fatal("confirmed twice")
+	}
+	pending, err := r.Propose(Edit{Name: ptr("Second"), Project: ptr("/project"), Prompt: ptr("Inspect"), Schedule: ptr("@every 2h")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.clock = *pending.Next
+	if _, err = r.Confirm(pending); err == nil || len(r.Snapshot().Routines) != 1 {
+		t.Fatal("saved an expired proposal", err)
+	}
+}

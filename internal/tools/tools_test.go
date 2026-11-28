@@ -1312,10 +1312,22 @@ func indexOf(in []string, want string) int {
 	return -1
 }
 
-// Every mode sends the same tools, so a mode switch keeps the head of the
-// prompt. What a mode runs is narrower: plan mode runs no tool that writes a
-// file, and is the only mode that runs write_plan and exit_plan_mode.
-func TestSchemasAreTheSameInEveryMode(t *testing.T) {
+func TestScheduleRequiresAnInteractiveExecuteOffer(t *testing.T) {
+	offer := Offer{Schedule: true, Mode: config.WorkExecute}
+	if !offer.Sends("schedule") || !offer.InMode("schedule") {
+		t.Fatal("execute cannot propose a routine")
+	}
+	offer.Mode = config.WorkPlan
+	if offer.Sends("schedule") || offer.InMode("schedule") {
+		t.Fatal("plan offered schedule")
+	}
+	offer.Mode, offer.Schedule = config.WorkExecute, false
+	if offer.Sends("schedule") {
+		t.Fatal("a noninteractive session offered schedule")
+	}
+}
+
+func TestSharedSchemasAreTheSameInEveryMode(t *testing.T) {
 	every := Offer{Ask: true, Agents: true, Message: true, Search: true}
 	plan, exec := every, every
 	plan.Mode, exec.Mode = config.WorkPlan, config.WorkExecute

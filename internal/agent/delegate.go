@@ -107,7 +107,7 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 		b.launcher = parent
 		return b
 	}
-	b.offer = tools.Offer{Set: set, Mode: mode, Ask: true, Message: s.routine == nil, Search: cfg.Search.Enabled()}
+	b.offer = tools.Offer{Set: set, Mode: mode, Ask: true, Schedule: s.routine == nil, Message: s.routine == nil, Search: cfg.Search.Enabled()}
 	b.offer.MCP = e.mcpTools(ctx, s, project, set)
 	me, _ := cfg.AgentByID(mine)
 	// What is named is what the caller may hand work to, so a list that names
