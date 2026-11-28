@@ -726,9 +726,10 @@ func (e *Engine) absorbSteer(s *Session) bool {
 
 // publishMessage draws a message no browser has drawn for itself. A message
 // typed into a composer is on the page before the harness has it; one taken
-// off the queue is not.
+// off the queue is not. The stream numbers its events as seq, so the entry's
+// number is entry.
 func (e *Engine) publishMessage(s *Session, entry store.Entry) {
-	e.publish(s.ID, ev("message", map[string]any{"seq": entry.Seq, "text": entry.Content,
+	e.publish(s.ID, ev("message", map[string]any{"entry": entry.Seq, "text": entry.Content,
 		"from": entry.From, "attachments": AttachmentFields(entry.Attachments), "steer": entry.Meta["steer"] == true}))
 }
 

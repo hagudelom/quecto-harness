@@ -1514,7 +1514,7 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
       return [
         {
           type: "message",
-          seq: ev.seq ?? 0,
+          seq: ev.entry ?? 0,
           text: ev.text ?? "",
           from: ev.from ?? "",
           files: toAttached(ev.attachments),

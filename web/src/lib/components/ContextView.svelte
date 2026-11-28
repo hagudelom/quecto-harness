@@ -228,7 +228,8 @@
   let showRuns = $state(false);
 
   // The nearest point along x, and among points that share an x the nearest
-  // along y. The top of a compaction's fall is a vertex, not a reading.
+  // along y, a compaction where two coincide. The top of a compaction's fall
+  // is a vertex, not a reading.
   let hover = $state<number | null>(null);
   function track(e: PointerEvent) {
     if (!growth) return;
@@ -242,7 +243,8 @@
       if (p.req === 0 && p.before === undefined) return;
       const dx = Math.abs(p.x - sx);
       const dy = Math.abs(p.y - sy);
-      if (dx < bx || (dx === bx && dy < by)) [best, bx, by] = [i, dx, dy];
+      const tie = dx === bx && dy === by && p.before !== undefined;
+      if (dx < bx || (dx === bx && dy < by) || tie) [best, bx, by] = [i, dx, dy];
     });
     hover = best < 0 ? null : best;
   }
