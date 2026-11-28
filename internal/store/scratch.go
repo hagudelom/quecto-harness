@@ -683,7 +683,9 @@ func recoverMoved(from, to *os.Root, e tempEntry, final string, clean bool) stri
 		return e.Name
 	}
 	names, err := inner.Readdirnames(3)
-	if clean && e.StageID != "" && errors.Is(err, io.EOF) && len(names) == 0 {
+	// An empty private folder holds no bytes, even if a stop came before its
+	// identity was recorded.
+	if clean && errors.Is(err, io.EOF) && len(names) == 0 {
 		if removeEmptyAt(dir, private) == nil {
 			return ""
 		}

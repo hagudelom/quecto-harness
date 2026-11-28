@@ -1344,3 +1344,21 @@ func TestAnEmptyFileTakesNoTemporaryName(t *testing.T) {
 		t.Fatalf("The copy run again = %+v", again)
 	}
 }
+
+// An empty private folder a cleanup made before it could record its identity
+// is removed on the next run, so the copy can complete.
+func TestAnEmptyPrivateFolderWithoutItsIdentityIsRemoved(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	const private = ".carry-cba987654321"
+	if err := os.Mkdir(filepath.Join(dst, private), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	temps := journal(t, tempEntry{Name: private, Kept: true, From: ".carry-123456789abc", ID: "1:1"})
+	from, to := openRoots(t, src, dst)
+	if kept, err := ClearCarry(from, to, temps); err != nil || len(kept) != 0 {
+		t.Fatalf("Kept %v, %v", kept, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, private)); !os.IsNotExist(err) {
+		t.Fatalf("The private folder is still there: %v", err)
+	}
+}
