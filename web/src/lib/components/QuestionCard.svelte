@@ -6,12 +6,17 @@
   import { quoted, takeQuotes } from "../state/quotes.svelte";
   import { withQuotes } from "../quote";
   import { answer, app, stop } from "../state/app.svelte";
+  import { readSchedule } from "../routineSchedule";
+  import { runTime } from "../state/routines.svelte";
   import { asked } from "../question";
 
   // The body of the composer while a call waits on the reader. The field
   // becomes the typed answer and the transcript keeps only the call's row.
   let { item }: { item: Extract<TranscriptItem, { kind: "tool" }> } = $props();
 
+  let expanded = $state(false);
+  const proposal = $derived(item.proposal);
+  const scheduleLabel = $derived(proposal ? readSchedule(proposal.schedule).label : "");
   const questions = $derived(asked(item.args));
   const many = $derived(questions.length > 1);
   // The question the turn is open on. The backend reveals one at a time, so
@@ -69,6 +74,28 @@
   }
 </script>
 
+{#if proposal}
+  <div class="max-h-[55vh] overflow-y-auto">
+    <div class="text-[15px] font-medium">Create routine?</div>
+    <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[13px]">
+      <dt class="text-muted">Name</dt><dd class="break-words">{proposal.name}</dd>
+      <dt class="text-muted">Project</dt><dd class="break-all">{proposal.project}</dd>
+      <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{scheduleLabel === proposal.schedule ? "Custom cron: " : ""}{scheduleLabel} ({proposal.zone})</dd>
+      <dt class="text-muted">Next run</dt><dd>{runTime(proposal.next, proposal.zone)}</dd>
+      <dt class="text-muted">Agent</dt><dd>{app.agents.find((a) => a.id === proposal.agent)?.name ?? (proposal.agent || "Active agent at run time")}</dd>
+      <dt class="text-muted">Permissions</dt><dd>{proposal.mode === "ask" ? "Ask" : "Allowlist"}</dd>
+      <dt class="text-muted">Missed runs</dt><dd>{proposal.missed === "skip" ? "Skip" : "Run once"}</dd>
+      <dt class="text-muted">Prompt</dt><dd class="whitespace-pre-wrap break-words">{proposal.prompt.length > 320 && !expanded ? proposal.prompt.slice(0, 320) + "…" : proposal.prompt}</dd>
+    </dl>
+    {#if proposal.prompt.length > 320}
+      <button class="chip chip-plain mt-1" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Show full prompt"}</button>
+    {/if}
+  </div>
+  <div class="mt-3 flex items-center gap-2 border-t border-hair pt-3">
+    <button class="chip chip-brand chip-tall" disabled={!open} onclick={() => answer(item, { options: [0], text: "" })}>Create routine</button>
+    <button class="chip chip-tall" disabled={!open} onclick={() => answer(item, { options: [1], text: "" })}>Cancel</button>
+  </div>
+{:else}
 <div class:opacity-60={!open}>
   {#if many}
     <div class="flex items-center gap-2 text-[12px] text-muted">
@@ -132,3 +159,4 @@
     </button>
   </div>
 </div>
+{/if}

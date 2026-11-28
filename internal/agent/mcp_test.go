@@ -249,12 +249,12 @@ func TestMCPNothingConfiguredChangesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "097d4e9ec545178f5d5a68e1bc9ff65157751370a331e81a6b7f34644c314191" {
-			t.Errorf("%s mcp.json: native tool definitions changed: %s", state, raw)
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "ba7a1359c45ee76765919978cba29939bfd64339bbadd6b24fb9672b593fdc13" {
+			t.Errorf("%s mcp.json: native tool definitions changed: %s", state, got)
 		}
 		system := rendered.systemMessage(h.agent, "linux", "2026-01-01", b)
-		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(system.Content))); got != "a706460ac734ae4e9d3d1c0f90f4b6bf582024f666898e38bba8073e504859a1" {
-			t.Errorf("%s mcp.json: system prompt changed: %s", state, system.Content)
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(system.Content))); got != "6d5d22ec6a68c112bdaa8b35d17d24700f87b55b63fbb3cd2006df44f89f87df" {
+			t.Errorf("%s mcp.json: system prompt changed: %s", state, got)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(h.paths.Home, "mcp")); !os.IsNotExist(err) {

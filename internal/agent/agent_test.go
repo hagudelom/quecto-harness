@@ -2855,7 +2855,7 @@ func mustJSON(v any) string {
 }
 
 func TestContextBreakdownIsEstimatedFromThePrompt(t *testing.T) {
-	h := newHarness(t, "stream_plain.txt", "stream_title.txt")
+	h := newHarness(t, "stream_summary.txt", "stream_title.txt")
 	s := h.session(t)
 	h.engine.Send(s.ID, "what is in this project", nil)
 	waitIdle(t, s)
@@ -2886,8 +2886,8 @@ func TestContextBreakdownIsEstimatedFromThePrompt(t *testing.T) {
 	if want := schemaChars / charsPerToken; parts.Tools != want {
 		t.Errorf("tools = %d, want %d", parts.Tools, want)
 	}
-	// The turn reported 3950 prompt and 48 completion tokens.
-	if want := 3950 + 48 - parts.System - parts.Tools; parts.Messages != want {
+	// The turn reported 12200 prompt and 18 completion tokens.
+	if want := 12200 + 18 - parts.System - parts.Tools; parts.Messages != want {
 		t.Errorf("messages = %d, want %d", parts.Messages, want)
 	}
 }
@@ -2974,7 +2974,7 @@ func TestProjectRulesReachTheRequest(t *testing.T) {
 // A file that grows between turns is a different prompt, and the estimate is
 // re-taken at the next turn start rather than the old one standing.
 func TestProjectRulesReestimatedWhenTheFileGrows(t *testing.T) {
-	h := newHarness(t, "stream_plain.txt", "stream_plain.txt")
+	h := newHarness(t, "stream_summary.txt", "stream_summary.txt")
 	if err := os.WriteFile(filepath.Join(h.project, "AGENTS.md"), []byte(rulesMarker), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -3031,7 +3031,7 @@ func TestProjectRulesReadCaseInsensitive(t *testing.T) {
 }
 
 func TestContextBreakdownIncludesProjectRules(t *testing.T) {
-	h := newHarness(t, "stream_plain.txt")
+	h := newHarness(t, "stream_summary.txt")
 	if err := os.WriteFile(filepath.Join(h.project, "AGENTS.md"), []byte(rulesMarker), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -3054,14 +3054,14 @@ func TestContextBreakdownIncludesProjectRules(t *testing.T) {
 	if want := (sysChars - baseChars) / charsPerToken; parts.Rules != want {
 		t.Errorf("rules = %d, want %d", parts.Rules, want)
 	}
-	// The turn reported 3950 prompt and 48 completion tokens.
-	if want := 3950 + 48 - parts.System - parts.Rules - parts.Tools; parts.Messages != want {
+	// The turn reported 12200 prompt and 18 completion tokens.
+	if want := 12200 + 18 - parts.System - parts.Rules - parts.Tools; parts.Messages != want {
 		t.Errorf("messages = %d, want %d", parts.Messages, want)
 	}
 }
 
 func TestProjectRulesOverTheLimitAreNotInjected(t *testing.T) {
-	h := newHarness(t, "stream_plain.txt", "stream_plain.txt")
+	h := newHarness(t, "stream_summary.txt", "stream_summary.txt")
 	big := bytes.Repeat([]byte("x "), (tools.MaxAttachment+2048)/2)
 	if err := os.WriteFile(filepath.Join(h.project, "AGENTS.md"), big, 0o644); err != nil {
 		t.Fatal(err)
@@ -3139,7 +3139,7 @@ func TestForgetDropsWhatWasReadFromAnAgent(t *testing.T) {
 // That agent's own turn takes its only slot, so there is nobody to hand work
 // to and subagent is not sent.
 func topBrief() brief {
-	return brief{offer: tools.Offer{Mode: config.WorkExecute, Ask: true, Message: true}}
+	return brief{offer: tools.Offer{Mode: config.WorkExecute, Ask: true, Schedule: true, Message: true}}
 }
 
 // A compaction keeps the latest messages word for word, starting on an

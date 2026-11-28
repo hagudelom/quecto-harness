@@ -114,7 +114,7 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 			b.moved.To = project
 		}
 	}
-	b.offer = tools.Offer{Set: set, Mode: mode, Ask: parent == "", Message: s.routine == nil, FixedProject: s.routine != nil, Search: cfg.Search.Enabled(), MCPConfigured: cfg.MCPConfigured}
+	b.offer = tools.Offer{Set: set, Mode: mode, Ask: parent == "", Schedule: parent == "" && s.routine == nil, Message: s.routine == nil, FixedProject: s.routine != nil, Search: cfg.Search.Enabled(), MCPConfigured: cfg.MCPConfigured}
 	if parent != "" {
 		// A subagent hands work to nobody and asks nobody, but it still
 		// searches: research delegated down is what web_search is for.

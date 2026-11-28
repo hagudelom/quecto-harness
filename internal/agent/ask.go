@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/jesdga95/quecto-harness/internal/llm"
+	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
 
@@ -40,13 +41,14 @@ type Option struct {
 // place in the call that asked it, so a page that reloads mid-call resumes the
 // stepper at the question that is open.
 type Question struct {
-	ID        string   `json:"id"`
-	SessionID string   `json:"session"`
-	CallID    string   `json:"call_id"`
-	Index     int      `json:"index"`
-	Text      string   `json:"question"`
-	Options   []Option `json:"options"`
-	Multi     bool     `json:"multi_select,omitempty"`
+	Proposal  *routines.Proposal `json:"proposal,omitempty"`
+	ID        string             `json:"id"`
+	SessionID string             `json:"session"`
+	CallID    string             `json:"call_id"`
+	Index     int                `json:"index"`
+	Text      string             `json:"question"`
+	Options   []Option           `json:"options"`
+	Multi     bool               `json:"multi_select,omitempty"`
 }
 
 // Answer is what came back. Options are indexes into the question's own list;

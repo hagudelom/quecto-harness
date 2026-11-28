@@ -415,7 +415,7 @@ export type HarnessEvent =
   /** A tool call is waiting on an answer. The row the call drew is the card,
       so this carries the id to answer rather than the question again. index is
       the question's place in a call that asked several. */
-  | { type: "question"; id: string; ask: string; index: number }
+  | { type: "question"; id: string; ask: string; index: number; proposal?: RoutineProposal }
   | {
       type: "usage";
       prompt_tokens: number;
@@ -534,6 +534,7 @@ export type TranscriptItem =
       /** The question a waiting ask_user_question call is on, in a call that
           asked several. */
       askIndex?: number;
+      proposal?: RoutineProposal;
       /** Set on a subagent call: the subagent it started and where that
           subagent has got to. */
       child?: { session: string; agent: string; status: TurnStatus };
@@ -902,6 +903,8 @@ export interface Routine extends RoutineDraft {
   id: string;
   next?: string;
 }
+
+export type RoutineProposal = RoutineDraft & { next: string; zone: string };
 
 export interface RoutineRun {
   id: string;

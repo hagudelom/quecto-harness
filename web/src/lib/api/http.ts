@@ -1,6 +1,7 @@
 import type {
   Routine,
   RoutineDraft,
+  RoutineProposal,
   RoutineInbox,
   RoutineRun,
   Agent,
@@ -287,7 +288,7 @@ interface WireSnapshot {
   entries?: WireEntry[];
   todos?: { text?: string; status?: string }[] | null;
   pending?: WirePermission[];
-  question?: { id?: string; call_id?: string; index?: number } | null;
+  question?: { id?: string; call_id?: string; index?: number; proposal?: RoutineProposal } | null;
   state?: string;
   parent?: string;
   launcher_gone?: boolean;
@@ -310,6 +311,7 @@ interface WireSnapshot {
 }
 
 interface WireEvent {
+  proposal?: RoutineProposal;
   type?: string;
   project?: string;
   seq?: number;
@@ -1131,10 +1133,13 @@ function toTranscript(snap: WireSnapshot): Transcript {
       .reverse()
       .find(
         (i) =>
-          i.kind === "tool" && (i.name === "ask_user_question" || i.name === "exit_plan_mode") && i.running,
+          i.kind === "tool" && i.running && (asked.call_id
+            ? i.id === asked.call_id || i.id.startsWith(`${asked.call_id}#`)
+            : i.name === "ask_user_question" || i.name === "exit_plan_mode"),
       );
     if (row?.kind === "tool") {
       row.askId = asked.id;
+      row.proposal = asked.proposal;
       if (asked.index !== undefined) row.askIndex = asked.index;
     }
   }
@@ -1477,7 +1482,7 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
       ];
 
     case "question":
-      return [{ type: "question", id: ev.id ?? "", ask: ev.ask ?? "", index: ev.index ?? 0 }];
+      return [{ type: "question", id: ev.id ?? "", ask: ev.ask ?? "", index: ev.index ?? 0, proposal: ev.proposal }];
 
     case "usage": {
       const prompt = ev.prompt_tokens ?? 0;

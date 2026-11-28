@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/perms"
+	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
@@ -216,4 +218,66 @@ func routineRefusal(s *Session, runner *tools.Runner, call llm.ToolCall, record 
 	}
 	record.Decision, record.Reason = string(perms.DecideDeny), reason
 	return perms.Decision{Kind: perms.DecideDeny, Reason: reason}, true
+}
+
+func (e *Engine) SetCalendar(calendar *routines.Manager) { e.calendar = calendar }
+
+func (e *Engine) proposeRoutine(ctx context.Context, s *Session, call llm.ToolCall) (tools.Result, error) {
+	s.mu.Lock()
+	available := s.Parent == "" && s.routine == nil
+	project := s.Project
+	if s.Scratch {
+		project = ""
+	}
+	s.mu.Unlock()
+	if !available {
+		return tools.Result{}, errors.New("schedule is unavailable in this session")
+	}
+	if project == "" {
+		return tools.Result{}, errors.New("schedule requires a project folder")
+	}
+	if e.calendar == nil {
+		return tools.Result{}, errors.New("schedule: the routine calendar is unavailable")
+	}
+	var args struct {
+		Name     string      `json:"name"`
+		Prompt   string      `json:"prompt"`
+		Schedule string      `json:"schedule"`
+		Mode     config.Mode `json:"mode"`
+		Missed   *string     `json:"missed"`
+		Agent    string      `json:"agent"`
+	}
+	if err := tools.DecodeArgs("schedule", json.RawMessage(call.Function.Arguments), &args); err != nil {
+		return tools.Result{}, err
+	}
+	edit := routines.Edit{
+		Name: &args.Name, Project: &project, Prompt: &args.Prompt,
+		Schedule: &args.Schedule, Mode: &args.Mode, Missed: args.Missed,
+		Agent: &args.Agent,
+	}
+	proposal, err := e.calendar.Propose(edit)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("schedule: %w", err)
+	}
+	q := Question{
+		ID: newQuestionID(), CallID: call.ID, SessionID: s.ID, Text: "Create routine?",
+		Options: []Option{{Label: "Create routine"}, {Label: "Cancel"}}, Proposal: &proposal,
+	}
+	ans, err := e.waitOn(ctx, s, q, func() {
+		e.publish(s.ID, ev("question", map[string]any{"id": call.ID, "ask": q.ID, "proposal": proposal}))
+	})
+	if err != nil || ctx.Err() != nil {
+		return tools.Result{Output: "routine proposal canceled: the session stopped"}, nil
+	}
+	if len(ans.Options) != 1 || ans.Options[0] != 0 || ans.Text != "" {
+		return tools.Result{Output: "routine rejected by the user"}, nil
+	}
+	created, err := e.calendar.Confirm(proposal)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("schedule: %w", err)
+	}
+	return tools.Result{
+		Output: fmt.Sprintf("created routine %s (%s), next run %s", created.ID, created.Name, created.Next.Format(time.RFC3339Nano)),
+		Meta:   map[string]any{"routine_id": created.ID},
+	}, nil
 }

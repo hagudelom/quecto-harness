@@ -12,6 +12,8 @@ test("Common calendar schedules show the time and day", () => {
     ["0 */6 * * *", "custom", "Every 6 hours"],
     ["@every 2.05h", "custom", "Every 2.05 hours"],
     ["@every 2h30m", "custom", "Every 2 hours 30 minutes"],
+    ["*/15 * * * *", "custom", "Every 15 minutes"],
+    ["0 9 1 * *", "custom", "Monthly on day 1 at 09:00"],
     ["@every 15m", "custom", "Every 15 minutes"],
   ]) {
     assert.equal(readSchedule(cron).preset, preset);

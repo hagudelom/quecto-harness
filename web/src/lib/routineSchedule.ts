@@ -34,6 +34,19 @@ export function readSchedule(raw: string): Schedule {
   const fields = cron.split(/\s+/);
   if (fields.length !== 5) return custom;
   const [minute, hour, date, month, week] = fields;
+  if (hour === "*" && date === "*" && month === "*" && week === "*") {
+    if (minute === "*") return { ...custom, label: "Every minute" };
+    const step = /^\*\/(\d+)$/.exec(minute);
+    if (step && 60 % Number(step[1]) === 0) {
+      const n = Number(step[1]);
+      return { ...custom, label: n === 1 ? "Every minute" : `Every ${n} minutes` };
+    }
+  }
+  if (/^\d+$/.test(date) && Number(date) >= 1 && Number(date) <= 31 && month === "*" && week === "*"
+      && /^\d+$/.test(hour) && Number(hour) < 24 && /^\d+$/.test(minute) && Number(minute) < 60) {
+    const time = `${String(Number(hour)).padStart(2, "0")}:${String(Number(minute)).padStart(2, "0")}`;
+    return { ...custom, label: `Monthly on day ${Number(date)} at ${time}` };
+  }
   if (!/^\d+$/.test(minute) || Number(minute) > 59 || date !== "*" || month !== "*") return custom;
   const mm = String(Number(minute)).padStart(2, "0");
   if (week === "*" && (hour === "*" || /^\*\/\d+$/.test(hour))) {

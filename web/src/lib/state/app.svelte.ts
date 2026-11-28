@@ -1,3 +1,4 @@
+import { refreshRoutines } from "./routines.svelte";
 import { tick } from "svelte";
 import { notice } from "../storage";
 import { COMPOSE_EVENT } from "../keys";
@@ -1670,6 +1671,7 @@ function onEvent(event: HarnessEvent): void {
   // The event carries an id rather than a name, so the card it filled is what
   // names it. A write or a command can change the working tree.
   if (event.type === "tool_output") {
+    if (typeof event.meta?.routine_id === "string") void refreshRoutines();
     const card = app.items.find((i) => i.id === event.id);
     const touched =
       card?.kind === "tool" && (card.name === "write" || card.name === "edit" || card.name === "bash");
@@ -1757,7 +1759,7 @@ export function blockingPermission(): TranscriptItem | undefined {
 export function pendingQuestion(): TranscriptItem | undefined {
   return app.items.find((i) => {
     if (i.kind !== "tool" || !i.running) return false;
-    if (i.name !== "ask_user_question" && i.name !== "exit_plan_mode") return false;
+    if (i.name !== "ask_user_question" && i.name !== "exit_plan_mode" && i.name !== "schedule") return false;
     // A multi-question call holds the composer for the whole batch, so it is
     // pending while running even between the sub-questions.
     if (i.name === "ask_user_question" && asked(i.args).length > 1) return true;

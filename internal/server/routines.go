@@ -16,6 +16,7 @@ import (
 func (s *Server) StartRoutines(parent context.Context) func() {
 	ctx, cancel := context.WithCancel(parent)
 	s.calendar = routines.Open(ctx, s.cfg.Paths().Home, s.engine, s.checkRoutine)
+	s.engine.SetCalendar(s.calendar)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

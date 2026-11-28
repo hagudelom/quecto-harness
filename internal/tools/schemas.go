@@ -17,6 +17,7 @@ var schemas = buildSchemas()
 // Offer says which tools belong in this turn's request, which of them the
 // harness toolset offers at all, and which of those the session's mode lets run.
 type Offer struct {
+	Schedule      bool
 	FixedProject  bool
 	Set           config.Toolset
 	Mode          config.WorkMode
@@ -27,16 +28,12 @@ type Offer struct {
 	MCPConfigured bool
 }
 
-// modeTools is the fixed list each mode may run. Plan holds no tool that
-// writes project files, change_directory included since a move copies files,
-// and write_plan and exit_plan_mode run in plan mode alone. Every mode sends the
-// same tools, so a mode switch leaves the head of the prompt as it was; a
-// call outside the mode's list is answered, not run.
+// modeTools lists the tools that may run in each work mode.
 var modeTools = map[config.WorkMode][]string{
 	config.WorkPlan: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "remember", "ask_user_question",
 		"subagent", "send_message", "write_plan", "exit_plan_mode", "bash", "processes",
 		"request_directory"},
-	config.WorkExecute: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit",
+	config.WorkExecute: {"schedule", "tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit",
 		"remember", "todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 }
@@ -44,7 +41,7 @@ var modeTools = map[config.WorkMode][]string{
 // setTools is the fixed list each harness toolset offers. A set outside it is
 // a call that is answered rather than run, whatever the mode.
 var setTools = map[config.Toolset][]string{
-	config.ToolsetFull: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
+	config.ToolsetFull: {"schedule", "tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 	config.ToolsetMinimal: {"read", "write", "edit", "bash", "processes"},
@@ -130,13 +127,14 @@ func (o Offer) InSet(name string) bool {
 	return InSet(o.Set, name) && (name != "remember" || o.Ask) && (o.MCPConfigured || !slices.Contains(catalogTools, name))
 }
 
-// Sends reports whether a tool is in this turn's request, which depends on
-// what the harness offers and what the session is offered, and not on its mode.
+// Sends reports whether the tool is included in this turn's request.
 func (o Offer) Sends(name string) bool {
 	if !o.InSet(name) {
 		return false
 	}
 	switch name {
+	case "schedule":
+		return o.Schedule && o.Mode == config.WorkExecute
 	case "ask_user_question", "write_plan", "exit_plan_mode", "change_directory":
 		// change_directory moves the conversation a person started, which a
 		// run they launched may not do.
@@ -419,6 +417,23 @@ func buildSchemas() []llm.Tool {
 			Parameters: mustSchema(map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
+				"additionalProperties": false,
+			}),
+		}},
+		{Type: "function", Function: llm.FunctionSpec{
+			Name:        "schedule",
+			Description: prompts.ToolSchedule(),
+			Parameters: mustSchema(map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":     map[string]string{"type": "string"},
+					"prompt":   map[string]string{"type": "string"},
+					"schedule": map[string]string{"type": "string"},
+					"mode":     map[string]any{"type": "string", "enum": []string{"ask", "allowlist"}},
+					"missed":   map[string]any{"type": "string", "enum": []string{"run_once", "skip"}},
+					"agent":    map[string]string{"type": "string"},
+				},
+				"required":             []string{"name", "prompt", "schedule", "mode"},
 				"additionalProperties": false,
 			}),
 		}},

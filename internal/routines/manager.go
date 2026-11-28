@@ -303,18 +303,81 @@ func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
 	return at.In(zone), displayZone(name), nil
 }
 
-func (m *Manager) Edit(id string, p Edit) (Definition, error) {
+// Proposal holds the calendar values shown for a single confirmation.
+type Proposal struct {
+	Definition
+	Zone string `json:"zone"`
+}
+
+func (m *Manager) Propose(p Edit) (Proposal, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.ready(); err != nil {
+	proposal, err := m.prepareLocked("", p, time.Time{})
+	if err == nil && !proposal.Enabled {
+		return Proposal{}, invalid("A proposed routine must be enabled")
+	}
+	return proposal, err
+}
+
+func (m *Manager) Confirm(proposal Proposal) (Definition, error) {
+	if proposal.Next == nil || !store.ValidID(proposal.ID) {
+		return Definition{}, invalid("Request a new routine proposal")
+	}
+	p := Edit{Name: &proposal.Name, Schedule: &proposal.Schedule, Project: &proposal.Project, Prompt: &proposal.Prompt,
+		Mode: &proposal.Mode, Agent: &proposal.Agent, Missed: &proposal.Missed}
+	return m.edit("", p, &proposal)
+}
+
+func (m *Manager) Edit(id string, p Edit) (Definition, error) {
+	return m.edit(id, p, nil)
+}
+
+func (m *Manager) edit(id string, p Edit, expected *Proposal) (Definition, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var anchor time.Time
+	if expected != nil {
+		if routineIndex(m.state, expected.ID) >= 0 {
+			return Definition{}, invalid("This routine has already been created")
+		}
+		anchor = expected.Anchor
+	}
+	proposal, err := m.prepareLocked(id, p, anchor)
+	if err != nil {
 		return Definition{}, err
+	}
+	d := proposal.Definition
+	if expected != nil {
+		if d.Next == nil || proposal.Zone != expected.Zone || !d.Next.Equal(*expected.Next) {
+			return Definition{}, invalid("The proposed next run changed. Request a new confirmation")
+		}
+		d.ID = expected.ID
+	}
+	d.Next = localTime(d.Next, time.UTC)
+	idx := routineIndex(m.state, id)
+	s := m.state.clone()
+	if idx < 0 {
+		s.Routines = append(s.Routines, d)
+	} else {
+		s.Routines[idx] = d
+	}
+	if err = m.put(s); err != nil {
+		return Definition{}, err
+	}
+	m.signal()
+	return d, nil
+}
+
+func (m *Manager) prepareLocked(id string, p Edit, anchor time.Time) (Proposal, error) {
+	if err := m.ready(); err != nil {
+		return Proposal{}, err
 	}
 	now := m.now().UTC()
 	d := Definition{ID: store.NewID(), Mode: config.ModeAsk, Enabled: true, Missed: "run_once", Anchor: now}
 	idx := routineIndex(m.state, id)
 	if id != "" {
 		if idx < 0 {
-			return Definition{}, ErrMissing
+			return Proposal{}, ErrMissing
 		}
 		d = m.state.Routines[idx]
 	}
@@ -345,37 +408,31 @@ func (m *Manager) Edit(id string, p Edit) (Definition, error) {
 	}
 	spec, err := validateDefinition(d)
 	if err != nil {
-		return Definition{}, err
+		return Proposal{}, err
 	}
 	// Pausing a definition must still work after its folder disappears.
 	if id == "" || d.Enabled || d.Project != old.Project || d.Agent != old.Agent {
 		if err = m.check(d); err != nil {
-			return Definition{}, InputError{err}
+			return Proposal{}, InputError{err}
 		}
 	}
+	zone, name := m.location()
 	if id == "" || d.Schedule != old.Schedule || d.Enabled != old.Enabled {
-		zone, _ := m.location()
 		d.Anchor = now
-		next := spec.next(now, d.Anchor, zone).UTC()
+		if !anchor.IsZero() {
+			d.Anchor = anchor
+		}
+		next := spec.next(now, d.Anchor, zone)
 		if next.IsZero() {
-			return Definition{}, invalid("The schedule has no possible date")
+			return Proposal{}, invalid("The schedule has no possible date")
 		}
 		d.Next = nil
 		if d.Enabled {
+			next = next.In(zone)
 			d.Next = &next
 		}
 	}
-	s := m.state.clone()
-	if idx < 0 {
-		s.Routines = append(s.Routines, d)
-	} else {
-		s.Routines[idx] = d
-	}
-	if err = m.put(s); err != nil {
-		return Definition{}, err
-	}
-	m.signal()
-	return d, nil
+	return Proposal{Definition: d, Zone: displayZone(name)}, nil
 }
 
 func (m *Manager) Delete(id string) error {

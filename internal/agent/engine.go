@@ -18,6 +18,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/mcp"
 	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/prompts"
+	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
@@ -69,6 +70,7 @@ type Engine struct {
 	searches Searches
 	perms    *perms.Broker
 	asks     *asker
+	calendar *routines.Manager
 	hub      Publisher
 	procs    *Registry
 	// mcp runs the configured MCP servers. Nil offers no MCP tools.
@@ -2700,6 +2702,8 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 			}
 		case "todo_write":
 			res, err = e.writeTodos(s, args)
+		case "schedule":
+			res, err = e.proposeRoutine(ctx, s, call)
 		case "ask_user_question":
 			res, err = e.askQuestion(ctx, s, call)
 		case "subagent":
