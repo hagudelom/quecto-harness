@@ -54,7 +54,7 @@
   bind:this={el}
   class="popover"
   popover="manual"
-  use:placePopover={{ up, align, width: fill ? undefined : width, min }}
+  use:placePopover={{ up, align, width: fill ? undefined : width, min, onclose }}
 >
   {@render children()}
 </div>
