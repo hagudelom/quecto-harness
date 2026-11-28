@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { placePopover } from "../placePopover";
   import { COMPOSE_EVENT } from "../keys";
   import AddMenu from "./AddMenu.svelte";
   import ArrowUp from "phosphor-svelte/lib/ArrowUpIcon";
@@ -279,6 +280,7 @@
   // list under it comes from the project, and a choice puts the path in the
   // message for the model to read.
   let mention = $state<{ start: number; query: string } | null>(null);
+  let mentionList = $state<HTMLDivElement>();
   let hits = $state<string[]>([]);
   let pick = $state(0);
   let asked = 0;
@@ -349,6 +351,7 @@
         event.preventDefault();
         const step = event.key === "ArrowDown" ? 1 : -1;
         pick = (pick + step + hits.length) % hits.length;
+        mentionList?.children[pick]?.scrollIntoView({ block: "nearest" });
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
@@ -421,7 +424,13 @@
 
       <div class="relative">
       {#if mention && hits.length > 0}
-        <div class="popover mention-list absolute right-0 bottom-full left-0 z-40 mb-3" role="listbox">
+        <div
+          bind:this={mentionList}
+          class="popover mention-list"
+          role="listbox"
+          popover="manual"
+          use:placePopover={{ up: true, gap: 12 }}
+        >
           {#each hits as path, i (path)}
             <button
               class="popover-item"
