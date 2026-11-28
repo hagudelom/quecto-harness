@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from "../state/app.svelte";
-  import { inspectRun, markRunRead, openRoutineRun, routines, runLabels, runTime } from "../state/routines.svelte";
+  import { inspectRun, markRunRead, openRoutineRun, routines, routineDeleted, runLabels, runTone, runTime } from "../state/routines.svelte";
   import RoutineRuns from "./RoutineRuns.svelte";
   import Modal from "./Modal.svelte";
 
@@ -24,7 +24,8 @@
     {#if detail}
       <div class="flex flex-col items-start gap-3 p-5">
         <h3 class="text-[16px] font-medium">{detail.name}</h3>
-        <span class="text-[13px] text-muted">{runLabels[detail.status]} · {runTime(detail.scheduledAt || detail.startedAt)}</span>
+        {#if routineDeleted(detail.routineId)}<p class="text-[13px] text-muted">Routine deleted</p>{/if}
+        <span class="text-[13px] text-muted"><span class={runTone(detail.status)}>{runLabels[detail.status]}</span> · {runTime(detail.scheduledAt || detail.startedAt)}</span>
         <p class="break-all text-[13px] text-muted">{detail.project}</p>
         {#if detail.trigger === "recovered"}
           <dl class="grid grid-cols-[auto_1fr] gap-x-4 text-[13px]">
