@@ -394,3 +394,17 @@ func TestMissingAsideKeepsItsUnreadableTrashNotice(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+
+// A move whose removal order and notice are both damaged is still listed by
+// the folder its owner record names.
+func TestAMoveWithItsOrderAndNoticeDamagedIsListed(t *testing.T) {
+	useTrash(t)
+	root := t.TempDir()
+	l := NewScratchLedger(t.TempDir(), root, "store")
+	dir := pendingMove(t, l, root)
+	writeFile(t, l.orderPath(dir), "{")
+	writeFile(t, l.failurePath(dir), "{")
+	if notice := onlyNotice(t, l); notice.Path != dir || notice.Record != l.failurePath(dir) || !strings.Contains(notice.Reason, "removal order") {
+		t.Fatalf("Notice = %+v", notice)
+	}
+}

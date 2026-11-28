@@ -871,6 +871,10 @@ func (l *ScratchLedger) damagedNotice(base string) *TrashFailure {
 		}
 	}
 	if !waiting && !errors.Is(err, fs.ErrNotExist) {
+		if err := readJSON(l.orderPath(path), &RemovalOrder{}); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return &TrashFailure{Path: path, Waiting: true, Record: l.failurePath(base),
+				Reason: "its trash notice and its removal order could not be read"}
+		}
 		return nil
 	}
 	if !owner.matchesFolder(path) {
