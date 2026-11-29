@@ -117,7 +117,7 @@
   {/each}
 </div>
 
-<div class="field-card">
+<div class="field-card wrap-anywhere">
   <div class="flex items-center justify-between gap-4">
     <h4 class="field-head">Transcript recovery</h4>
     <button class="btn btn-sm btn-ghost" disabled={checking} onclick={checkTranscripts}>Check transcripts</button>
