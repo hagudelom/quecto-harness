@@ -109,10 +109,11 @@ func (s *state) pruneInbox(now time.Time) bool {
 	seen := make(map[string]int)
 	for i := len(s.Runs) - 1; i >= 0; i-- {
 		r := s.Runs[i]
-		if r.active() || r.Seen < r.Revision || (r.Key != "" && now.Sub(r.StartedAt) < keyWindow) {
+		if r.active() || r.Seen < r.Revision {
 			continue
 		}
-		if seen[r.RoutineID]++; seen[r.RoutineID] > keptRuns {
+		seen[r.RoutineID]++
+		if seen[r.RoutineID] > keptRuns && (r.Key == "" || now.Sub(r.StartedAt) >= keyWindow) {
 			drop[i] = true
 		}
 	}

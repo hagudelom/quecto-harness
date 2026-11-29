@@ -703,3 +703,39 @@ func TestHistoryKeepsNewestReadRunsAndRecentKeys(t *testing.T) {
 		t.Fatal("history did not keep the newest read runs and the unread one")
 	}
 }
+
+func TestRecentKeysCountTowardTheHistory(t *testing.T) {
+	r := newRig(t)
+	d := r.add(t, "Check", "@once 2099-01-01T09:00", "/project")
+	finish := func(key string) {
+		run, err := r.Manual(d.ID, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.eng.states[run.SessionID] = "completed"
+		r.step(t)
+		for _, got := range r.Snapshot().Runs {
+			if got.ID == run.ID {
+				if err := r.Read(run.ID, got.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	for i := 0; i < keptRuns; i++ {
+		finish(fmt.Sprintf("old-%d", i))
+	}
+	r.clock = r.clock.Add(keyWindow + time.Hour)
+	for i := 0; i < keptRuns+5; i++ {
+		finish(fmt.Sprintf("new-%d", i))
+	}
+	manual := 0
+	for _, got := range r.Snapshot().Runs {
+		if got.Trigger == "manual" {
+			manual++
+		}
+	}
+	if manual != keptRuns+5 {
+		t.Fatalf("kept %d manual runs, want the %d with recent keys", manual, keptRuns+5)
+	}
+}

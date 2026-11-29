@@ -3959,3 +3959,17 @@ func TestTheMCPToolChoiceIsSaved(t *testing.T) {
 		t.Errorf("wiki: enabled = %v, want null", v)
 	}
 }
+
+func TestGetSessionTellsMissingFromUnreadable(t *testing.T) {
+	f := newFixture(t)
+	if w := f.do(t, "GET", "/api/sessions/sess_aaaaaaaaaaaaaaaa", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("missing session: %d %s", w.Code, w.Body)
+	}
+	path := filepath.Join(f.cfg.Paths().Sessions, "sess_cccccccccccccccc.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "GET", "/api/sessions/sess_cccccccccccccccc", nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("unreadable session: %d %s", w.Code, w.Body)
+	}
+}

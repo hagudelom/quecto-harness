@@ -589,8 +589,12 @@ func (s *Server) children(id string) []map[string]any {
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	sess, err := s.engine.Open(r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, agent.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "No session with that id: it may have been deleted")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not read the session: "+err.Error())
 		return
 	}
 	view := sess.View(func() int64 { return s.hub.Mark(sess.ID) })

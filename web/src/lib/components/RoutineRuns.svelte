@@ -1,23 +1,24 @@
 <script lang="ts">
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
-  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTime, runTimeTitle, runTone } from "../state/routines.svelte";
+  import { routines, routineDeleted, runOrigins, runLabels, runTime, runTimeTitle, runTone } from "../state/routines.svelte";
   import type { RoutineRun } from "../api";
 
-  let { runs }: { runs: RoutineRun[] } = $props();
+  let { runs, onpick }: { runs: RoutineRun[]; onpick: (run: RoutineRun, index: number) => void } = $props();
 
   // The inbox lists what needs attention: a run waiting on a decision, then
   // one still running, then any result not yet read, newest first in each.
   const rank = (r: RoutineRun) =>
     r.status === "waiting_permission" || r.status === "waiting_answer" ? 0 : r.status === "running" ? 1 : r.revision > r.seen ? 2 : -1;
+  const at = (r: RoutineRun) => Date.parse(r.scheduledAt || r.startedAt) || 0;
   const sorted = $derived(runs.filter((r) => rank(r) >= 0)
-    .map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r));
+    .map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || at(b.r) - at(a.r) || a.i - b.i).map((x) => x.r));
 </script>
 
 {#if routines.error}
   <p class="px-5 py-3 text-[13px] text-crit" role="alert">{routines.error}</p>
 {/if}
-{#each sorted as run (run.id)}
-  <button class="inbox-row" onclick={() => inspectRun(run)}>
+{#each sorted as run, i (run.id)}
+  <button class="inbox-row" onclick={() => onpick(run, i)}>
     <span class="slot">{#if run.revision > run.seen}<span class="finished" role="img" aria-label="Unread"></span>{/if}</span>
     <span class="min-w-0 flex-1">
       <span class="block truncate text-[13.5px] font-medium">{run.name}</span>

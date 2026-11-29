@@ -11,7 +11,9 @@
   import { toast } from "../state/toast.svelte";
   import { inspectRun, openRoutineRun, refreshRoutines, routines, runLabels, runTime, runTimeTitle, startRoutine } from "../state/routines.svelte";
 
-  let { onleave }: { onleave: () => Promise<boolean> } = $props();
+  // onleave keeps or discards a draft, runs open, and closes Settings only when
+  // open reports that it navigated.
+  let { onleave }: { onleave: (open: () => Promise<boolean>) => Promise<boolean> } = $props();
   let draft = $state<RoutineDraft | null>(null);
   let original = $state<RoutineDraft | null>(null);
   let editing = $state("");
@@ -191,7 +193,7 @@
   <p class="text-[13px] text-crit" role="alert">{error || routines.error}</p>
   {#if conflictId}
     {@const active = routines.runs.find((r) => r.id === conflictId)}
-    {#if active?.sessionId}<button class="btn btn-sm btn-ghost self-start" onclick={async () => { if (await onleave()) await openRoutineRun(active); }}>Open active run</button>{/if}
+    {#if active?.sessionId}<button class="btn btn-sm btn-ghost self-start" onclick={() => onleave(() => openRoutineRun(active))}>Open active run</button>{/if}
   {/if}
 {/if}
 
@@ -273,7 +275,7 @@
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
     <RoutineRow routine={r} {last} {busy} onedit={() => edit(r)} onrun={() => run(r)}
       ontoggle={() => setEnabled(r.id, !r.enabled)} ondelete={() => remove(r)}
-      oninspect={async (run) => { if (!run.sessionId || run.sessionDeleted || await onleave()) inspectRun(run); }} />
+      oninspect={(run) => run.sessionId && !run.sessionDeleted ? onleave(() => openRoutineRun(run)) : inspectRun(run)} />
   {:else}
     {#if !routines.error}
       {#if routines.loaded}

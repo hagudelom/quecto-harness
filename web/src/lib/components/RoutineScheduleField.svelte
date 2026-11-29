@@ -64,9 +64,9 @@
         <span class="min-w-0 flex-1 truncate">{rule}</span><PencilSimple size={14} class="shrink-0 text-muted" />
       </button>
     {:else if preset === "weekly" || preset === "once"}
-      <!-- A native date or time control needs its width, so the pair stacks
-           in a narrow column. -->
-      <div class="@container min-w-0"><div class="grid gap-3 @[16rem]:grid-cols-2">
+      <!-- A native date control needs about ten rem, so the pair sits side by
+           side only when both fit. -->
+      <div class="min-w-0"><div class="pair grid gap-3">
         {#if preset === "weekly"}
           <OptionPicker label="Day" value={String(day)} options={days} onpick={(v) => { day = Number(v); update(); }} />
         {:else}
@@ -97,6 +97,7 @@
 </div>
 
 <style>
+  .pair { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
   .rule {
     display: flex;
     align-items: center;

@@ -111,6 +111,12 @@ export async function markRunRead(run: RoutineRun) {
   await refreshRoutines();
 }
 
+/** Why a run has no conversation to open, from what the server stored. */
+export function runReason(run: RoutineRun): string {
+  const parts = [run.detail, run.sessionDeleted ? "Its conversation was deleted." : ""].filter(Boolean);
+  return parts.length ? parts.join(" ") : runLabels[run.status];
+}
+
 // A run is read in its conversation, opened by ID wherever it now lives. It
 // counts as read once the conversation opens or is confirmed gone; a run that
 // never had one says why and counts as read.
@@ -119,21 +125,21 @@ export async function inspectRun(run: RoutineRun) {
     await openRoutineRun(run);
     return;
   }
-  const why = run.detail || (run.sessionDeleted ? "Its conversation was deleted." : runLabels[run.status]);
-  toast(`${run.name}: ${why}`, "info");
+  toast(`${run.name}: ${runReason(run)}`, "info");
   await markRunRead(run);
 }
 
-export async function openRoutineRun(run: RoutineRun) {
-  if (!run.sessionId) return;
+export async function openRoutineRun(run: RoutineRun): Promise<boolean> {
+  if (!run.sessionId) return false;
   const opened = await selectSession(run.sessionId, () => {
     toast(`${run.name}: its conversation was deleted.`, "info");
     void markRunRead(run);
     void loadSessions();
   });
-  if (!opened) return;
+  if (!opened) return false;
   routines.inboxOpen = false;
   await markRunRead(run);
+  return true;
 }
 
 const pendingKeys = new Map<string, string>();

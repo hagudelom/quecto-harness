@@ -63,6 +63,7 @@ function durationLabel(value: string): string | undefined {
 
 /** The schedule in words, or a plain name for an expression with no reading. */
 export function ruleLabel(raw: string, localOccurrence?: string): string {
+  if (!raw.trim()) return "";
   const label = readSchedule(raw, localOccurrence).label;
   return label.trim() === raw.trim() ? "Custom schedule" : label;
 }
