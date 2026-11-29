@@ -15,6 +15,8 @@
   let draft = $state<RoutineDraft | null>(null);
   let original = $state<RoutineDraft | null>(null);
   let editing = $state("");
+  let advanced = $state(false);
+  const dirty = $derived(!!draft && JSON.stringify(draft) !== JSON.stringify(original));
   let busy = $state(false);
   let error = $state("");
   let conflictId = $state("");
@@ -36,6 +38,7 @@
   });
   let preview = $state<{ next?: string; zone: string }>();
   let previewError = $state("");
+  let invalidSchedule = $state(false);
   let elapsed = $state(false);
   $effect(() => {
     elapsed = false;
@@ -48,9 +51,12 @@
   $effect(() => {
     const schedule = draft?.schedule.trim();
     const id = editing;
+    // Resuming an interval gives it a new anchor.
+    void draft?.enabled;
     // A new server zone changes the next occurrence of a wall-clock schedule.
     void routines.zone;
     previewError = "";
+    invalidSchedule = false;
     preview = undefined;
     if (!schedule) return;
     let current = true;
@@ -60,6 +66,7 @@
         if (current) preview = result;
       } catch (err) {
         if (!current) return;
+        invalidSchedule = err instanceof ApiError && err.status === 400;
         previewError = err instanceof Error ? err.message : "Could not preview the schedule.";
       }
     }, 250);
@@ -73,7 +80,7 @@
 
   export async function canLeave() {
     if (busy) return false;
-    if (!draft || JSON.stringify(draft) === JSON.stringify(original)) return true;
+    if (!dirty) return true;
     return confirm({ title: "Discard routine changes?", body: "Your changes have not been saved.", confirmLabel: "Discard" });
   }
 
@@ -85,6 +92,7 @@
       agent: r?.agent ?? "",
       mode: r?.mode ?? "ask", missed: r?.missed ?? "run_once", enabled: r?.enabled ?? true,
     };
+    advanced = draft.mode !== "ask" || draft.missed !== "run_once" || !!draft.agent;
     original = $state.snapshot(draft);
     error = "";
   }
@@ -109,7 +117,7 @@
   }
 
   function save(runNow = false) {
-    if (!draft) return;
+    if (!draft || (editing && !dirty) || !draft.schedule.trim() || invalidSchedule) return;
     const changes = $state.snapshot(draft);
     void act(async () => {
       if (editing && original) {
@@ -125,14 +133,28 @@
     });
   }
 
-  function pause(r: Routine) {
-    if (!r.enabled && r.schedule.trim().startsWith("@once")) {
-      edit(r);
-      if (draft) draft.enabled = true;
+  function setEnabled(id: string, enabled: boolean) {
+    if (enabled && editing === id && draft && original && draft.schedule !== original.schedule) {
+      draft.enabled = true;
       return;
     }
     void act(async () => {
-      await api.updateRoutine(r.id, { enabled: !r.enabled });
+      try {
+        await api.updateRoutine(id, { enabled });
+      } catch (err) {
+        if (!(err instanceof ApiError && err.body?.code === "once_elapsed")) throw err;
+        if (!draft) {
+          const routine = routines.definitions.find(r => r.id === id);
+          if (!routine) throw err;
+          edit(routine);
+        }
+        if (draft) draft.enabled = true;
+        return;
+      }
+      if (editing === id && draft && original) {
+        draft.enabled = enabled;
+        original.enabled = enabled;
+      }
       await refreshRoutines();
     });
   }
@@ -183,43 +205,44 @@
     <label class="flex flex-col gap-1.5">
       <span class="label">Prompt</span><textarea class="input" rows="2" required bind:value={draft.prompt}></textarea>
     </label>
-    <div class="flex flex-col gap-1.5">
-      <RoutineScheduleField bind:value={draft.schedule} zoneMark={zoneSuffix(preview?.zone || routines.zone, routines.browserZone)} />
-      {#if previewError}
-        <p class="text-[11.5px] text-crit" role="status">{previewError}</p>
-      {:else if elapsed}
-        <p class="text-[11.5px] text-muted" role="status">The scheduled time has passed. Run now or choose another time.</p>
-      {:else if preview?.next && draft.enabled}
-        <p class="flex flex-wrap gap-x-2 text-[11.5px]" role="status"><span class="text-muted">Next run</span><span>{runTime(preview.next, preview.zone)}</span></p>
-      {/if}
-    </div>
-    <div class="grid gap-3 sm:grid-cols-2">
-      <div class="flex min-w-0 flex-col gap-1.5">
-        <span class="label">Permissions</span>
-        <OptionPicker label="Permissions" value={draft.mode} options={permissionChoices} onpick={(value) => { if (draft) draft.mode = value; }} />
+    <RoutineScheduleField bind:value={draft.schedule} creating={!editing}
+      zoneMark={zoneSuffix(preview?.zone || routines.zone, routines.browserZone)}
+      nextRun={preview?.next && draft.enabled ? runTime(preview.next, preview.zone) : ""}
+      error={previewError} {elapsed} />
+    <details bind:open={advanced}>
+      <summary class="cursor-pointer text-[13px] font-medium">Advanced</summary>
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        <div class="flex min-w-0 flex-col gap-1.5">
+          <span class="label">Permissions</span>
+          <OptionPicker label="Permissions" value={draft.mode} options={permissionChoices} onpick={(value) => { if (draft) draft.mode = value; }} />
+        </div>
+        <div class="flex min-w-0 flex-col gap-1.5">
+          <span class="label">Missed runs</span>
+          <OptionPicker label="Missed runs" value={draft.missed} options={missedChoices} onpick={(value) => { if (draft) draft.missed = value; }} />
+        </div>
+        <div class="flex min-w-0 flex-col gap-1.5">
+          <span class="label">Agent</span>
+          <OptionPicker label="Agent" value={draft.agent ?? ""} options={agentChoices} onpick={(value) => { if (draft) draft.agent = value; }} />
+        </div>
       </div>
-      <div class="flex min-w-0 flex-col gap-1.5">
-        <span class="label">Missed runs</span>
-        <OptionPicker label="Missed runs" value={draft.missed} options={missedChoices} onpick={(value) => { if (draft) draft.missed = value; }} />
-      </div>
-    </div>
-    <div class="grid gap-3 sm:grid-cols-2">
-      <div class="flex min-w-0 flex-col gap-1.5">
-        <span class="label">Agent</span>
-        <OptionPicker label="Agent" value={draft.agent ?? ""} options={agentChoices} onpick={(value) => { if (draft) draft.agent = value; }} />
-      </div>
-      <label class="flex cursor-pointer flex-col items-start gap-1.5">
-        <span class="label">Enabled</span>
-        <span class="flex min-h-9 items-center"><input class="switch" type="checkbox" bind:checked={draft.enabled} /></span>
-      </label>
-    </div>
-    <div class="flex justify-end gap-2.5 border-t border-hair pt-3">
+    </details>
+    <div class="flex flex-wrap justify-end gap-2 border-t border-hair pt-3">
       <button type="button" class="btn btn-sm btn-ghost" disabled={busy} onclick={async () => { if (await canLeave()) { draft = null; error = ""; } }}>Cancel</button>
+      {#if editing}
+        <button type="button" class="btn btn-sm btn-ghost" disabled={busy}
+          onclick={() => {
+            if (!draft || !original) return;
+            if (draft.enabled !== original.enabled) draft.enabled = original.enabled;
+            else setEnabled(editing, !draft.enabled);
+          }}>{draft.enabled !== original?.enabled ? "Cancel resume" : draft.enabled ? "Pause" : "Resume"}</button>
+      {/if}
       {#if elapsed}
         <button type="button" class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}
           onclick={(e) => { if (e.currentTarget.form?.reportValidity()) save(true); }}>Run now</button>
       {:else}
-        <button class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}>Save routine</button>
+        <button class="btn btn-sm btn-primary" disabled={busy || (!!editing && !dirty) || !draft.schedule.trim() || invalidSchedule || !projects.some((p) => p.value === draft?.project)}>
+          {editing ? "Save routine" : "Create routine"}
+        </button>
       {/if}
     </div>
   </form>
@@ -247,7 +270,7 @@
       </RoutineFacts>
       <div class="flex flex-wrap gap-2 border-t border-hair pt-3">
         <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => run(r)}>Run now</button>
-        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => pause(r)}>{r.enabled ? "Pause" : "Resume"}</button>
+        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => setEnabled(r.id, !r.enabled)}>{r.enabled ? "Pause" : "Resume"}</button>
         <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => edit(r)}>Edit</button>
         <button class="btn btn-sm btn-ghost ml-auto" disabled={busy} onclick={() => remove(r)}>Delete</button>
       </div>
