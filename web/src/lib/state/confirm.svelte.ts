@@ -4,6 +4,7 @@
 export type ConfirmRequest = {
   title: string;
   body?: string;
+  bodyTitle?: string;
   files?: string[];
   confirmLabel?: string;
   destructive?: boolean;

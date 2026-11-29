@@ -76,7 +76,7 @@
   type Drag = { kind: "project"; id: string } | { kind: "session"; id: string; project: string };
 
   let drag = $state<Drag | null>(null);
-  // The row a drop would land against, and which of its edges it takes.
+  // The destination group and the edge used when reordering projects.
   let over = $state<{ target: Drag; before: boolean } | null>(null);
 
   // A query narrows the lists, and the order of a narrow list is not the
@@ -119,8 +119,7 @@
     over = null;
   }
 
-  // A drop anywhere in the list is allowed, so a release in the gap between
-  // rows lands at the edge the indicator last showed.
+  // A project released between groups takes the edge the indicator last showed.
   function navDragOver(e: DragEvent): void {
     if (drag?.kind === "project" || over) e.preventDefault();
   }
@@ -365,17 +364,18 @@
       ondrop={drop}
     >
       {#each projects() as project (project.path)}
-        <!-- The whole group is the drop target, since a drop moves the project
-             with its sessions, and the line marks the group's edge. -->
+        {@const targeted = canDrag && over?.target.id === project.path}
+        {@const reordering = targeted && drag?.kind === "project"}
         <div
           class="project-group"
           data-project={project.path}
+          class:is-drop-target={targeted && drag?.kind === "session"}
           class:is-dragging={drag?.kind === "project" && drag.id === project.path}
           role="group"
           ondragover={(e) => passOverRow(e, { kind: "project", id: project.path })}
           ondragleave={(e) => leaveRow(e, project.path)}
         >
-          {#if canDrag && over && over.target.id === project.path && over.before}
+          {#if reordering && over?.before}
             <div class="drop-line is-top"></div>
           {/if}
           <div class="row-wrap" class:is-draggable={canDrag}>
@@ -420,7 +420,7 @@
           {:else}
             <div class="mb-2"></div>
           {/if}
-          {#if canDrag && over && over.target.id === project.path && !over.before}
+          {#if reordering && !over?.before}
             <div class="drop-line is-bottom"></div>
           {/if}
         </div>

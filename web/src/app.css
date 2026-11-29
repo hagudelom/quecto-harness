@@ -2044,8 +2044,11 @@
   .side-row:hover {
     background: rgb(100 116 139 / 0.12);
   }
+  .project-group.is-drop-target,
   .side-row.is-active {
     background: rgb(100 116 139 / 0.16);
+  }
+  .side-row.is-active {
     color: var(--text);
     font-weight: 500;
   }
@@ -2056,13 +2059,12 @@
     color: var(--muted);
   }
 
-  /* A row that can be carried asks for the grab, the row being carried fades,
-     and a line shows where a drop will land. */
   .row-wrap.is-draggable .side-row {
     cursor: grab;
   }
   .project-group {
     position: relative;
+    border-radius: 10px;
   }
   .project-group.is-dragging {
     opacity: 0.4;
