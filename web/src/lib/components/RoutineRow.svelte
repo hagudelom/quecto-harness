@@ -1,5 +1,7 @@
 <script lang="ts">
   import PencilSimple from "phosphor-svelte/lib/PencilSimpleIcon";
+  import ArrowClockwise from "phosphor-svelte/lib/ArrowClockwiseIcon";
+  import ClockClockwise from "phosphor-svelte/lib/ClockClockwiseIcon";
   import Play from "phosphor-svelte/lib/PlayIcon";
   import Pause from "phosphor-svelte/lib/PauseIcon";
   import RowMenu from "./RowMenu.svelte";
@@ -36,8 +38,8 @@
     ? "Next " + runTime(routine.next, routines.zone, true) : "");
   const summary = $derived([project, schedule, paused && "Paused", result || next].filter(Boolean).join(" · "));
   const actions = $derived([
-    { label: routine.consumed ? "Run again" : "Run now", icon: Play, select: onrun },
-    ...(routine.consumed ? [] : [{ label: paused ? "Resume" : "Pause", icon: paused ? Play : Pause, select: ontoggle }]),
+    { label: routine.consumed ? "Run again" : "Run now", icon: routine.consumed ? ArrowClockwise : Play, select: onrun },
+    ...(routine.consumed ? [] : [{ label: paused ? "Resume" : "Pause", icon: paused ? ClockClockwise : Pause, select: ontoggle }]),
     { label: "Edit", icon: PencilSimple, select: onedit },
   ]);
 </script>
@@ -56,7 +58,8 @@
       {#if result || next}<span aria-hidden="true"> · </span><span title={runTimeTitle(result ? last?.finishedAt : routine.next)} class={'outcome truncate ' + (result && last ? runTone(last.status) : '')}>{result || next}</span>{/if}
     </span>
   </button>
-  <div class="row-actions absolute flex items-center gap-2">
+  <!-- The unread mark and the menu share one slot, as in a sidebar row. -->
+  <div class="row-actions absolute grid place-items-center">
     {#if unread}<span class="finished" role="img" aria-label="Unread"></span>{/if}
     <RowMenu {actions} {ondelete} label={'Options for ' + routine.name} disabled={busy} />
   </div>
@@ -70,8 +73,13 @@
   .outcome { max-width: 56%; flex-shrink: 0; }
   .row-actions { top: 12px; right: 16px; pointer-events: none; }
   .row-actions :global(.relative) { pointer-events: auto; }
+  .row-actions > :global(*) { grid-area: 1 / 1; }
   .row-actions .finished { position: static; margin: 0; }
   @media (hover: hover) {
     .routine-row:not(:hover):not(:focus-within) :global(.row-menu:not(.is-open)) { opacity: 0; }
+    .routine-row:is(:hover, :focus-within) .finished { opacity: 0; }
+  }
+  @media (hover: none) {
+    .row-actions { display: flex; gap: 8px; }
   }
 </style>
