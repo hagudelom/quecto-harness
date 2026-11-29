@@ -20,10 +20,13 @@
   const proposal = $derived(item.proposal);
   let elapsed = $state(false);
   let replacement = $state("");
+  const askId = $derived(item.askId);
+  $effect(() => {
+    if (askId) replacement = "";
+  });
   $effect(() => {
     const pending = proposal;
     elapsed = !!pending?.expired;
-    replacement = "";
     if (pending?.schedule.startsWith("@once") && !pending.expired) {
       return onScheduleElapsed(pending.next, () => elapsed = true);
     }
