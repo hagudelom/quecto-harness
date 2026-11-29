@@ -2304,6 +2304,27 @@ func TestPanicIsContained(t *testing.T) {
 	}
 }
 
+func TestDialogFailureAndCancellation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		script string
+		failed bool
+	}{
+		{"exit 1", false},
+		{"echo 'could not connect to display' >&2; exit 1", true},
+		{"exit 2", true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "kdialog"), []byte("#!/bin/sh\n"+tc.script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runDialogRaw(context.Background(), "kdialog")
+		if (err != nil) != tc.failed {
+			t.Errorf("%s: %v", tc.script, err)
+		}
+	}
+}
+
 func TestFolderPick(t *testing.T) {
 	f := newFixture(t)
 	original := folderPicker
@@ -2449,6 +2470,7 @@ func TestPasteStoresTheFile(t *testing.T) {
 func TestNoGUISessionIsNamed(t *testing.T) {
 	for _, stderr := range []string{
 		"Gtk-WARNING: cannot open display: :0",
+		"qt.qpa.xcb: could not connect to display",
 		"execution error: Not allowed to send Apple events to System Events. (-1743)",
 		"No protocol specified",
 	} {
