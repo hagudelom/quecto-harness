@@ -193,7 +193,7 @@
   <p class="text-[13px] text-crit" role="alert">{error || routines.error}</p>
   {#if conflictId}
     {@const active = routines.runs.find((r) => r.id === conflictId)}
-    {#if active?.sessionId}<button class="btn btn-sm btn-ghost self-start" onclick={() => onleave(() => openRoutineRun(active))}>Open active run</button>{/if}
+    {#if active?.sessionId}<button class="btn btn-sm btn-ghost self-start" onclick={() => onleave(async () => (await openRoutineRun(active)) === "opened")}>Open active run</button>{/if}
   {/if}
 {/if}
 
@@ -275,7 +275,7 @@
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
     <RoutineRow routine={r} {last} {busy} onedit={() => edit(r)} onrun={() => run(r)}
       ontoggle={() => setEnabled(r.id, !r.enabled)} ondelete={() => remove(r)}
-      oninspect={(run) => run.sessionId && !run.sessionDeleted ? onleave(() => openRoutineRun(run)) : inspectRun(run)} />
+      oninspect={(run) => run.sessionId && !run.sessionDeleted ? onleave(async () => (await openRoutineRun(run)) === "opened") : inspectRun(run)} />
   {:else}
     {#if !routines.error}
       {#if routines.loaded}

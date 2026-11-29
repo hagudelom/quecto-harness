@@ -122,24 +122,34 @@ export function runReason(run: RoutineRun): string {
 // never had one says why and counts as read.
 export async function inspectRun(run: RoutineRun) {
   if (run.sessionId && !run.sessionDeleted) {
-    await openRoutineRun(run);
+    if ((await openRoutineRun(run)) === "missing") toast(`${run.name}: Its conversation was deleted.`, "info");
     return;
   }
   toast(`${run.name}: ${runReason(run)}`, "info");
   await markRunRead(run);
 }
 
-export async function openRoutineRun(run: RoutineRun): Promise<boolean> {
-  if (!run.sessionId) return false;
-  const opened = await selectSession(run.sessionId, () => {
-    toast(`${run.name}: its conversation was deleted.`, "info");
-    void markRunRead(run);
-    void loadSessions();
-  });
-  if (!opened) return false;
+export type Opened = "opened" | "missing" | "failed";
+
+// The run's conversation is read first, so a failure leaves the one on screen
+// as it is. It counts as read once it opens or is confirmed gone.
+export async function openRoutineRun(run: RoutineRun): Promise<Opened> {
+  if (!run.sessionId) return "missing";
+  try {
+    await api.getSession(run.sessionId);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      await markRunRead(run);
+      void loadSessions();
+      return "missing";
+    }
+    toast(err instanceof Error ? err.message : "Could not open the conversation.");
+    return "failed";
+  }
+  if (!(await selectSession(run.sessionId))) return "failed";
   routines.inboxOpen = false;
   await markRunRead(run);
-  return true;
+  return "opened";
 }
 
 const pendingKeys = new Map<string, string>();

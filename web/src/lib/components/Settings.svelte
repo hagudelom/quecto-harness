@@ -295,7 +295,8 @@
         <SettingsSearch bind:this={current} search={draft.search} onchange={editSearch} />
       {:else if pane === "routines"}
         <SettingsRoutines bind:this={current} onleave={async (open) => {
-          if (!(await keepDraft()) || !(await open())) return false;
+          // A draft started while the conversation opened is checked again.
+          if (!(await keepDraft()) || !(await open()) || !(await keepDraft())) return false;
           onclose();
           return true;
         }} />

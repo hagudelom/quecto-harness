@@ -70,7 +70,7 @@ func (s *Server) routineRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) routineLink(run *routines.Run) {
-	if run.SessionID != "" && !s.store.Has(run.SessionID) {
+	if run.SessionID != "" && s.store.Missing(run.SessionID) {
 		run.SessionID = ""
 		run.SessionDeleted = true
 	}

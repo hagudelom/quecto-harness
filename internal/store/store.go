@@ -1389,6 +1389,19 @@ func (s *Sessions) Has(id string) bool {
 	return ok
 }
 
+// Missing reports whether a session's file is gone. A file the index skipped
+// because it could not be read still exists.
+func (s *Sessions) Missing(id string) bool {
+	if !ValidID(id) {
+		return true
+	}
+	if s.Has(id) {
+		return false
+	}
+	_, err := os.Lstat(s.path(id))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 func (s *Sessions) path(id string) string { return filepath.Join(s.dir, id+".json") }
 
 func (s *Sessions) lockFor(id string) *sync.Mutex {

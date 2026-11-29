@@ -13,19 +13,27 @@
   let closer = $state<HTMLButtonElement | null>(null);
 
   // A run without a conversation leaves the list once read, so its reason
-  // stays here and focus moves to the row that took its place.
+  // stays here. Focus moves to the row that took its place, unless the person
+  // already moved it elsewhere.
   async function pick(run: RoutineRun, index: number) {
     notice = "";
+    const from = document.activeElement;
+    let reason = runReason(run);
     if (run.sessionId && !run.sessionDeleted) {
-      await openRoutineRun(run);
-      return;
+      const result = await openRoutineRun(run);
+      if (result !== "missing") return;
+      reason = "Its conversation was deleted.";
+    } else {
+      await markRunRead(run);
     }
-    notice = `${run.name}: ${runReason(run)}`;
-    await markRunRead(run);
+    notice = `${run.name}: ${reason}`;
     await tick();
+    const now = document.activeElement;
+    if (now !== from && now !== document.body && now?.isConnected) return;
     const rows = list?.querySelectorAll<HTMLButtonElement>(".inbox-row") ?? [];
     (rows[index] ?? rows[index - 1] ?? closer)?.focus();
   }
+
 
   function manage() {
     close();
