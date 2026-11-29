@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Plus from "phosphor-svelte/lib/PlusIcon";
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
@@ -53,6 +54,14 @@
   });
 
   export function flush() {}
+
+  export function canCreateFirst() {
+    return !draft && !busy && routines.loaded && !routines.error && !routines.definitions.length && !!projects.length;
+  }
+
+  export function createFirst() {
+    if (canCreateFirst()) edit();
+  }
 
   export async function canLeave() {
     if (busy) return false;
@@ -183,9 +192,11 @@
     </div>
   </form>
 {:else}
+  {#if routines.definitions.length}
   <div class="flex justify-end">
     <button class="btn btn-sm btn-primary" disabled={busy || !app.projects.length || !routines.loaded || !!routines.error} onclick={() => edit()}>New routine</button>
   </div>
+  {/if}
   {#each routines.definitions as r (r.id)}
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
     <div class="field-card routine-summary">
@@ -210,7 +221,12 @@
       </div>
     </div>
   {:else}
-    <p class="text-[13px] text-muted">{!routines.loaded ? "Loading routines" : app.projects.length ? "No routines yet." : "Add a project to schedule a routine."}</p>
+    {#if !routines.error}
+      <p class="grid flex-1 place-items-center px-6 text-center text-[13px] text-muted">{!routines.loaded ? "Loading routines" : app.projects.length ? "No routines yet." : "Add a project to schedule a routine."}</p>
+    {/if}
+    {#if canCreateFirst()}
+      <button class="btn btn-primary min-[721px]:hidden" onclick={createFirst}><Plus size={14} />New routine</button>
+    {/if}
   {/each}
 {/if}
 
