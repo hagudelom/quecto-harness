@@ -367,6 +367,26 @@ export async function loadSessions(): Promise<void> {
   app.sessions = next;
 }
 
+export async function moveSession(id: string, project: Project): Promise<void> {
+  try {
+    let preview = await api.moveSession(id, project.path);
+    while (preview) {
+      const count = preview.files;
+      if (!await confirm({
+        title: `Move to ${project.name}?`,
+        body: `Copy ${count} ${count === 1 ? "file" : "files"} from this conversation to ${project.path}.`,
+        confirmLabel: "Move",
+        destructive: false,
+      })) return;
+      preview = await api.moveSession(id, project.path, preview.token);
+    }
+    await loadSessions();
+    if (app.sessionId === id && app.projectPath !== project.path) await selectSession(id);
+  } catch (err) {
+    fail(err);
+  }
+}
+
 export function sessionsOf(path: string): Session[] {
   return app.sessions[path] ?? [];
 }

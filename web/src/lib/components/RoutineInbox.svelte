@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RoutineRun } from "../api";
-  import { app, sessionsOf } from "../state/app.svelte";
+  import { app } from "../state/app.svelte";
   import { inspectRun, markRunRead, openRoutineRun, routines, routineDeleted, runOrigins, runLabels, runTone, runTime } from "../state/routines.svelte";
   import { fileName } from "../format";
   import RoutineFacts from "./RoutineFacts.svelte";
@@ -19,7 +19,7 @@
   const live = $derived(routines.runs.find((r) => r.id === routines.detailId));
   const record = $derived(routines.detailId ? live : routines.runs[0]);
   const selected = $derived(record ?? (receipt?.id === routines.detailId ? receipt : undefined));
-  const hasSession = $derived(selected?.sessionId && (record || sessionsOf(selected.project).some((s) => s.id === selected.sessionId)));
+  const hasSession = $derived(selected?.sessionId && (record || Object.values(app.sessions).some((sessions) => sessions.some((s) => s.id === selected.sessionId))));
 
   // The final result stays readable in this dialog after its inbox row is removed.
   $effect(() => {

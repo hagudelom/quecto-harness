@@ -30,6 +30,7 @@
     deleteSessionAsked,
     renameSession,
     reorderProjects,
+    moveSession,
     NO_FOLDER,
     NO_FOLDER_LABEL,
   } from "../state/app.svelte";
@@ -72,8 +73,7 @@
   let renaming = $state("");
   let draft = $state("");
 
-  // What a drag carries: a project moving in the project list.
-  type Drag = { kind: "project"; id: string };
+  type Drag = { kind: "project"; id: string } | { kind: "session"; id: string; project: string };
 
   let drag = $state<Drag | null>(null);
   // The row a drop would land against, and which of its edges it takes.
@@ -92,8 +92,10 @@
   }
 
   function passOverRow(e: DragEvent, target: Drag): void {
-    if (!drag || drag.kind !== target.kind) return;
-    if (drag.id === target.id) return;
+    if (!drag || (drag.kind === "session" ? drag.project : drag.id) === target.id) {
+      over = null;
+      return;
+    }
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -120,7 +122,7 @@
   // A drop anywhere in the list is allowed, so a release in the gap between
   // rows lands at the edge the indicator last showed.
   function navDragOver(e: DragEvent): void {
-    if (drag) e.preventDefault();
+    if (drag?.kind === "project" || over) e.preventDefault();
   }
 
   function drop(e: DragEvent): void {
@@ -129,7 +131,13 @@
     const place = over;
     drag = null;
     over = null;
-    if (!from || !place || from.kind !== place.target.kind) return;
+    if (!from || !place) return;
+    if (from.kind === "session") {
+      const project = app.projects.find((p) => p.path === place.target.id);
+      const target = (e.target as Element).closest("[data-project]");
+      if (project && target?.getAttribute("data-project") === project.path) void moveSession(from.id, project);
+      return;
+    }
 
     const moved = app.projects.find((p) => p.path === from.id);
     if (!moved) return;
@@ -234,9 +242,15 @@
         {@const routine = routines.runs.find((r) => r.sessionId === session.id)}
         {@const held = needsYou(session.id)}
         {@const back = hasBackground(session.id)}
-        <div class="row-wrap">
+        {@const idle = !held && !isWorking(session.id)}
+        {@const targets = app.projects.filter((project) => project.path !== path)}
+        {@const draggable = canDrag && idle && targets.length > 0}
+        <div class="row-wrap" class:is-draggable={draggable}>
           <button
             class="side-row session-row"
+            {draggable}
+            ondragstart={(e) => startDrag(e, { kind: "session", id: session.id, project: path })}
+            ondragend={endDrag}
             class:is-active={session.id === app.sessionId}
             onclick={() => routine ? openRoutineRun(routine) : selectSession(session.id)}
           >
@@ -265,6 +279,8 @@
           </button>
           <div class="row-act">
             <RowMenu
+              projects={targets}
+              onmove={idle ? (project) => void moveSession(session.id, project) : undefined}
               onrename={() => {
                 draft = session.title;
                 renaming = session.id;
@@ -353,7 +369,8 @@
              with its sessions, and the line marks the group's edge. -->
         <div
           class="project-group"
-          class:is-dragging={drag?.id === project.path}
+          data-project={project.path}
+          class:is-dragging={drag?.kind === "project" && drag.id === project.path}
           role="group"
           ondragover={(e) => passOverRow(e, { kind: "project", id: project.path })}
           ondragleave={(e) => leaveRow(e, project.path)}
