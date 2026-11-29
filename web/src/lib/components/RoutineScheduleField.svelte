@@ -1,5 +1,6 @@
 <script lang="ts">
   import OptionPicker from "./OptionPicker.svelte";
+  import PencilSimple from "phosphor-svelte/lib/PencilSimpleIcon";
   import { untrack } from "svelte";
   import { presetSchedule, readSchedule, zoneSuffix, weekdays, type Preset } from "../routineSchedule";
 
@@ -22,6 +23,9 @@
   let time = $state(initial.time);
   let day = $state(initial.day);
   let date = $state(initial.date ?? "");
+  // A saved custom rule reads as words; the expression opens only on request.
+  let ruleOpen = $state(false);
+  const rule = $derived(readSchedule(value, occurrence).label);
 
   function choose(next: Preset) {
     if (preset === "custom") {
@@ -34,6 +38,7 @@
       }
     }
     preset = next;
+    ruleOpen = next === "custom";
     update();
   }
 
@@ -54,8 +59,10 @@
   <div class="grid gap-3 sm:grid-cols-2">
     <OptionPicker label={"Schedule" + zoneMark} value={preset} options={presets} onpick={choose} />
     {#if preset === "custom"}
-      <input class="input font-mono" aria-label="Cron expression" aria-describedby="routine-cron-help" required {value}
-        oninput={(e) => { value = e.currentTarget.value; }} />
+      <button type="button" class="input rule" title="Edit rule" aria-expanded={ruleOpen}
+        onclick={() => (ruleOpen = !ruleOpen)}>
+        <span class="min-w-0 flex-1 truncate">{rule}</span><PencilSimple size={14} class="shrink-0 text-muted" />
+      </button>
     {:else if preset === "weekly" || preset === "once"}
       <div class="grid min-w-0 grid-cols-2 gap-3">
         {#if preset === "weekly"}
@@ -72,9 +79,26 @@
   <p class="text-[11.5px] text-muted" role="status">
     {#if error}<span class="text-crit">{error}</span>
     {:else if elapsed}The scheduled time has passed. Run now or choose another time.
-    {:else}{readSchedule(value, occurrence).label}{#if nextRun}{" · "}<span title={nextTitle}>Next run {nextRun}</span>{/if}{/if}
+    {:else if preset === "custom"}{#if nextRun}<span title={nextTitle}>Next run {nextRun}</span>{/if}
+    {:else}{rule}{#if nextRun}{" · "}<span title={nextTitle}>Next run {nextRun}</span>{/if}{/if}
   </p>
-  {#if preset === "custom"}
-    <span id="routine-cron-help" class="text-[11.5px] text-muted">Five cron fields, @hourly, @daily or @every with a whole-minute interval.</span>
+  {#if preset === "custom" && ruleOpen}
+    <label class="flex flex-col gap-1.5">
+      <span class="label">Cron expression</span>
+      <input class="input font-mono" aria-describedby="routine-cron-help" required {value}
+        oninput={(e) => { value = e.currentTarget.value; }} />
+      <span id="routine-cron-help" class="text-[11.5px] text-muted">Five cron fields, @hourly, @daily or @every with a whole-minute interval.</span>
+    </label>
   {/if}
 </div>
+
+<style>
+  .rule {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    text-align: left;
+    cursor: pointer;
+  }
+</style>
