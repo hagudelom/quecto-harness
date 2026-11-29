@@ -12,6 +12,7 @@
     TOP_P_STEPS,
     app,
     probeAgent,
+    setActiveAgent,
   } from "../state/app.svelte";
   import { effortHint, effortLabel, k, protocolHint, protocolLabel } from "../format";
 
@@ -286,6 +287,15 @@
         onchange={(e) => onchange({ enabled: e.currentTarget.checked })}
       />
     </label>
+    {#if agent.enabled}
+      {#if agent.id === app.config?.agent}
+        <p class="text-[12px] text-muted">New conversations start on this one</p>
+      {:else}
+        <button class="btn btn-sm btn-ghost self-start" onclick={() => void setActiveAgent(agent.id)}>
+          Use for new conversations
+        </button>
+      {/if}
+    {/if}
   </div>
 
   <div class="field-card" class:opacity-45={!agent.enabled} class:pointer-events-none={!agent.enabled}>

@@ -11,7 +11,6 @@
     app,
     removeAgent,
     saveAgent,
-    setActiveAgent,
   } from "../state/app.svelte";
   import { confirm } from "./../state/confirm.svelte";
   import AgentPanel from "./AgentPanel.svelte";
@@ -88,13 +87,6 @@
     draft = null;
     asked = "";
     chosen = id;
-  }
-
-  /** Makes this the agent a conversation opened later starts on. The ones
-      already open keep the agent they answer with. */
-  async function asDefault() {
-    const id = draft?.id ?? "";
-    if (id) await setActiveAgent(id);
   }
 
   async function leave() {
@@ -198,6 +190,9 @@
           <span class="rail-tile is-extra" class:is-off={!agent.enabled}><Robot /></span>
           <span class="min-w-0 flex-1" class:opacity-55={!agent.enabled}>
             <span class="block truncate">{agent.name}</span>
+            {#if agent.enabled && agent.id === active}
+              <span class="block text-[11px] font-normal">New conversations</span>
+            {/if}
             <span class="rail-sub">
               {agent.model || "No model chosen"}{agent.url ? " · " : ""}<span class="rail-mono"
                 >{agent.url.replace(/^https?:\/\//, "")}</span
@@ -209,11 +204,8 @@
           {:else}
             <!-- Every agent answers the person; the robot adds that at least
                  one agent names it in its list, itself included, so it may
-                 take work. The label marks where new conversations start. -->
+                 take work. -->
             <span class="flex shrink-0 items-center gap-1 text-muted">
-              {#if agent.id === active}
-                <span class="text-[11px]">New conversations</span>
-              {/if}
               <User size={13} />
               {#if app.agents.some((x) => x.enabled && x.calls.includes(agent.id))}
                 <Robot size={13} />
@@ -276,22 +268,8 @@
       </div>
 
       <footer
-        class="flex shrink-0 items-center gap-2.5 border-t border-hair bg-panel px-6 py-3"
+        class="flex shrink-0 items-center justify-end gap-2.5 border-t border-hair bg-panel px-6 py-3"
       >
-        {#if draft.enabled}
-          {#if draft.id === active}
-            <span class="min-w-0 flex-1 truncate text-[12px] text-muted">
-              New conversations start on this one
-            </span>
-          {:else}
-            <button class="btn btn-ghost !border-transparent" onclick={() => void asDefault()}>
-              Use for new conversations
-            </button>
-            <span class="min-w-0 flex-1"></span>
-          {/if}
-        {:else}
-          <span class="min-w-0 flex-1"></span>
-        {/if}
         <button class="btn btn-danger !border-transparent" onclick={remove}>Delete</button>
         <button class="btn btn-ghost !border-transparent" onclick={clone}>Clone</button>
         <button
