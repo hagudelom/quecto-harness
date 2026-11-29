@@ -100,7 +100,7 @@
       agent: r?.agent ?? "",
       mode: r?.mode ?? "ask", missed: r?.missed ?? "run_once", enabled: r?.enabled ?? true,
     };
-    advanced = draft.mode !== "ask" || draft.missed !== "run_once" || !!draft.agent;
+    advanced = false;
     original = $state.snapshot(draft);
     error = "";
   }
@@ -273,7 +273,7 @@
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
     <RoutineRow routine={r} {last} {busy} onedit={() => edit(r)} onrun={() => run(r)}
       ontoggle={() => setEnabled(r.id, !r.enabled)} ondelete={() => remove(r)}
-      oninspect={async (run) => { if (await onleave()) inspectRun(run); }} />
+      oninspect={async (run) => { if (!run.sessionId || run.sessionDeleted || await onleave()) inspectRun(run); }} />
   {:else}
     {#if !routines.error}
       {#if routines.loaded}

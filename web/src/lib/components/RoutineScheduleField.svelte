@@ -2,7 +2,7 @@
   import OptionPicker from "./OptionPicker.svelte";
   import PencilSimple from "phosphor-svelte/lib/PencilSimpleIcon";
   import { untrack } from "svelte";
-  import { presetSchedule, readSchedule, zoneSuffix, weekdays, type Preset } from "../routineSchedule";
+  import { presetSchedule, readSchedule, ruleLabel, zoneSuffix, weekdays, type Preset } from "../routineSchedule";
 
   let { value = $bindable(), zone, serverZone, browserZone, occurrence, nextRun, nextTitle, error, elapsed }: {
     value: string; zone: string; serverZone: string; browserZone: string; occurrence?: string; nextRun: string; nextTitle?: string; error: string; elapsed: boolean;
@@ -25,7 +25,7 @@
   let date = $state(initial.date ?? "");
   // A saved custom rule reads as words; the expression opens only on request.
   let ruleOpen = $state(false);
-  const rule = $derived(readSchedule(value, occurrence).label);
+  const rule = $derived(ruleLabel(value, occurrence));
 
   function choose(next: Preset) {
     if (preset === "custom") {
@@ -64,14 +64,16 @@
         <span class="min-w-0 flex-1 truncate">{rule}</span><PencilSimple size={14} class="shrink-0 text-muted" />
       </button>
     {:else if preset === "weekly" || preset === "once"}
-      <div class="grid min-w-0 grid-cols-2 gap-3">
+      <!-- A native date or time control needs its width, so the pair stacks
+           in a narrow column. -->
+      <div class="@container min-w-0"><div class="grid gap-3 @[16rem]:grid-cols-2">
         {#if preset === "weekly"}
           <OptionPicker label="Day" value={String(day)} options={days} onpick={(v) => { day = Number(v); update(); }} />
         {:else}
           <input type="date" class="input num" required aria-label="Date" value={date} oninput={(e) => { date = e.currentTarget.value; update(); }} />
         {/if}
         <input type="time" class="input num" required aria-label="Time" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
-      </div>
+      </div></div>
     {:else if preset !== "hourly"}
       <input type="time" class="input num" required aria-label="Time" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
     {/if}
@@ -83,12 +85,14 @@
     {:else}{rule}{#if nextRun}{" · "}<span title={nextTitle}>Next run {nextRun}</span>{/if}{/if}
   </p>
   {#if preset === "custom" && ruleOpen}
-    <label class="flex flex-col gap-1.5">
-      <span class="label">Cron expression</span>
-      <input class="input font-mono" aria-describedby="routine-cron-help" required {value}
-        oninput={(e) => { value = e.currentTarget.value; }} />
+    <div class="flex flex-col gap-1.5">
+      <label class="flex flex-col gap-1.5">
+        <span class="label">Cron expression</span>
+        <input class="input font-mono" aria-describedby="routine-cron-help" required {value}
+          oninput={(e) => { value = e.currentTarget.value; }} />
+      </label>
       <span id="routine-cron-help" class="text-[11.5px] text-muted">Five cron fields, @hourly, @daily or @every with a whole-minute interval.</span>
-    </label>
+    </div>
   {/if}
 </div>
 

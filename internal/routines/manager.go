@@ -90,12 +90,17 @@ func (s state) clone() state {
 }
 
 // keptRuns is how many finished, read runs a routine keeps in its history.
-const keptRuns = 20
+// A run that carries a retry key stays for keyWindow anyway, so a repeated
+// request finds it instead of starting the work again.
+const (
+	keptRuns  = 20
+	keyWindow = 24 * time.Hour
+)
 
 // A run that finishes after deletion stays until its final revision is read.
 // A routine keeps its newest keptRuns finished, read runs; active and unread
 // runs always stay. Overlap records can outlive the run that blocked them.
-func (s *state) pruneInbox() bool {
+func (s *state) pruneInbox(now time.Time) bool {
 	defined := make(map[string]bool, len(s.Routines))
 	for _, d := range s.Routines {
 		defined[d.ID] = true
@@ -104,7 +109,7 @@ func (s *state) pruneInbox() bool {
 	seen := make(map[string]int)
 	for i := len(s.Runs) - 1; i >= 0; i-- {
 		r := s.Runs[i]
-		if r.active() || r.Seen < r.Revision {
+		if r.active() || r.Seen < r.Revision || (r.Key != "" && now.Sub(r.StartedAt) < keyWindow) {
 			continue
 		}
 		if seen[r.RoutineID]++; seen[r.RoutineID] > keptRuns {
@@ -224,7 +229,7 @@ func Open(ctx context.Context, home string, engine Engine, check func(Definition
 		return m
 	}
 	s := m.state.clone()
-	if s.pruneInbox() {
+	if s.pruneInbox(m.now().UTC()) {
 		m.problem = m.put(s)
 	}
 	return m
@@ -281,7 +286,7 @@ func (m *Manager) ready() error {
 }
 
 func (m *Manager) put(s state) error {
-	s.pruneInbox()
+	s.pruneInbox(m.now().UTC())
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err == nil {
 		err = config.WriteAtomic(m.path, append(raw, '\n'), 0600)
@@ -584,7 +589,6 @@ func (m *Manager) Delete(id string) error {
 	}
 	s := m.state.clone()
 	s.Routines = slices.Delete(s.Routines, idx, idx+1)
-	s.pruneInbox()
 	err := m.put(s)
 	m.signal()
 	return err
@@ -608,9 +612,6 @@ func (m *Manager) Read(id string, rev int64) error {
 		}
 		s := m.state.clone()
 		s.Runs[i].Seen = rev
-		if r.DismissOnRead && rev == r.Revision {
-			s.pruneInbox()
-		}
 		return m.put(s)
 	}
 	return ErrMissing
@@ -652,14 +653,14 @@ func conflict(s state, d Definition) (Run, bool) {
 func (m *Manager) BeforeSessionDelete(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for i, r := range m.state.Runs {
+	for _, r := range m.state.Runs {
 		if !r.active() || r.Reserved != id {
 			continue
 		}
 		if err := m.refresh(false); err != nil {
 			return err
 		}
-		if m.state.Runs[i].active() {
+		if now, ok := m.run(r.ID); ok && now.active() {
 			return ErrBusy
 		}
 		break
@@ -724,7 +725,20 @@ func (m *Manager) reserve(s state, d Definition, key, trigger string, due, now t
 	if err = m.refresh(false); err != nil {
 		return run, err
 	}
-	return m.state.Runs[len(s.Runs)-1], nil
+	if now, ok := m.run(run.ID); ok {
+		return now, nil
+	}
+	return run, nil
+}
+
+// run looks a run up by ID, since a write can prune the history around it.
+func (m *Manager) run(id string) (Run, bool) {
+	for _, r := range m.state.Runs {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Run{}, false
 }
 
 func (m *Manager) refresh(recovering bool) error {

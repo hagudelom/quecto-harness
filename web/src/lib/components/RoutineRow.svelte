@@ -7,7 +7,7 @@
   import RowMenu from "./RowMenu.svelte";
   import type { Routine, RoutineRun } from "../api";
   import { fileName } from "../format";
-  import { differentZone, onceLabel, readSchedule, zoneSuffix } from "../routineSchedule";
+  import { differentZone, onceLabel, readSchedule, ruleLabel, zoneSuffix } from "../routineSchedule";
   import { app } from "../state/app.svelte";
   import { routines, runLabels, runTime, runTimeTitle, runTone } from "../state/routines.svelte";
 
@@ -23,7 +23,7 @@
   const foreignRule = $derived(differentZone(routine.timeZone || routines.zone, routines.browserZone));
   const shownZone = $derived(rule.date && routine.next ? routines.browserZone : routine.timeZone || routines.zone);
   const schedule = $derived(routine.consumed ? "Once" : foreignRule && rule.frequency ? rule.frequency :
-    (rule.date && routine.next ? onceLabel(routine.next) : rule.label) +
+    (rule.date && routine.next ? onceLabel(routine.next) : ruleLabel(routine.schedule, routine.next)) +
     zoneSuffix(routines.zone, routines.browserZone, routine.next, shownZone));
   const unread = $derived(last && last.seen < last.revision);
   const waiting = $derived(last?.status === "waiting_permission" || last?.status === "waiting_answer");

@@ -61,6 +61,12 @@ function durationLabel(value: string): string | undefined {
   if (end === duration.length && parts.length) return `Every ${parts.join(" ")}`;
 }
 
+/** The schedule in words, or a plain name for an expression with no reading. */
+export function ruleLabel(raw: string, localOccurrence?: string): string {
+  const label = readSchedule(raw, localOccurrence).label;
+  return label.trim() === raw.trim() ? "Custom schedule" : label;
+}
+
 export function readSchedule(raw: string, localOccurrence?: string): Schedule {
   const value = raw.trim();
   const instant = localOccurrence ? new Date(localOccurrence) : undefined;

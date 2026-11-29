@@ -2,7 +2,7 @@ import { calendarTime } from "../format";
 import { differentZone, zoneSuffix } from "../routineSchedule";
 import { randomID } from "../id";
 import { api, ApiError, type Routine, type RoutineRun } from "../api";
-import { loadSessions, selectSession, sessionsOf } from "./app.svelte";
+import { loadSessions, selectSession } from "./app.svelte";
 import { toast } from "./toast.svelte";
 
 export const routines = $state({
@@ -14,7 +14,6 @@ export const routines = $state({
   error: "",
   loaded: false,
   inboxOpen: false,
-  detailId: "",
 });
 
 export const runOrigins: Record<RoutineRun["trigger"], string> = {
@@ -95,8 +94,7 @@ export function watchRoutines(): () => void {
   };
 }
 
-export function openInbox(id = "") {
-  routines.detailId = id;
+export function openInbox() {
   routines.inboxOpen = true;
 }
 
@@ -113,24 +111,25 @@ export async function markRunRead(run: RoutineRun) {
   await refreshRoutines();
 }
 
-// A run is read in its conversation. One without a conversation says why and
-// counts as read.
+// A run is read in its conversation, opened by ID wherever it now lives. It
+// counts as read once the conversation opens or is confirmed gone; a run that
+// never had one says why and counts as read.
 export async function inspectRun(run: RoutineRun) {
-  if (run.sessionId && !run.sessionDeleted && sessionsOf(run.project).some((s) => s.id === run.sessionId)) {
+  if (run.sessionId && !run.sessionDeleted) {
     await openRoutineRun(run);
     return;
   }
-  const why = run.status === "skipped" ? "it overlapped an active run" : "its conversation was deleted";
-  toast(`${run.name}: ${why}.`, "info");
+  const why = run.detail || (run.sessionDeleted ? "Its conversation was deleted." : runLabels[run.status]);
+  toast(`${run.name}: ${why}`, "info");
   await markRunRead(run);
 }
 
 export async function openRoutineRun(run: RoutineRun) {
   if (!run.sessionId) return;
   const opened = await selectSession(run.sessionId, () => {
-    if (!routines.inboxOpen) toast("This conversation was deleted.", "info");
+    toast(`${run.name}: its conversation was deleted.`, "info");
+    void markRunRead(run);
     void loadSessions();
-    void refreshRoutines();
   });
   if (!opened) return;
   routines.inboxOpen = false;

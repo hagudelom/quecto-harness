@@ -652,7 +652,7 @@ func TestRoutineUsesTheUsersClockAfterRestartAndDST(t *testing.T) {
 	}
 }
 
-func TestHistoryKeepsNewestReadRuns(t *testing.T) {
+func TestHistoryKeepsNewestReadRunsAndRecentKeys(t *testing.T) {
 	r := newRig(t)
 	d := r.add(t, "Check", "@daily", "/project")
 	var ids []string
@@ -674,6 +674,11 @@ func TestHistoryKeepsNewestReadRuns(t *testing.T) {
 		}
 		ids = append(ids, run.ID)
 	}
+	again, err := r.Manual(d.ID, "key-0")
+	if err != nil || again.ID != ids[0] {
+		t.Fatalf("a retried key started %v, %v; want the run it began", again.ID, err)
+	}
+	r.clock = r.clock.Add(keyWindow + time.Hour)
 	unread, err := r.Manual(d.ID, "key-unread")
 	if err != nil {
 		t.Fatal(err)
@@ -681,7 +686,12 @@ func TestHistoryKeepsNewestReadRuns(t *testing.T) {
 	r.eng.states[unread.SessionID] = "completed"
 	r.step(t)
 
-	runs := r.Snapshot().Runs
+	var runs []Run
+	for _, got := range r.Snapshot().Runs {
+		if got.Trigger == "manual" {
+			runs = append(runs, got)
+		}
+	}
 	if len(runs) != keptRuns+1 {
 		t.Fatalf("kept %d runs, want %d", len(runs), keptRuns+1)
 	}

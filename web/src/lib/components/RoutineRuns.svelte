@@ -1,21 +1,16 @@
 <script lang="ts">
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
-  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTimeTitle, runTone } from "../state/routines.svelte";
-  import { timeOf } from "../format";
+  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTime, runTimeTitle, runTone } from "../state/routines.svelte";
   import type { RoutineRun } from "../api";
 
   let { runs }: { runs: RoutineRun[] } = $props();
 
-  // The inbox lists what needs attention: a run waiting on a decision, one
-  // still running, and any result not yet read. What needs a decision comes first.
-  const waiting = (r: RoutineRun) => r.status === "waiting_permission" || r.status === "waiting_answer";
-  const sorted = $derived(runs.filter((r) => waiting(r) || r.status === "running" || r.revision > r.seen)
-    .sort((a, b) => Number(waiting(b)) - Number(waiting(a))));
-
-  function when(r: RoutineRun): string {
-    const ms = Date.parse(r.scheduledAt || r.startedAt);
-    return Number.isFinite(ms) ? timeOf(ms) : "";
-  }
+  // The inbox lists what needs attention: a run waiting on a decision, then
+  // one still running, then any result not yet read, newest first in each.
+  const rank = (r: RoutineRun) =>
+    r.status === "waiting_permission" || r.status === "waiting_answer" ? 0 : r.status === "running" ? 1 : r.revision > r.seen ? 2 : -1;
+  const sorted = $derived(runs.filter((r) => rank(r) >= 0)
+    .map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r));
 </script>
 
 {#if routines.error}
@@ -27,11 +22,11 @@
     <span class="min-w-0 flex-1">
       <span class="block truncate text-[13.5px] font-medium">{run.name}</span>
       <span class="block truncate text-[12px] text-muted" title={runTimeTitle(run.scheduledAt || run.startedAt)}>
-        {[runOrigins[run.trigger], when(run), routineDeleted(run.routineId) ? "Routine deleted" : ""].filter(Boolean).join(" · ")}
+        {[runOrigins[run.trigger], runTime(run.scheduledAt || run.startedAt, routines.zone, true), routineDeleted(run.routineId) ? "Routine deleted" : ""].filter(Boolean).join(" · ")}
       </span>
     </span>
     <span class="shrink-0 text-[13px] {runTone(run.status) || 'text-muted'}">
-      {run.status === "skipped" && run.blockingRun ? "Skipped (overlap)" : runLabels[run.status]}
+      {runLabels[run.status]}
     </span>
     <CaretRight size={14} class="shrink-0 text-muted" />
   </button>
