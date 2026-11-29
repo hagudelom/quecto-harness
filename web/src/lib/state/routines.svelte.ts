@@ -146,7 +146,7 @@ export async function openRoutineRun(run: RoutineRun, quiet = false): Promise<Op
   if (outcome === "missing") {
     await markRunRead(run);
     void loadSessions();
-    if (!quiet) toast(`${run.name}: Its conversation was deleted.`, "info");
+    if (!quiet) toast(`${run.name}: ${runReason({ ...run, sessionDeleted: true })}`, "info");
     return "missing";
   }
   if (!opened) return "failed";

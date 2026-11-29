@@ -22,7 +22,7 @@
     if (run.sessionId && !run.sessionDeleted) {
       const result = await openRoutineRun(run, true);
       if (result !== "missing") return;
-      reason = "Its conversation was deleted.";
+      reason = runReason({ ...run, sessionDeleted: true });
     } else {
       await markRunRead(run);
     }

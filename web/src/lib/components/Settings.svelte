@@ -165,6 +165,7 @@
   }
 
   async function leave() {
+    if (leaving) return;
     if (!(await keepDraft())) return;
     onclose();
   }
@@ -302,8 +303,14 @@
       {:else if pane === "routines"}
         <SettingsRoutines bind:this={current} onleave={async (open) => {
           if (!(await keepDraft())) return false;
+          // Focus waits on Close while the pane is inert, and goes back to
+          // where it was if the conversation does not open.
+          const from = document.activeElement as HTMLElement | null;
+          const closer = from?.closest("[role=dialog]")?.querySelector<HTMLElement>('[aria-label="Close"]');
+          closer?.focus();
           leaving = true;
           const opened = await open().finally(() => (leaving = false));
+          if (!opened && from?.isConnected && document.activeElement === closer) from.focus();
           if (!opened || !alive) return false;
           onclose();
           return true;
@@ -322,7 +329,7 @@
     <footer
       class="flex shrink-0 items-center justify-end gap-2.5 border-t border-hair bg-panel px-6 py-3"
     >
-      <button class="btn btn-primary" disabled={!canSave || saving} onclick={save}>
+      <button class="btn btn-primary" disabled={!canSave || saving || leaving} onclick={save}>
         {saving ? "Saving" : "Save"}
       </button>
     </footer>
