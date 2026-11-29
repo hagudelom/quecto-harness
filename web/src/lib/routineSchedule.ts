@@ -62,6 +62,12 @@ export function readSchedule(raw: string): Schedule {
       return { ...custom, label: n === 1 ? "Every minute" : `Every ${n} minutes` };
     }
   }
+  if (/^\d+$/.test(date) && +date >= 1 && +date <= 31 && /^\d+$/.test(month) && +month >= 1 && +month <= 12
+      && week === "*" && /^\d+$/.test(hour) && +hour < 24 && /^\d+$/.test(minute) && +minute < 60) {
+    const monthName = new Date(Date.UTC(2000, +month - 1, 1)).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    const time = `${String(+hour).padStart(2, "0")}:${String(+minute).padStart(2, "0")}`;
+    return { ...custom, label: `Every year on ${monthName} ${+date} at ${time}` };
+  }
   if (/^\d+$/.test(date) && Number(date) >= 1 && Number(date) <= 31 && month === "*" && week === "*"
       && /^\d+$/.test(hour) && Number(hour) < 24 && /^\d+$/.test(minute) && Number(minute) < 60) {
     const time = `${String(Number(hour)).padStart(2, "0")}:${String(Number(minute)).padStart(2, "0")}`;
@@ -106,4 +112,16 @@ export function onScheduleElapsed(next: string, expired: () => void): () => void
   }
   check();
   return () => clearTimeout(timer);
+}
+
+// The snapshot supplies both civil dates in the server's calendar zone.
+export function onceLabel(date: string, time: string, next: string | undefined, today: string): string {
+  const wall = next?.slice(0, 16) ?? `${date}T${time}`;
+  const civil = new Date(wall + ":00Z");
+  const distance = (Date.parse(wall.slice(0, 10)) - Date.parse(today)) / 86_400_000;
+  const day = distance === 0 ? "today" : distance === 1 ? "tomorrow" :
+    civil.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC",
+      year: today.slice(0, 4) === wall.slice(0, 4) ? undefined : "numeric" });
+  const clock = civil.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  return `Once, ${day} at ${clock}`;
 }

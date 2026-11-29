@@ -20,6 +20,7 @@ import (
 )
 
 type Definition struct {
+	Consumed bool        `json:"consumed,omitempty"`
 	ID       string      `json:"id"`
 	Name     string      `json:"name"`
 	Schedule string      `json:"schedule"`
@@ -113,6 +114,7 @@ func (s *state) pruneInbox() bool {
 }
 
 type Snapshot struct {
+	Today    string       `json:"today"`
 	Routines []Definition `json:"routines"`
 	Runs     []Run        `json:"runs"`
 	Zone     string       `json:"zone"`
@@ -175,6 +177,22 @@ func Open(ctx context.Context, home string, engine Engine, check func(Definition
 			err = validateState(saved)
 		}
 		if err == nil {
+			// Older calendars only recorded consumption in the execution history.
+			latest := make(map[string]time.Time)
+			for _, run := range saved.Runs {
+				if run.Trigger != "manual" && run.ScheduledAt.After(latest[run.RoutineID]) {
+					latest[run.RoutineID] = run.ScheduledAt
+				}
+			}
+			for i, d := range saved.Routines {
+				if d.Enabled || d.Consumed || latest[d.ID].Before(d.Anchor) {
+					continue
+				}
+				spec, _ := parseSchedule(d.Schedule)
+				if !spec.once.IsZero() {
+					saved.Routines[i].Consumed = true
+				}
+			}
 			m.state = saved
 		}
 	}
@@ -259,7 +277,7 @@ func (m *Manager) Snapshot() Snapshot {
 	defer m.mu.Unlock()
 	s := m.state.clone()
 	zone, name := m.location()
-	snap := Snapshot{Routines: s.Routines, Runs: s.Runs, Zone: displayZone(name)}
+	snap := Snapshot{Routines: s.Routines, Runs: s.Runs, Zone: displayZone(name), Today: m.now().In(zone).Format("2006-01-02")}
 	for i, d := range snap.Routines {
 		snap.Routines[i].Next = localTime(d.Next, zone)
 	}
@@ -461,6 +479,12 @@ func (m *Manager) prepareLocked(id string, p Edit, anchor time.Time) (Proposal, 
 	}
 	if p.Enabled != nil {
 		d.Enabled = *p.Enabled
+	}
+	if old.Consumed && d.Schedule != old.Schedule && p.Enabled == nil {
+		d.Enabled = true
+	}
+	if d.Enabled || d.Schedule != old.Schedule {
+		d.Consumed = false
 	}
 	spec, err := validateDefinition(d)
 	if err != nil {
@@ -807,6 +831,7 @@ func (m *Manager) tick() (time.Duration, error) {
 			next := item.spec.next(now, d.Anchor, zone).UTC()
 			s.Routines[item.index].Next = &next
 		} else {
+			s.Routines[item.index].Consumed = true
 			s.Routines[item.index].Enabled = false
 			s.Routines[item.index].Next = nil
 		}

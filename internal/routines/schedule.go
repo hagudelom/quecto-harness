@@ -281,7 +281,7 @@ func (s schedule) label(expression string) string {
 		month, monthErr := number(cron[3])
 		if cron[4] == "*" && dayErr == nil {
 			if monthErr == nil {
-				return fmt.Sprintf("Every %s %d%s", time.Month(month), day, at)
+				return fmt.Sprintf("Every year on %.3s %d%s", time.Month(month).String(), day, at)
 			}
 			if cron[3] == "*" {
 				return fmt.Sprintf("Monthly on day %d%s", day, at)

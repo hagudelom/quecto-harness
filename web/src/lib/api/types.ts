@@ -900,6 +900,7 @@ export interface RoutineDraft {
 }
 
 export interface Routine extends RoutineDraft {
+  consumed?: boolean;
   id: string;
   next?: string;
 }
@@ -929,6 +930,7 @@ export interface RoutineRun {
 }
 
 export interface RoutineInbox {
+  today?: string;
   routines: Routine[];
   runs: RoutineRun[];
   zone: string;

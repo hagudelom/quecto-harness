@@ -519,7 +519,7 @@ func TestOnceAdmission(t *testing.T) {
 				t.Fatal(run)
 			}
 			idx := routineIndex(r.state, d.ID)
-			if s.Routines[idx].Next != nil || s.Routines[idx].Enabled {
+			if !s.Routines[idx].Consumed || s.Routines[idx].Next != nil || s.Routines[idx].Enabled {
 				t.Fatal(s)
 			}
 			reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, func(Definition) error { return nil })
@@ -535,6 +535,10 @@ func TestOnceAdmission(t *testing.T) {
 func TestOnceCivilTime(t *testing.T) {
 	r := newRig(t)
 	r.zone, _ = time.LoadLocation("America/New_York")
+	r.clock = instant("2026-03-08T04:30:00Z")
+	if got := r.Snapshot().Today; got != "2026-03-07" {
+		t.Fatal(got)
+	}
 	for _, expr := range []string{"@once 2026-03-08T02:30", "@once 2026-02-30T09:00", "@once 2026-11-01T01:30Z", "@once 0001-01-01T00:00"} {
 		if _, _, err := r.Preview("", expr); err == nil {
 			t.Errorf("Accepted %s", expr)
@@ -563,6 +567,52 @@ func TestCalendarKeepsLegacyIDs(t *testing.T) {
 	reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, func(Definition) error { return nil })
 	got := reopened.Snapshot()
 	if got.Error != "" || got.Routines[0].ID != s.Routines[0].ID || got.Runs[0].ID != s.Runs[0].ID || got.Runs[0].RoutineID != s.Routines[0].ID || got.Runs[0].ID == run.ID {
+		t.Fatal(got)
+	}
+}
+
+func TestOnceResultSurvivesEditingAndRestart(t *testing.T) {
+	r := newRig(t)
+	d := r.add(t, "Once", "@once 2026-01-01T11:00", "/project")
+	r.clock = *d.Next
+	r.step(t)
+	changed, err := r.Edit(d.ID, Edit{Name: ptr("Renamed")})
+	if err != nil || !changed.Consumed || changed.Enabled {
+		t.Fatal(changed, err)
+	}
+	// Earlier records have only the admission and the schedule anchor.
+	legacy := r.state.clone()
+	legacy.Routines[0].Consumed = false
+	legacy.Routines[0].Schedule = "@once\t2026-01-01T11:00"
+	if err := r.put(legacy); err != nil {
+		t.Fatal(err)
+	}
+	reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, func(Definition) error { return nil })
+	reopened.now = r.now
+	reopened.location = r.location
+	if !reopened.Snapshot().Routines[0].Consumed {
+		t.Fatal(reopened.Snapshot())
+	}
+	if _, err = reopened.tick(); err != nil || len(reopened.Snapshot().Runs) != 1 {
+		t.Fatal(err, reopened.Snapshot())
+	}
+	updated, err := reopened.Edit(d.ID, Edit{Schedule: ptr("@once 2026-01-02T09:30")})
+	if err != nil || updated.Consumed || !updated.Enabled || updated.Next == nil {
+		t.Fatal(updated, err)
+	}
+}
+
+func TestManualRunDoesNotConsumeOnce(t *testing.T) {
+	r := newRig(t)
+	d := r.add(t, "Once", "@once 2026-01-01T11:00", "/project")
+	if _, err := r.Edit(d.ID, Edit{Enabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Manual(d.ID, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, func(Definition) error { return nil })
+	if got := reopened.Snapshot().Routines[0]; got.Enabled || got.Consumed {
 		t.Fatal(got)
 	}
 }

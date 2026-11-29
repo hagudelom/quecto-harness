@@ -8,6 +8,7 @@ export const routines = $state({
   definitions: [] as Routine[],
   runs: [] as RoutineRun[],
   zone: "",
+  today: "",
   browserZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   unread: 0,
   error: "",
@@ -67,6 +68,7 @@ export async function refreshRoutines(): Promise<void> {
     routines.runs = inbox.runs ?? [];
     routines.unread = inbox.unread;
     routines.zone = inbox.zone;
+    routines.today = inbox.today ?? "";
     routines.error = inbox.error ?? "";
     const sessions = new Set(routines.runs.map((run) => run.sessionId));
     if (sessions.size !== known.size || [...sessions].some((id) => !known.has(id))) void loadSessions();

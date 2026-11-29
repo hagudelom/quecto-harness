@@ -3,7 +3,7 @@
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
-  import { missedRunLabels, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
+  import { missedRunLabels, onceLabel, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
   import { fileName } from "../format";
   import { api, ApiError, type Routine, type RoutineDraft } from "../api";
   import { app } from "../state/app.svelte";
@@ -16,6 +16,8 @@
   let original = $state<RoutineDraft | null>(null);
   let editing = $state("");
   let advanced = $state(false);
+  const consumed = $derived(routines.definitions.find(r => r.id === editing)?.consumed);
+  const armed = $derived(draft?.enabled || (consumed && draft?.schedule !== original?.schedule));
   const dirty = $derived(!!draft && JSON.stringify(draft) !== JSON.stringify(original));
   let busy = $state(false);
   let error = $state("");
@@ -42,7 +44,7 @@
   let elapsed = $state(false);
   $effect(() => {
     elapsed = false;
-    if (draft?.enabled && (!original?.enabled || !editing || draft.schedule !== original.schedule) &&
+    if (draft && armed && (!original?.enabled || !editing || draft.schedule !== original.schedule) &&
         draft.schedule.trim().startsWith("@once") && preview?.next) {
       return onScheduleElapsed(preview.next, () => elapsed = true);
     }
@@ -123,7 +125,7 @@
       if (editing && original) {
         const patch = Object.fromEntries(Object.entries(changes).filter(([key, value]) =>
           original?.[key as keyof RoutineDraft] !== value));
-        if (changes.schedule !== original.schedule) patch.enabled = changes.enabled;
+        if (changes.schedule !== original.schedule) patch.enabled = !!armed;
         await api.updateRoutine(editing, { ...patch, runNow });
       } else {
         await api.createRoutine({ ...changes, runNow });
@@ -207,7 +209,7 @@
     </label>
     <RoutineScheduleField bind:value={draft.schedule} creating={!editing}
       zoneMark={zoneSuffix(preview?.zone || routines.zone, routines.browserZone)}
-      nextRun={preview?.next && draft.enabled ? runTime(preview.next, preview.zone) : ""}
+      nextRun={preview?.next && armed ? runTime(preview.next, preview.zone) : ""}
       error={previewError} {elapsed} />
     <details bind:open={advanced}>
       <summary class="cursor-pointer text-[13px] font-medium">Advanced</summary>
@@ -228,7 +230,7 @@
     </details>
     <div class="flex flex-wrap justify-end gap-2 border-t border-hair pt-3">
       <button type="button" class="btn btn-sm btn-ghost" disabled={busy} onclick={async () => { if (await canLeave()) { draft = null; error = ""; } }}>Cancel</button>
-      {#if editing}
+      {#if editing && !consumed}
         <button type="button" class="btn btn-sm btn-ghost" disabled={busy}
           onclick={() => {
             if (!draft || !original) return;
@@ -254,23 +256,41 @@
   {/if}
   {#each routines.definitions as r (r.id)}
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
+    {@const schedule = readSchedule(r.schedule)}
+    {@const label = r.consumed ? "Once" : schedule.date ?
+      onceLabel(schedule.date, schedule.time, r.next, routines.today) + zoneSuffix(routines.zone, routines.browserZone) : schedule.label}
     <div class="field-card routine-summary">
       <div class="flex items-center justify-between gap-3">
         <h4 class="field-head min-w-0 break-words">{r.name}</h4>
-        {#if !r.enabled}<span class="shrink-0 text-[12px] text-muted">Paused</span>{/if}
-      </div>
-      <p class="text-[13px] text-muted">{app.projects.find((p) => p.path === r.project)?.name ?? fileName(r.project)} · <span title={r.schedule}>{readSchedule(r.schedule).label}</span></p>
-      <RoutineFacts>
-        {#if r.enabled}
-          <dt class="text-muted">Next run</dt><dd>{r.next ? runTime(r.next) : "Unavailable"}</dd>
+        {#if r.consumed && last && last.seen < last.revision}
+          <span class="finished" role="img" aria-label="Unread"></span>
+        {:else if !r.enabled && !r.consumed}
+          <span class="shrink-0 text-[12px] text-muted">Paused</span>
         {/if}
-        <dt class="text-muted">Last run</dt><dd>
-          {#if last}<button class={`flex max-w-full flex-wrap gap-x-2 text-left hover:underline ${runTone(last.status) || "text-accent"}`} onclick={async () => { if (await onleave()) inspectRun(last); }}><span class="w-[12em] max-w-full">{runLabels[last.status]}</span><span>{runTime(last.scheduledAt || last.startedAt)}</span></button>{:else}No runs yet{/if}
-        </dd>
-      </RoutineFacts>
+      </div>
+      <p class="truncate text-[13px] text-muted" title={r.prompt}>{r.prompt}</p>
+      <p class="text-[13px] text-muted">{app.projects.find((p) => p.path === r.project)?.name ?? fileName(r.project)} · <span title={r.schedule}>{label}</span></p>
+      {#snippet result()}
+        {#if last}
+          <button class={`max-w-full text-left hover:underline ${runTone(last.status) || "text-accent"}`}
+            onclick={async () => { if (await onleave()) inspectRun(last); }}>{runTime(last.scheduledAt || last.startedAt)} · {runLabels[last.status]}</button>
+        {:else}No runs yet{/if}
+      {/snippet}
+      {#if r.consumed}
+        <div class="text-[13px]">{@render result()}</div>
+      {:else}
+        <RoutineFacts>
+          {#if r.enabled}
+            <dt class="text-muted">Next run</dt><dd>{r.next ? runTime(r.next) : "Unavailable"}</dd>
+          {/if}
+          <dt class="text-muted">Last run</dt><dd>{@render result()}</dd>
+        </RoutineFacts>
+      {/if}
       <div class="flex flex-wrap gap-2 border-t border-hair pt-3">
-        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => run(r)}>Run now</button>
-        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => setEnabled(r.id, !r.enabled)}>{r.enabled ? "Pause" : "Resume"}</button>
+        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => run(r)}>{r.consumed ? "Run again" : "Run now"}</button>
+        {#if !r.consumed}
+          <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => setEnabled(r.id, !r.enabled)}>{r.enabled ? "Pause" : "Resume"}</button>
+        {/if}
         <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => edit(r)}>Edit</button>
         <button class="btn btn-sm btn-ghost ml-auto" disabled={busy} onclick={() => remove(r)}>Delete</button>
       </div>
@@ -306,6 +326,7 @@
     color: var(--text-2);
   }
   .dial { fill: color-mix(in srgb, var(--surface-2) 82%, var(--brand)); }
+  .routine-summary .finished { position: static; flex-shrink: 0; margin: 0; }
   .routine-summary { container-type: inline-size; }
   @container (max-width: 285px) {
     .routine-summary :global(dl) { grid-template-columns: minmax(0, 1fr); }

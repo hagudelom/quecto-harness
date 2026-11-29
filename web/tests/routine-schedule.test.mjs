@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readSchedule, presetSchedule, zoneSuffix } from "../src/lib/routineSchedule.ts";
+import { onceLabel, readSchedule, presetSchedule, zoneSuffix } from "../src/lib/routineSchedule.ts";
 
 test("Common calendar schedules show the time and day", () => {
   for (const [cron, preset, label] of [
+    ["39 19 28 11 *", "custom", "Every year on Nov 28 at 19:39"],
     ["@hourly", "hourly", "Every hour"],
     ["@daily", "daily", "Daily at 00:00"],
     ["05 18 * * *", "daily", "Daily at 18:05"],
@@ -56,4 +57,13 @@ test("Once preserves a local date and minute in Settings", () => {
   assert.equal(presetSchedule(parsed.preset, parsed.time, parsed.day, parsed.date), schedule);
   assert.equal(presetSchedule("once", "", 1, parsed.date), "");
   assert.equal(presetSchedule("once", parsed.time, 1), "");
+});
+
+test("Once compares dates in the calendar across daylight saving and year boundaries", () => {
+  const label = (next, today) => onceLabel("2026-11-28", "19:39", next, today);
+  assert.match(label("2026-11-29T19:39:00-05:00", "2026-11-28"), /^Once, tomorrow at /);
+  assert.match(label("2026-03-08T08:00:00-04:00", "2026-03-07"), /^Once, tomorrow at /);
+  assert.match(label("2027-01-01T00:30:00Z", "2026-12-31"), /^Once, tomorrow at /);
+  assert.match(label("2026-12-03T08:30:00Z", "2026-11-29"), /^Once, Dec 3 at /);
+  assert.match(label(undefined, "2026-11-28"), /^Once, today at /);
 });
