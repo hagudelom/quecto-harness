@@ -147,6 +147,12 @@
   }
 
   /** Answers whether it is alright to leave with the draft as it stands. */
+  // While a run's conversation opens the pane takes no input, and a dialog
+  // closed meanwhile does not close the one opened after it.
+  let leaving = $state(false);
+  let alive = true;
+  $effect(() => () => (alive = false));
+
   async function keepDraft(): Promise<boolean> {
     if (current?.canLeave && !(await current.canLeave())) return false;
     current?.flush();
@@ -268,7 +274,7 @@
       </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-6 pt-4 pb-6">
+    <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-6 pt-4 pb-6" inert={leaving}>
       {#if pane === "general"}
         <SettingsGeneral bind:this={current} config={draft.config} onchange={editConfig} onmanage={() => manage("agents")} />
         <div class="field-card">
@@ -295,8 +301,10 @@
         <SettingsSearch bind:this={current} search={draft.search} onchange={editSearch} />
       {:else if pane === "routines"}
         <SettingsRoutines bind:this={current} onleave={async (open) => {
-          // A draft started while the conversation opened is checked again.
-          if (!(await keepDraft()) || !(await open()) || !(await keepDraft())) return false;
+          if (!(await keepDraft())) return false;
+          leaving = true;
+          const opened = await open().finally(() => (leaving = false));
+          if (!opened || !alive) return false;
           onclose();
           return true;
         }} />

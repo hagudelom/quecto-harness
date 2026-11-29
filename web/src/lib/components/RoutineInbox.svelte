@@ -20,7 +20,7 @@
     const from = document.activeElement;
     let reason = runReason(run);
     if (run.sessionId && !run.sessionDeleted) {
-      const result = await openRoutineRun(run);
+      const result = await openRoutineRun(run, true);
       if (result !== "missing") return;
       reason = "Its conversation was deleted.";
     } else {

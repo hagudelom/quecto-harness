@@ -122,7 +122,7 @@ export function runReason(run: RoutineRun): string {
 // never had one says why and counts as read.
 export async function inspectRun(run: RoutineRun) {
   if (run.sessionId && !run.sessionDeleted) {
-    if ((await openRoutineRun(run)) === "missing") toast(`${run.name}: Its conversation was deleted.`, "info");
+    await openRoutineRun(run);
     return;
   }
   toast(`${run.name}: ${runReason(run)}`, "info");
@@ -131,22 +131,25 @@ export async function inspectRun(run: RoutineRun) {
 
 export type Opened = "opened" | "missing" | "failed";
 
-// The run's conversation is read first, so a failure leaves the one on screen
-// as it is. It counts as read once it opens or is confirmed gone.
-export async function openRoutineRun(run: RoutineRun): Promise<Opened> {
+// One read opens the run's conversation, and a newer selection wins over a
+// slow one. A failure leaves the conversation on screen as it was. The run
+// counts as read once it opens or is confirmed gone; quiet leaves telling the
+// person to the caller.
+export async function openRoutineRun(run: RoutineRun, quiet = false): Promise<Opened> {
   if (!run.sessionId) return "missing";
-  try {
-    await api.getSession(run.sessionId);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) {
-      await markRunRead(run);
-      void loadSessions();
-      return "missing";
-    }
+  let outcome = "failed" as Opened;
+  const opened = await selectSession(run.sessionId, () => {
+    outcome = "missing";
+  }, (err) => {
     toast(err instanceof Error ? err.message : "Could not open the conversation.");
-    return "failed";
+  });
+  if (outcome === "missing") {
+    await markRunRead(run);
+    void loadSessions();
+    if (!quiet) toast(`${run.name}: Its conversation was deleted.`, "info");
+    return "missing";
   }
-  if (!(await selectSession(run.sessionId))) return "failed";
+  if (!opened) return "failed";
   routines.inboxOpen = false;
   await markRunRead(run);
   return "opened";

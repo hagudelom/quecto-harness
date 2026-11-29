@@ -459,7 +459,9 @@ function clearSession(): void {
   }
 }
 
-export async function selectSession(id: string, onMissing?: () => void): Promise<boolean> {
+/** onError takes a failure in place of the shared error, so a caller that
+    reports it itself leaves the session on screen as it was. */
+export async function selectSession(id: string, onMissing?: () => void, onError?: (err: unknown) => void): Promise<boolean> {
   const request = ++selection;
   let t: Transcript;
   try {
@@ -469,6 +471,8 @@ export async function selectSession(id: string, onMissing?: () => void): Promise
     if (onMissing && err instanceof ApiError && err.status === 404) {
       if (app.sessionId === id) clearSession();
       onMissing();
+    } else if (onError) {
+      onError(err);
     } else {
       fail(err);
     }
