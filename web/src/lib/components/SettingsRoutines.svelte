@@ -1,5 +1,6 @@
 <script lang="ts">
-  import Plus from "phosphor-svelte/lib/PlusIcon";
+  import Clock from "phosphor-svelte/lib/ClockIcon";
+  import DockEmpty from "./DockEmpty.svelte";
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
@@ -70,14 +71,6 @@
   });
 
   export function flush() {}
-
-  export function canCreateFirst() {
-    return !draft && !busy && routines.loaded && !routines.error && !routines.definitions.length && !!projects.length;
-  }
-
-  export function createFirst() {
-    if (canCreateFirst()) edit();
-  }
 
   export async function canLeave() {
     if (busy) return false;
@@ -262,10 +255,16 @@
     </div>
   {:else}
     {#if !routines.error}
-      <p class="grid flex-1 place-items-center px-6 text-center text-[13px] text-muted">{!routines.loaded ? "Loading routines" : app.projects.length ? "No routines yet." : "Add a project to schedule a routine."}</p>
-    {/if}
-    {#if canCreateFirst()}
-      <button class="rail-add min-[721px]:hidden" onclick={createFirst}><Plus size={14} />New routine</button>
+      {#if routines.loaded}
+        <DockEmpty icon={Clock} title="No routines yet"
+          description="Run a prompt on a schedule in one of your projects.">
+          <button class="btn btn-ghost mt-2" disabled={busy || !projects.length}
+            title={!projects.length ? "Add a project to schedule a routine." : undefined}
+            onclick={() => edit()}>New routine</button>
+        </DockEmpty>
+      {:else}
+        <p class="grid flex-1 place-items-center px-6 text-center text-[13px] text-muted">Loading routines</p>
+      {/if}
     {/if}
   {/each}
 {/if}

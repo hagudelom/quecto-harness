@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Plus from "phosphor-svelte/lib/PlusIcon";
   import Clock from "phosphor-svelte/lib/ClockIcon";
   import SettingsRoutines from "./SettingsRoutines.svelte";
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
@@ -22,7 +21,7 @@
   let { start = "general", onclose }: { start?: string; onclose: () => void } = $props();
 
   type Pane = "general" | "permissions" | "tools" | "search" | "projects" | "routines";
-  type PaneRef = { flush: () => void; canLeave?: () => Promise<boolean>; canCreateFirst?: () => boolean; createFirst?: () => void };
+  type PaneRef = { flush: () => void; canLeave?: () => Promise<boolean> };
   interface Draft {
     config: Config;
     search: SearchConfig;
@@ -257,9 +256,6 @@
         </div>
       {/each}
     </nav>
-    {#if pane === "routines" && current?.canCreateFirst?.()}
-      <button class="rail-add" onclick={() => current?.createFirst?.()}><Plus size={14} />New routine</button>
-    {/if}
   {/snippet}
 
   {#snippet detail()}
