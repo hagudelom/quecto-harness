@@ -225,7 +225,7 @@
       <p class="grid flex-1 place-items-center px-6 text-center text-[13px] text-muted">{!routines.loaded ? "Loading routines" : app.projects.length ? "No routines yet." : "Add a project to schedule a routine."}</p>
     {/if}
     {#if canCreateFirst()}
-      <button class="btn btn-primary min-[721px]:hidden" onclick={createFirst}><Plus size={14} />New routine</button>
+      <button class="rail-add min-[721px]:hidden" onclick={createFirst}><Plus size={14} />New routine</button>
     {/if}
   {/each}
 {/if}
