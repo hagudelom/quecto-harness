@@ -3,8 +3,8 @@
   import { untrack } from "svelte";
   import { presetSchedule, readSchedule, zoneSuffix, weekdays, type Preset } from "../routineSchedule";
 
-  let { value = $bindable(), zone, serverZone, browserZone, occurrence, creating, nextRun, nextTitle, error, elapsed }: {
-    value: string; zone: string; serverZone: string; browserZone: string; occurrence?: string; creating: boolean; nextRun: string; nextTitle?: string; error: string; elapsed: boolean;
+  let { value = $bindable(), zone, serverZone, browserZone, occurrence, nextRun, nextTitle, error, elapsed }: {
+    value: string; zone: string; serverZone: string; browserZone: string; occurrence?: string; nextRun: string; nextTitle?: string; error: string; elapsed: boolean;
   } = $props();
   const presets: { value: Preset; label: string }[] = [
     { value: "hourly", label: "Hourly" },
@@ -19,7 +19,6 @@
   let source = untrack(() => value);
   const initial = readSchedule(source);
   let preset = $state<Preset>(initial.preset);
-  let expanded = $state(untrack(() => creating && initial.preset !== "hourly"));
   let time = $state(initial.time);
   let day = $state(initial.day);
   let date = $state(initial.date ?? "");
@@ -35,7 +34,6 @@
       }
     }
     preset = next;
-    expanded = next !== "hourly";
     update();
   }
 
@@ -50,46 +48,33 @@
   }
 </script>
 
-<div class="min-w-0 space-y-2.5 rounded-xl border border-hair p-3">
+<!-- The preset and what it needs share one row, so the form keeps its two columns. -->
+<div class="flex min-w-0 flex-col gap-1.5">
+  <span class="label" title={zoneMark ? zone : undefined}>Schedule<span class="normal-case tracking-normal">{zoneMark}</span></span>
   <div class="grid gap-3 sm:grid-cols-2">
-    <div class="flex min-w-0 flex-col gap-1.5">
-      <span class="label" title={zoneMark ? zone : undefined}>Schedule<span class="normal-case tracking-normal">{zoneMark}</span></span>
-      <OptionPicker label={"Schedule" + zoneMark} value={preset} options={presets} onpick={choose} />
-    </div>
-  </div>
-  <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-    <p class="min-w-0 flex-1 break-words text-[12px] text-muted" role="status">
-      {#if error}<span class="text-crit">{error}</span>
-      {:else if elapsed}The scheduled time has passed. Run now or choose another time.
-      {:else}{readSchedule(value, occurrence).label}{#if nextRun} · <span title={nextTitle}>Next run {nextRun}</span>{/if}{/if}
-    </p>
-    <button type="button" class="chip chip-plain shrink-0" aria-expanded={expanded}
-      onclick={() => expanded = !expanded}>{expanded ? "Hide rule" : "Edit rule"}</button>
-  </div>
-  {#if expanded && (preset === "custom" || preset === "hourly")}
-    <label class="flex flex-col gap-1.5">
-      <span class="label">Cron expression</span>
+    <OptionPicker label={"Schedule" + zoneMark} value={preset} options={presets} onpick={choose} />
+    {#if preset === "custom"}
       <input class="input font-mono" aria-label="Cron expression" aria-describedby="routine-cron-help" required {value}
-        oninput={(e) => { preset = "custom"; value = e.currentTarget.value; }} />
-      <span id="routine-cron-help" class="text-[11.5px] text-muted">Use five cron fields, @hourly, @daily or @every followed by a whole-minute interval.</span>
-    </label>
-  {:else if expanded && preset !== "hourly"}
-    <div class="grid gap-3 sm:grid-cols-2">
-      {#if preset === "once"}
-        <label class="flex min-w-0 flex-col gap-1.5">
-          <span class="label">Date</span>
-          <input type="date" class="input num" required value={date} oninput={(e) => { date = e.currentTarget.value; update(); }} />
-        </label>
-      {:else if preset === "weekly"}
-        <div class="flex min-w-0 flex-col gap-1.5">
-          <span class="label">Day</span>
+        oninput={(e) => { value = e.currentTarget.value; }} />
+    {:else if preset === "weekly" || preset === "once"}
+      <div class="grid min-w-0 grid-cols-2 gap-3">
+        {#if preset === "weekly"}
           <OptionPicker label="Day" value={String(day)} options={days} onpick={(v) => { day = Number(v); update(); }} />
-        </div>
-      {/if}
-      <label class="flex min-w-0 flex-col gap-1.5">
-        <span class="label">Time</span>
+        {:else}
+          <input type="date" class="input num" required aria-label="Date" value={date} oninput={(e) => { date = e.currentTarget.value; update(); }} />
+        {/if}
         <input type="time" class="input num" required aria-label="Time" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
-      </label>
-    </div>
+      </div>
+    {:else if preset !== "hourly"}
+      <input type="time" class="input num" required aria-label="Time" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
+    {/if}
+  </div>
+  <p class="text-[11.5px] text-muted" role="status">
+    {#if error}<span class="text-crit">{error}</span>
+    {:else if elapsed}The scheduled time has passed. Run now or choose another time.
+    {:else}{readSchedule(value, occurrence).label}{#if nextRun}{" · "}<span title={nextTitle}>Next run {nextRun}</span>{/if}{/if}
+  </p>
+  {#if preset === "custom"}
+    <span id="routine-cron-help" class="text-[11.5px] text-muted">Five cron fields, @hourly, @daily or @every with a whole-minute interval.</span>
   {/if}
 </div>

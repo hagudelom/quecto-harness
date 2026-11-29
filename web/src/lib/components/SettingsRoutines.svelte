@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
   import DockEmpty from "./DockEmpty.svelte";
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineRow from "./RoutineRow.svelte";
@@ -40,6 +41,10 @@
     }
     return choices;
   });
+  const advancedSummary = $derived(draft ? [
+    permissionChoices.find((c) => c.value === draft?.mode)?.label, missedRunLabels[draft.missed],
+    draft.agent ? agentChoices.find((c) => c.value === draft?.agent)?.label : "",
+  ].filter(Boolean).join(" · ") : "");
   let preview = $state<{ next?: string; zone: string }>();
   let previewError = $state("");
   let invalidSchedule = $state(false);
@@ -202,37 +207,42 @@
         <span class="label">Project</span>
         <OptionPicker label="Project" value={draft.project} options={projects} placeholder="Choose a project"
           onpick={(value) => { if (draft) draft.project = value; }} />
-        <span class="text-[11.5px] text-muted">Runs use this folder directly, including uncommitted changes.</span>
       </div>
     </div>
     <label class="flex flex-col gap-1.5">
-      <span class="label">Prompt</span><textarea class="input" rows="2" required bind:value={draft.prompt}></textarea>
+      <span class="label">Prompt</span><textarea class="input" rows="4" required bind:value={draft.prompt}></textarea>
+      <span class="text-[11.5px] text-muted">Runs in the project folder, including uncommitted changes.</span>
     </label>
-    <RoutineScheduleField bind:value={draft.schedule} creating={!editing}
+    <RoutineScheduleField bind:value={draft.schedule}
       zone={preview?.zone || calendarZone} serverZone={routines.zone}
       browserZone={routines.browserZone} occurrence={preview?.next}
       nextTitle={preview?.next && armed ? runTimeTitle(preview.next) : undefined}
       nextRun={preview?.next && armed ? runTime(preview.next) : ""}
       error={previewError} {elapsed} />
-    <details bind:open={advanced}>
-      <summary class="cursor-pointer text-[13px] font-medium">Advanced</summary>
-      <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <div class="flex min-w-0 flex-col gap-1.5">
-          <span class="label">Permissions</span>
-          <OptionPicker label="Permissions" value={draft.mode} options={permissionChoices} onpick={(value) => { if (draft) draft.mode = value; }} />
+    <div class="border-t border-hair pt-3">
+      <button type="button" class="advanced" aria-expanded={advanced} onclick={() => (advanced = !advanced)}>
+        <span class="caret" class:is-open={advanced}><CaretRight /></span>
+        <span class="font-medium text-ink">Advanced</span>
+        {#if !advanced}<span class="min-w-0 truncate text-muted">{advancedSummary}</span>{/if}
+      </button>
+      {#if advanced}
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+          <div class="flex min-w-0 flex-col gap-1.5">
+            <span class="label">Permissions</span>
+            <OptionPicker label="Permissions" value={draft.mode} options={permissionChoices} onpick={(value) => { if (draft) draft.mode = value; }} />
+          </div>
+          <div class="flex min-w-0 flex-col gap-1.5">
+            <span class="label">Missed runs</span>
+            <OptionPicker label="Missed runs" value={draft.missed} options={missedChoices} onpick={(value) => { if (draft) draft.missed = value; }} />
+          </div>
+          <div class="flex min-w-0 flex-col gap-1.5">
+            <span class="label">Agent</span>
+            <OptionPicker label="Agent" value={draft.agent ?? ""} options={agentChoices} onpick={(value) => { if (draft) draft.agent = value; }} />
+          </div>
         </div>
-        <div class="flex min-w-0 flex-col gap-1.5">
-          <span class="label">Missed runs</span>
-          <OptionPicker label="Missed runs" value={draft.missed} options={missedChoices} onpick={(value) => { if (draft) draft.missed = value; }} />
-        </div>
-        <div class="flex min-w-0 flex-col gap-1.5">
-          <span class="label">Agent</span>
-          <OptionPicker label="Agent" value={draft.agent ?? ""} options={agentChoices} onpick={(value) => { if (draft) draft.agent = value; }} />
-        </div>
-      </div>
-    </details>
-    <div class="flex flex-wrap justify-end gap-2 border-t border-hair pt-3">
-      <button type="button" class="btn btn-sm btn-ghost" disabled={busy} onclick={async () => { if (await canLeave()) { draft = null; error = ""; } }}>Cancel</button>
+      {/if}
+    </div>
+    <div class="flex flex-wrap items-center gap-2 border-t border-hair pt-3">
       {#if editing && !consumed}
         <button type="button" class="btn btn-sm btn-ghost" disabled={busy}
           onclick={() => {
@@ -241,6 +251,8 @@
             else setEnabled(editing, !draft.enabled);
           }}>{draft.enabled !== original?.enabled ? "Cancel resume" : draft.enabled ? "Pause" : "Resume"}</button>
       {/if}
+      <span class="flex-1"></span>
+      <button type="button" class="btn btn-sm btn-ghost" disabled={busy} onclick={async () => { if (await canLeave()) { draft = null; error = ""; } }}>Cancel</button>
       {#if elapsed}
         <button type="button" class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}
           onclick={(e) => { if (e.currentTarget.form?.reportValidity()) save(true); }}>Run now</button>
@@ -287,6 +299,26 @@
 {/if}
 
 <style>
+  .advanced {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    text-align: left;
+  }
+  .caret {
+    display: inline-grid;
+    place-items: center;
+    color: var(--border-2);
+    transition: transform 120ms ease;
+  }
+  .caret.is-open { transform: rotate(90deg); }
+  .caret :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
   .stopwatch {
     flex-shrink: 0;
     margin-bottom: 8px;
