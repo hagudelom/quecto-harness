@@ -42,13 +42,15 @@ export function routineDeleted(id: string): boolean {
   return routines.loaded && !routines.error && !routines.definitions.some((routine) => routine.id === id);
 }
 
-export function runTime(value?: string, zone = routines.zone): string {
+export function runTime(value?: string, zone = routines.zone, compact = false): string {
   if (!value) return "";
   let time = value;
   try {
-    time = new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium", timeStyle: "short", timeZone: zone,
-    }).format(new Date(value));
+    const format: Intl.DateTimeFormatOptions = compact ? {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      year: value.slice(0, 4) === routines.today.slice(0, 4) ? undefined : "numeric",
+    } : { dateStyle: "medium", timeStyle: "short" };
+    time = new Intl.DateTimeFormat(undefined, { ...format, timeZone: zone }).format(new Date(value));
   } catch {
     // The timestamp carries the server offset even when its zone is unknown.
   }

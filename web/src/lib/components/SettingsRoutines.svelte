@@ -1,15 +1,14 @@
 <script lang="ts">
   import DockEmpty from "./DockEmpty.svelte";
   import OptionPicker from "./OptionPicker.svelte";
-  import RoutineFacts from "./RoutineFacts.svelte";
+  import RoutineRow from "./RoutineRow.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
-  import { missedRunLabels, onceLabel, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
-  import { fileName } from "../format";
+  import { missedRunLabels, onScheduleElapsed, zoneSuffix } from "../routineSchedule";
   import { api, ApiError, type Routine, type RoutineDraft } from "../api";
   import { app } from "../state/app.svelte";
   import { confirm } from "../state/confirm.svelte";
   import { toast } from "../state/toast.svelte";
-  import { inspectRun, openRoutineRun, refreshRoutines, routines, runLabels, runTone, runTime, startRoutine } from "../state/routines.svelte";
+  import { inspectRun, openRoutineRun, refreshRoutines, routines, runLabels, runTime, startRoutine } from "../state/routines.svelte";
 
   let { onleave }: { onleave: () => Promise<boolean> } = $props();
   let draft = $state<RoutineDraft | null>(null);
@@ -256,45 +255,9 @@
   {/if}
   {#each routines.definitions as r (r.id)}
     {@const last = routines.runs.find((run) => run.routineId === r.id)}
-    {@const schedule = readSchedule(r.schedule)}
-    {@const label = r.consumed ? "Once" : schedule.date ?
-      onceLabel(schedule.date, schedule.time, r.next, routines.today) + zoneSuffix(routines.zone, routines.browserZone) : schedule.label}
-    <div class="field-card routine-summary">
-      <div class="flex items-center justify-between gap-3">
-        <h4 class="field-head min-w-0 break-words">{r.name}</h4>
-        {#if r.consumed && last && last.seen < last.revision}
-          <span class="finished" role="img" aria-label="Unread"></span>
-        {:else if !r.enabled && !r.consumed}
-          <span class="shrink-0 text-[12px] text-muted">Paused</span>
-        {/if}
-      </div>
-      <p class="truncate text-[13px] text-muted" title={r.prompt}>{r.prompt}</p>
-      <p class="text-[13px] text-muted">{app.projects.find((p) => p.path === r.project)?.name ?? fileName(r.project)} · <span title={r.schedule}>{label}</span></p>
-      {#snippet result()}
-        {#if last}
-          <button class={`max-w-full text-left hover:underline ${runTone(last.status) || "text-accent"}`}
-            onclick={async () => { if (await onleave()) inspectRun(last); }}>{runTime(last.scheduledAt || last.startedAt)} · {runLabels[last.status]}</button>
-        {:else}No runs yet{/if}
-      {/snippet}
-      {#if r.consumed}
-        <div class="text-[13px]">{@render result()}</div>
-      {:else}
-        <RoutineFacts>
-          {#if r.enabled}
-            <dt class="text-muted">Next run</dt><dd>{r.next ? runTime(r.next) : "Unavailable"}</dd>
-          {/if}
-          <dt class="text-muted">Last run</dt><dd>{@render result()}</dd>
-        </RoutineFacts>
-      {/if}
-      <div class="flex flex-wrap gap-2 border-t border-hair pt-3">
-        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => run(r)}>{r.consumed ? "Run again" : "Run now"}</button>
-        {#if !r.consumed}
-          <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => setEnabled(r.id, !r.enabled)}>{r.enabled ? "Pause" : "Resume"}</button>
-        {/if}
-        <button class="btn btn-sm btn-ghost" disabled={busy} onclick={() => edit(r)}>Edit</button>
-        <button class="btn btn-sm btn-ghost ml-auto" disabled={busy} onclick={() => remove(r)}>Delete</button>
-      </div>
-    </div>
+    <RoutineRow routine={r} {last} {busy} onedit={() => edit(r)} onrun={() => run(r)}
+      ontoggle={() => setEnabled(r.id, !r.enabled)} ondelete={() => remove(r)}
+      oninspect={async (run) => { if (await onleave()) inspectRun(run); }} />
   {:else}
     {#if !routines.error}
       {#if routines.loaded}
@@ -326,10 +289,4 @@
     color: var(--text-2);
   }
   .dial { fill: color-mix(in srgb, var(--surface-2) 82%, var(--brand)); }
-  .routine-summary .finished { position: static; flex-shrink: 0; margin: 0; }
-  .routine-summary { container-type: inline-size; }
-  @container (max-width: 285px) {
-    .routine-summary :global(dl) { grid-template-columns: minmax(0, 1fr); }
-    .routine-summary :global(dt:not(:first-child)) { margin-top: 0.25rem; }
-  }
 </style>
