@@ -6,10 +6,10 @@
   import { quoted, takeQuotes } from "../state/quotes.svelte";
   import { withQuotes } from "../quote";
   import { answer, app, stop } from "../state/app.svelte";
-  import { missedRunLabels, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
+  import { missedRunLabels, differentZone, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
   import RoutineFacts from "./RoutineFacts.svelte";
   import { fileName } from "../format";
-  import { routines, runTime } from "../state/routines.svelte";
+  import { routines, runTime, runTimeTitle } from "../state/routines.svelte";
   import { asked } from "../question";
 
   // The body of the composer while a call waits on the reader. The field
@@ -31,7 +31,12 @@
       return onScheduleElapsed(pending.next, () => elapsed = true);
     }
   });
-  const scheduleLabel = $derived(proposal ? readSchedule(proposal.schedule).label : "");
+  const different = $derived(proposal && differentZone(routines.zone, routines.browserZone));
+  const rule = $derived(proposal ? readSchedule(proposal.schedule, proposal.next) : undefined);
+  const foreignRule = $derived(proposal && differentZone(proposal.zone, routines.browserZone));
+  const scheduleLabel = $derived(foreignRule && rule?.frequency ? rule.frequency : rule?.label ?? "");
+  const displayZone = $derived(proposal?.schedule.startsWith("@once") ? routines.browserZone : proposal?.zone);
+  const rawRule = $derived(scheduleLabel === proposal?.schedule);
   const questions = $derived(asked(item.args));
   const many = $derived(questions.length > 1);
   // The question the turn is open on. The backend reveals one at a time, so
@@ -95,8 +100,8 @@
     <RoutineFacts>
       <dt class="text-muted">Name</dt><dd class="break-words">{proposal.name}</dd>
       <dt class="text-muted">Project</dt><dd class="break-all" title={proposal.project}>{app.projects.find((p) => p.path === proposal.project)?.name ?? fileName(proposal.project)}</dd>
-      <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{proposal.label ?? (scheduleLabel === proposal.schedule ? "Custom cron: " + scheduleLabel : scheduleLabel)}{zoneSuffix(proposal.zone, routines.browserZone)}</dd>
-      <dt class="text-muted">{elapsed ? "Scheduled for" : "Next run"}</dt><dd>{runTime(proposal.next, proposal.zone)}</dd>
+      <dt class="text-muted">Schedule</dt><dd title={different || foreignRule ? proposal.schedule + " (" + proposal.zone + ")" : proposal.schedule}>{rawRule ? ("Custom cron: " + scheduleLabel) : scheduleLabel}{foreignRule && rule?.frequency ? "" : zoneSuffix(routines.zone, routines.browserZone, proposal.next, displayZone)}</dd>
+      <dt class="text-muted">{elapsed ? "Scheduled for" : "Next run"}</dt><dd title={runTimeTitle(proposal.next)}>{runTime(proposal.next)}</dd>
       {#if proposal.agent}
         <dt class="text-muted">Agent</dt><dd>{app.agents.find((a) => a.id === proposal.agent)?.name ?? proposal.agent}</dd>
       {/if}
@@ -112,7 +117,7 @@
   </div>
   {#if elapsed}
     <form class="mt-2 flex flex-wrap items-end gap-2" onsubmit={(e) => { e.preventDefault(); if (open && replacement) void answer(item, { options: [2], text: replacement }); }}>
-      <label class="flex flex-col gap-1"><span class="label">New date and time{zoneSuffix(proposal.zone, routines.browserZone)}</span>
+      <label class="flex flex-col gap-1"><span class="label" title={different ? routines.browserZone : undefined}>New date and time{zoneSuffix(routines.zone, routines.browserZone, replacement || undefined, routines.browserZone)}</span>
         <input class="input num" type="datetime-local" required bind:value={replacement} />
       </label>
       <button class="chip chip-tall" disabled={!open || !replacement}>Choose another time</button>

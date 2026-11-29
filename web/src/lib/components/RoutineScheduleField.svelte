@@ -1,10 +1,10 @@
 <script lang="ts">
   import OptionPicker from "./OptionPicker.svelte";
   import { untrack } from "svelte";
-  import { presetSchedule, readSchedule, weekdays, type Preset } from "../routineSchedule";
+  import { presetSchedule, readSchedule, zoneSuffix, weekdays, type Preset } from "../routineSchedule";
 
-  let { value = $bindable(), zoneMark, creating, nextRun, error, elapsed }: {
-    value: string; zoneMark: string; creating: boolean; nextRun: string; error: string; elapsed: boolean;
+  let { value = $bindable(), zone, serverZone, browserZone, occurrence, creating, nextRun, nextTitle, error, elapsed }: {
+    value: string; zone: string; serverZone: string; browserZone: string; occurrence?: string; creating: boolean; nextRun: string; nextTitle?: string; error: string; elapsed: boolean;
   } = $props();
   const presets: { value: Preset; label: string }[] = [
     { value: "hourly", label: "Hourly" },
@@ -14,6 +14,7 @@
     { value: "once", label: "Once" },
     { value: "custom", label: "Custom" },
   ];
+  const zoneMark = $derived(zoneSuffix(serverZone, browserZone, occurrence, zone));
   const days = weekdays.map((label, i) => ({ label, value: String(i) }));
   let source = untrack(() => value);
   const initial = readSchedule(source);
@@ -52,7 +53,7 @@
 <div class="min-w-0 space-y-2.5 rounded-xl border border-hair p-3">
   <div class="grid gap-3 sm:grid-cols-2">
     <div class="flex min-w-0 flex-col gap-1.5">
-      <span class="label">Schedule<span class="normal-case tracking-normal">{zoneMark}</span></span>
+      <span class="label" title={zoneMark ? zone : undefined}>Schedule<span class="normal-case tracking-normal">{zoneMark}</span></span>
       <OptionPicker label={"Schedule" + zoneMark} value={preset} options={presets} onpick={choose} />
     </div>
   </div>
@@ -60,7 +61,7 @@
     <p class="min-w-0 flex-1 break-words text-[12px] text-muted" role="status">
       {#if error}<span class="text-crit">{error}</span>
       {:else if elapsed}The scheduled time has passed. Run now or choose another time.
-      {:else}{readSchedule(value).label}{nextRun ? ` · Next run ${nextRun}` : ""}{/if}
+      {:else}{readSchedule(value, occurrence).label}{#if nextRun} · <span title={nextTitle}>Next run {nextRun}</span>{/if}{/if}
     </p>
     <button type="button" class="chip chip-plain shrink-0" aria-expanded={expanded}
       onclick={() => expanded = !expanded}>{expanded ? "Hide rule" : "Edit rule"}</button>
@@ -87,8 +88,7 @@
       {/if}
       <label class="flex min-w-0 flex-col gap-1.5">
         <span class="label">Time</span>
-        <input class="input num" required placeholder="HH:MM" aria-label="Time" title="24-hour time (HH:MM)"
-          pattern="([01][0-9]|2[0-3]):[0-5][0-9]" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
+        <input type="time" class="input num" required aria-label="Time" value={time} oninput={(e) => { time = e.currentTarget.value; update(); }} />
       </label>
     </div>
   {/if}

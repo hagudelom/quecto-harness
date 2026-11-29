@@ -1,3 +1,4 @@
+import { calendarDate, clockTime } from "./format.ts";
 import type { RoutineDraft } from "./api/types";
 
 export const missedRunLabels = {
@@ -5,20 +6,35 @@ export const missedRunLabels = {
   skip: "Skip",
 } satisfies Record<RoutineDraft["missed"], string>;
 
-export function zoneSuffix(zone: string, browserZone: string): string {
-  if (!zone || zone === browserZone) return "";
+export function differentZone(zone: string, browserZone: string): boolean {
+  if (!zone || zone === browserZone) return false;
   try {
-    if (Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions().timeZone === browserZone) return "";
+    const canonical = (name: string) => new Intl.DateTimeFormat([], { timeZone: name }).resolvedOptions().timeZone;
+    return canonical(zone) !== canonical(browserZone);
   } catch {
-    // The server can supply a display name when it cannot identify its zone.
+    return true;
   }
-  return ` (${zone})`;
 }
 
-export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export function zoneSuffix(zone: string, browserZone: string, at?: string, shown = zone): string {
+  if (!differentZone(zone, browserZone)) return "";
+  try {
+    const part = new Intl.DateTimeFormat([], { timeZone: shown, timeZoneName: "short" })
+      .formatToParts(at ? new Date(at) : new Date()).find(p => p.type === "timeZoneName");
+    if (part) return ` (${part.value})`;
+  } catch {
+    // A server with an unidentified zone supplies a display name.
+  }
+  return ` (${shown})`;
+}
+
+export const weekdays = Array.from({ length: 7 }, (_, day) =>
+  new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString("en", { weekday: "long", timeZone: "UTC" }));
+
 export type Preset = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "custom";
 
 interface Schedule {
+  frequency?: string;
   date?: string;
   preset: Preset;
   time: string;
@@ -45,11 +61,21 @@ function durationLabel(value: string): string | undefined {
   if (end === duration.length && parts.length) return `Every ${parts.join(" ")}`;
 }
 
-export function readSchedule(raw: string): Schedule {
+export function readSchedule(raw: string, localOccurrence?: string): Schedule {
   const value = raw.trim();
+  const instant = localOccurrence ? new Date(localOccurrence) : undefined;
+  const clock = (time: string) => clockTime(new Date("2000-01-01T" + time + ":00Z"), "UTC");
   const custom: Schedule = { preset: "custom", time: "09:00", day: 1, label: durationLabel(value) ?? raw };
   const once = /^@once\s+(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/.exec(value);
-  if (once) return { ...custom, preset: "once", date: once[1], time: once[2], label: `Once on ${once[1]} at ${once[2]}` };
+  if (once) {
+    const wall = once[1] + "T" + once[2];
+    const civil = new Date(wall + ":00Z");
+    if (!Number.isFinite(civil.getTime()) || civil.toISOString().slice(0, 16) !== wall) return custom;
+    const at = instant && Number.isFinite(instant.getTime()) ? instant : undefined;
+    const zone = at ? undefined : "UTC";
+    return { ...custom, preset: "once", date: once[1], time: once[2],
+      label: `Once on ${calendarDate(at ?? civil, true, zone)} at ${clockTime(at ?? civil, zone)}` };
+  }
   const cron = value === "@hourly" ? "0 * * * *" : value === "@daily" ? "0 0 * * *" : value;
   const fields = cron.split(/\s+/);
   if (fields.length !== 5) return custom;
@@ -64,14 +90,14 @@ export function readSchedule(raw: string): Schedule {
   }
   if (/^\d+$/.test(date) && +date >= 1 && +date <= 31 && /^\d+$/.test(month) && +month >= 1 && +month <= 12
       && week === "*" && /^\d+$/.test(hour) && +hour < 24 && /^\d+$/.test(minute) && +minute < 60) {
-    const monthName = new Date(Date.UTC(2000, +month - 1, 1)).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    const annualDate = new Date(Date.UTC(2000, +month - 1, +date));
     const time = `${String(+hour).padStart(2, "0")}:${String(+minute).padStart(2, "0")}`;
-    return { ...custom, label: `Every year on ${monthName} ${+date} at ${time}` };
+    return { ...custom, frequency: "Yearly", label: `Every year on ${calendarDate(annualDate, false, "UTC")} at ${clock(time)}` };
   }
   if (/^\d+$/.test(date) && Number(date) >= 1 && Number(date) <= 31 && month === "*" && week === "*"
       && /^\d+$/.test(hour) && Number(hour) < 24 && /^\d+$/.test(minute) && Number(minute) < 60) {
     const time = `${String(Number(hour)).padStart(2, "0")}:${String(Number(minute)).padStart(2, "0")}`;
-    return { ...custom, label: `Monthly on day ${Number(date)} at ${time}` };
+    return { ...custom, frequency: "Monthly", label: `Monthly on day ${Number(date)} at ${clock(time)}` };
   }
   if (!/^\d+$/.test(minute) || Number(minute) > 59 || date !== "*" || month !== "*") return custom;
   const mm = String(Number(minute)).padStart(2, "0");
@@ -84,11 +110,13 @@ export function readSchedule(raw: string): Schedule {
   }
   if (!/^\d+$/.test(hour) || Number(hour) > 23) return custom;
   const time = `${String(Number(hour)).padStart(2, "0")}:${mm}`;
-  if (week === "*") return { ...custom, preset: "daily", time, label: `Daily at ${time}` };
-  if (week === "1-5" || week === "1,2,3,4,5") return { ...custom, preset: "weekdays", time, label: `Weekdays at ${time}` };
-  if (/^[0-7]$/.test(week)) {
+  if (week === "*") return { ...custom, preset: "daily", time, frequency: "Daily", label: `Daily at ${clock(time)}` };
+  if (week === "1-5" || week === "1,2,3,4,5") {
+    return { ...custom, preset: "weekdays", time, frequency: "Five days a week", label: `Weekdays at ${clock(time)}` };
+  }
+  if (/^0*[0-7]$/.test(week)) {
     const day = Number(week) % 7;
-    return { preset: "weekly", time, day, label: `Every ${weekdays[day]} at ${time}` };
+    return { preset: "weekly", time, day, frequency: "Weekly", label: `Every ${weekdays[day]} at ${clock(time)}` };
   }
   return custom;
 }
@@ -114,14 +142,11 @@ export function onScheduleElapsed(next: string, expired: () => void): () => void
   return () => clearTimeout(timer);
 }
 
-// The snapshot supplies both civil dates in the server's calendar zone.
-export function onceLabel(date: string, time: string, next: string | undefined, today: string): string {
-  const wall = next?.slice(0, 16) ?? `${date}T${time}`;
-  const civil = new Date(wall + ":00Z");
-  const distance = (Date.parse(wall.slice(0, 10)) - Date.parse(today)) / 86_400_000;
-  const day = distance === 0 ? "today" : distance === 1 ? "tomorrow" :
-    civil.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC",
-      year: today.slice(0, 4) === wall.slice(0, 4) ? undefined : "numeric" });
-  const clock = civil.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
-  return `Once, ${day} at ${clock}`;
+export function onceLabel(next: string, now = new Date()): string {
+  const at = new Date(next);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const day = at.toDateString() === now.toDateString() ? "today" :
+    at.toDateString() === tomorrow.toDateString() ? "tomorrow" : calendarDate(at, at.getFullYear() !== now.getFullYear());
+  return `Once, ${day} at ${clockTime(at)}`;
 }

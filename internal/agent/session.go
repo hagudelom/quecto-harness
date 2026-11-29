@@ -416,8 +416,9 @@ func (s *Session) Compactable() bool {
 // sender is who a message is from: the name a person reads, and the session a
 // reply is addressed to. The zero value identifies a person.
 type sender struct {
-	Name    string
-	Session string
+	TimeZone string
+	Name     string
+	Session  string
 }
 
 // Steer holds consecutive messages from one sender during a running turn.
@@ -489,7 +490,7 @@ func (s *Session) takeSteer(midTurn bool) []store.Entry {
 // entry keeps the original text for the transcript and the senders for the model.
 func (m Steer) entry(mode config.WorkMode) store.Entry {
 	return store.Entry{Kind: "user", Role: "user", Content: m.Text, From: m.From.Name,
-		FromSession: m.From.Session, Attachments: m.Attachments,
+		FromSession: m.From.Session, TimeZone: m.From.TimeZone, Attachments: m.Attachments,
 		InContext: true, Visible: true, Meta: map[string]any{"mode": string(mode)}}
 }
 
@@ -1170,4 +1171,14 @@ func (s *Session) breakdown() *Breakdown {
 		return nil
 	}
 	return &b
+}
+
+// The last delivered user message supplies the calendar for this conversation.
+func (s *Session) calendarZone() string {
+	for i := len(s.Entries) - 1; i >= 0; i-- {
+		if s.Entries[i].TimeZone != "" {
+			return s.Entries[i].TimeZone
+		}
+	}
+	return ""
 }

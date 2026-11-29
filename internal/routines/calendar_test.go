@@ -616,3 +616,37 @@ func TestManualRunDoesNotConsumeOnce(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRoutineUsesTheUsersClockAfterRestartAndDST(t *testing.T) {
+	r := newRig(t)
+	r.clock = instant("2027-03-13T12:00:00Z")
+	d, err := r.Edit("", Edit{Name: ptr("Morning"), Project: ptr("/project"), Prompt: ptr("Check"), Schedule: ptr("0 9 * * *"), TimeZone: ptr("America/New_York")})
+	if err != nil || !d.Next.Equal(instant("2027-03-13T14:00:00Z")) {
+		t.Fatal(d, err)
+	}
+	r.Manager = Open(context.Background(), filepath.Dir(r.path), r.eng, r.check)
+	r.now = func() time.Time { return r.clock }
+	r.location = func() (*time.Location, string) { return time.UTC, "UTC" }
+	r.clock = *d.Next
+	r.step(t)
+	first := r.Snapshot()
+	if len(first.Runs) != 1 || !first.Runs[0].ScheduledAt.Equal(r.clock) || first.Routines[0].TimeZone != "America/New_York" ||
+		!first.Routines[0].Next.Equal(instant("2027-03-14T13:00:00Z")) {
+		t.Fatal(first)
+	}
+	r.zone, _ = time.LoadLocation("Asia/Tokyo")
+	r.location = func() (*time.Location, string) { return r.zone, r.zone.String() }
+	r.step(t)
+	if got := r.Snapshot().Routines[0].Next; !got.Equal(*first.Routines[0].Next) {
+		t.Fatal(got)
+	}
+	r.eng.states[r.eng.started[0]] = "completed"
+	r.clock = *first.Routines[0].Next
+	r.step(t)
+	if got := r.Snapshot().Runs; len(got) != 2 || !got[0].ScheduledAt.Equal(r.clock) {
+		t.Fatal(got)
+	}
+	if _, err := r.Edit(d.ID, Edit{TimeZone: ptr("Unknown/Zone")}); err == nil {
+		t.Fatal("Accepted unknown zone")
+	}
+}

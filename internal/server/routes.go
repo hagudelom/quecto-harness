@@ -18,6 +18,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/prompts"
+	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
@@ -1019,6 +1020,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		TimeZone    string   `json:"timeZone"`
 		Text        string   `json:"text"`
 		Attachments []string `json:"attachments"`
 		// Mode is the mode the message is sent in. Empty keeps the session's.
@@ -1029,6 +1031,12 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !readJSON(w, r, &body) {
 		return
+	}
+	if body.TimeZone != "" {
+		if _, err := routines.LoadZone(body.TimeZone); err != nil {
+			writeError(w, http.StatusBadRequest, "Unknown calendar time zone")
+			return
+		}
 	}
 	// Refused before anything about the session changes.
 	project, _ := sess.Where()
@@ -1052,7 +1060,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sent, err := s.engine.Send(sess.ID, body.Text, body.Attachments)
+	sent, err := s.engine.SendInZone(sess.ID, body.Text, body.Attachments, body.TimeZone)
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -1244,8 +1252,9 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Options []int  `json:"options"`
-		Text    string `json:"text"`
+		TimeZone string `json:"timeZone"`
+		Options  []int  `json:"options"`
+		Text     string `json:"text"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -1260,8 +1269,17 @@ func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Choose a routine action")
 			return
 		}
+		if body.TimeZone == "" {
+			body.TimeZone = q.Proposal.TimeZone
+		}
+		if body.TimeZone != "" {
+			if _, err := routines.LoadZone(body.TimeZone); err != nil {
+				writeError(w, http.StatusBadRequest, "Unknown calendar time zone")
+				return
+			}
+		}
 		if len(q.Options) > 2 && body.Options[0] == 2 {
-			if _, _, err := s.calendar.Preview("", "@once "+body.Text); err != nil {
+			if _, _, err := s.calendar.PreviewInZone("", "@once "+body.Text, body.TimeZone); err != nil {
 				routineError(w, err)
 				return
 			}
@@ -1284,7 +1302,7 @@ func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, agent.ErrNoAnswer.Error())
 		return
 	}
-	if err := s.engine.Answer(id, agent.Answer{Options: body.Options, Text: body.Text}); err != nil {
+	if err := s.engine.Answer(id, agent.Answer{Options: body.Options, Text: body.Text, TimeZone: body.TimeZone}); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}

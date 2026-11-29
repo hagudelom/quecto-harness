@@ -54,8 +54,9 @@ type Question struct {
 // Answer is what came back. Options are indexes into the question's own list;
 // Text is an answer typed instead of chosen.
 type Answer struct {
-	Options []int  `json:"options"`
-	Text    string `json:"text"`
+	TimeZone string `json:"timeZone,omitempty"`
+	Options  []int  `json:"options"`
+	Text     string `json:"text"`
 }
 
 // asker blocks a turn on a question and lets an HTTP handler answer it from

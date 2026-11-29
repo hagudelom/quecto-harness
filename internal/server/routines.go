@@ -105,7 +105,7 @@ func (s *Server) getRoutines(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) previewRoutine(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	next, zone, err := s.calendar.Preview(q.Get("id"), q.Get("schedule"))
+	next, zone, err := s.calendar.PreviewInZone(q.Get("id"), q.Get("schedule"), q.Get("timeZone"))
 	if err != nil {
 		routineError(w, err)
 		return

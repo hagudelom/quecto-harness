@@ -1,4 +1,5 @@
-import { zoneSuffix } from "../routineSchedule";
+import { calendarTime } from "../format";
+import { differentZone, zoneSuffix } from "../routineSchedule";
 import { randomID } from "../id";
 import { api, ApiError, type Routine, type RoutineRun } from "../api";
 import { loadSessions, selectSession } from "./app.svelte";
@@ -8,7 +9,6 @@ export const routines = $state({
   definitions: [] as Routine[],
   runs: [] as RoutineRun[],
   zone: "",
-  today: "",
   browserZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   unread: 0,
   error: "",
@@ -44,17 +44,13 @@ export function routineDeleted(id: string): boolean {
 
 export function runTime(value?: string, zone = routines.zone, compact = false): string {
   if (!value) return "";
-  let time = value;
-  try {
-    const format: Intl.DateTimeFormatOptions = compact ? {
-      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-      year: value.slice(0, 4) === routines.today.slice(0, 4) ? undefined : "numeric",
-    } : { dateStyle: "medium", timeStyle: "short" };
-    time = new Intl.DateTimeFormat(undefined, { ...format, timeZone: zone }).format(new Date(value));
-  } catch {
-    // The timestamp carries the server offset even when its zone is unknown.
-  }
-  return time + zoneSuffix(zone, routines.browserZone);
+  return calendarTime(value, compact) + zoneSuffix(zone, routines.browserZone, value, routines.browserZone);
+}
+
+export function runTimeTitle(value?: string, zone = routines.zone): string | undefined {
+  if (!value) return;
+  const local = new Date(value).toLocaleString();
+  return differentZone(zone, routines.browserZone) ? `${local} (${routines.browserZone})` : local;
 }
 
 let generation = 0;
@@ -70,7 +66,6 @@ export async function refreshRoutines(): Promise<void> {
     routines.runs = inbox.runs ?? [];
     routines.unread = inbox.unread;
     routines.zone = inbox.zone;
-    routines.today = inbox.today ?? "";
     routines.error = inbox.error ?? "";
     const sessions = new Set(routines.runs.map((run) => run.sessionId));
     if (sessions.size !== known.size || [...sessions].some((id) => !known.has(id))) void loadSessions();

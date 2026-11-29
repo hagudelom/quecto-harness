@@ -20,6 +20,7 @@ import (
 )
 
 type Definition struct {
+	TimeZone string      `json:"timeZone,omitempty"`
 	Consumed bool        `json:"consumed,omitempty"`
 	ID       string      `json:"id"`
 	Name     string      `json:"name"`
@@ -35,6 +36,7 @@ type Definition struct {
 }
 
 type Edit struct {
+	TimeZone *string      `json:"timeZone,omitempty"`
 	RunNow   bool         `json:"runNow,omitempty"`
 	Name     *string      `json:"name"`
 	Schedule *string      `json:"schedule"`
@@ -279,7 +281,8 @@ func (m *Manager) Snapshot() Snapshot {
 	zone, name := m.location()
 	snap := Snapshot{Routines: s.Routines, Runs: s.Runs, Zone: displayZone(name), Today: m.now().In(zone).Format("2006-01-02")}
 	for i, d := range snap.Routines {
-		snap.Routines[i].Next = localTime(d.Next, zone)
+		loc, _ := calendarLocation(d.TimeZone, zone)
+		snap.Routines[i].Next = localTime(d.Next, loc)
 	}
 	slices.Reverse(snap.Runs)
 	for i, r := range snap.Runs {
@@ -300,6 +303,9 @@ func (m *Manager) Snapshot() Snapshot {
 }
 
 func validateDefinition(d Definition) (schedule, error) {
+	if _, err := calendarLocation(d.TimeZone, time.UTC); err != nil {
+		return schedule{}, err
+	}
 	if d.Name == "" || strings.TrimSpace(d.Prompt) == "" || d.Project == "" {
 		return schedule{}, invalid("Enter a name, project and prompt")
 	}
@@ -328,6 +334,10 @@ func routineIndex(s state, id string) int {
 
 // Preview uses the same interval anchor as an unchanged, enabled definition.
 func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
+	return m.PreviewInZone(id, expression, "")
+}
+
+func (m *Manager) PreviewInZone(id, expression, requested string) (time.Time, string, error) {
 	spec, err := parseSchedule(strings.TrimSpace(expression))
 	if err != nil {
 		return time.Time{}, "", InputError{err}
@@ -346,12 +356,26 @@ func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
 			return time.Time{}, "", ErrMissing
 		}
 		d := m.state.Routines[idx]
-		if d.Enabled && d.Schedule == strings.TrimSpace(expression) {
+		if requested == "" {
+			requested = d.TimeZone
+		}
+		if d.Enabled && d.Schedule == strings.TrimSpace(expression) && requested == d.TimeZone {
 			anchor = d.Anchor
 			if !spec.once.IsZero() {
-				return d.Next.In(zone), displayZone(name), nil
+				loc, _ := calendarLocation(d.TimeZone, zone)
+				if d.TimeZone != "" {
+					name = d.TimeZone
+				}
+				return d.Next.In(loc), displayZone(name), nil
 			}
 		}
+	}
+	zone, err = calendarLocation(requested, zone)
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	if requested != "" {
+		name = requested
 	}
 	at, err := spec.scheduledTime(now, anchor, zone)
 	if err != nil {
@@ -384,7 +408,7 @@ func (m *Manager) Confirm(proposal Proposal, runNow bool) (Definition, error) {
 	if proposal.Next == nil || !routineIDPattern.MatchString(proposal.ID) {
 		return Definition{}, invalid("Request a new routine proposal")
 	}
-	p := Edit{RunNow: runNow, Name: &proposal.Name, Schedule: &proposal.Schedule, Project: &proposal.Project, Prompt: &proposal.Prompt,
+	p := Edit{TimeZone: &proposal.TimeZone, RunNow: runNow, Name: &proposal.Name, Schedule: &proposal.Schedule, Project: &proposal.Project, Prompt: &proposal.Prompt,
 		Mode: &proposal.Mode, Agent: &proposal.Agent, Missed: &proposal.Missed}
 	return m.edit("", p, &proposal)
 }
@@ -425,6 +449,7 @@ func (m *Manager) edit(id string, p Edit, expected *Proposal) (Definition, error
 		d.Next = &now
 	}
 	zone, _ := m.location()
+	zone, _ = calendarLocation(d.TimeZone, zone)
 	localNext := localTime(d.Next, zone)
 	d.Next = localTime(d.Next, time.UTC)
 	idx := routineIndex(m.state, id)
@@ -456,6 +481,9 @@ func (m *Manager) prepareLocked(id string, p Edit, anchor time.Time) (Proposal, 
 		d = m.state.Routines[idx]
 	}
 	old := d
+	if p.TimeZone != nil {
+		d.TimeZone = *p.TimeZone
+	}
 	if p.Name != nil {
 		d.Name = strings.TrimSpace(*p.Name)
 	}
@@ -497,8 +525,12 @@ func (m *Manager) prepareLocked(id string, p Edit, anchor time.Time) (Proposal, 
 		}
 	}
 	zone, name := m.location()
+	if d.TimeZone != "" {
+		zone, _ = calendarLocation(d.TimeZone, zone)
+		name = d.TimeZone
+	}
 	expired := false
-	if id == "" || d.Schedule != old.Schedule || d.Enabled != old.Enabled {
+	if id == "" || d.Schedule != old.Schedule || d.TimeZone != old.TimeZone || d.Enabled != old.Enabled {
 		d.Anchor = now
 		if !anchor.IsZero() {
 			d.Anchor = anchor
@@ -664,7 +696,9 @@ func (m *Manager) reserve(s state, d Definition, key, trigger string, due, now t
 	}
 	err := m.check(d)
 	if err == nil {
-		err = m.engine.StartRoutine(run.Reserved, d.ID, run.ID, d.Name, d.Project, d.Agent, d.Prompt, trigger, due, d.Mode)
+		host, _ := m.location()
+		loc, _ := calendarLocation(d.TimeZone, host)
+		err = m.engine.StartRoutine(run.Reserved, d.ID, run.ID, d.Name, d.Project, d.Agent, d.Prompt, trigger, due.In(loc), d.Mode)
 	}
 	if err != nil {
 		m.failures[run.ID] = err.Error()
@@ -783,7 +817,7 @@ func (m *Manager) tick() (time.Duration, error) {
 		s.Zone = name
 		for i, d := range s.Routines {
 			spec, _ := parseSchedule(d.Schedule)
-			if d.Enabled && spec.once.IsZero() && spec.interval == 0 {
+			if d.Enabled && d.TimeZone == "" && spec.once.IsZero() && spec.interval == 0 {
 				next := spec.next(now, d.Anchor, zone).UTC()
 				s.Routines[i].Next = &next
 			}
@@ -794,6 +828,7 @@ func (m *Manager) tick() (time.Duration, error) {
 	}
 	type dueRoutine struct {
 		index int
+		zone  *time.Location
 		spec  schedule
 		at    time.Time
 	}
@@ -803,13 +838,14 @@ func (m *Manager) tick() (time.Duration, error) {
 			continue
 		}
 		spec, _ := parseSchedule(d.Schedule)
+		loc, _ := calendarLocation(d.TimeZone, zone)
 		at := *d.Next
 		if spec.once.IsZero() {
-			if last := spec.latest(now, d.Anchor, zone).UTC(); last.After(at) {
+			if last := spec.latest(now, d.Anchor, loc).UTC(); last.After(at) {
 				at = last
 			}
 		}
-		due = append(due, dueRoutine{i, spec, at})
+		due = append(due, dueRoutine{i, loc, spec, at})
 	}
 	sort.Slice(due, func(i, j int) bool {
 		if due[i].at.Equal(due[j].at) {
@@ -828,7 +864,7 @@ func (m *Manager) tick() (time.Duration, error) {
 		s := m.state.clone()
 		first, at := *d.Next, item.at
 		if item.spec.once.IsZero() {
-			next := item.spec.next(now, d.Anchor, zone).UTC()
+			next := item.spec.next(now, d.Anchor, item.zone).UTC()
 			s.Routines[item.index].Next = &next
 		} else {
 			s.Routines[item.index].Consumed = true
@@ -862,7 +898,7 @@ func (m *Manager) tick() (time.Duration, error) {
 			continue
 		}
 		if first.Before(at) {
-			previous := item.spec.latest(at.Add(-time.Nanosecond), d.Anchor, zone).UTC()
+			previous := item.spec.latest(at.Add(-time.Nanosecond), d.Anchor, item.zone).UTC()
 			recordSkipped(&s, d, item.spec, first, previous, now, "Superseded by a more recent occurrence", "")
 		}
 		run, err := m.reserve(s, d, "", trigger, at, now)

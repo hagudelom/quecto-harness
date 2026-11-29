@@ -1,6 +1,6 @@
 <script lang="ts">
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
-  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTime } from "../state/routines.svelte";
+  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTime, runTimeTitle } from "../state/routines.svelte";
   import type { RoutineRun } from "../api";
 
   let { runs, selected }: {
@@ -18,7 +18,7 @@
     {#if run.revision > run.seen}<span class="finished" role="img" aria-label="Unread"></span>{/if}
     <span class="min-w-0 flex-1">
       <span class="block truncate font-medium">{run.name}</span>
-      <span class="block text-[12px]">{runOrigins[run.trigger]} · {runTime(run.scheduledAt || run.startedAt)}</span>
+      <span class="block text-[12px]" title={runTimeTitle(run.scheduledAt || run.startedAt)}>{runOrigins[run.trigger]} · {runTime(run.scheduledAt || run.startedAt)}</span>
       {#if routineDeleted(run.routineId)}<span class="block text-[12px]">Routine deleted</span>{/if}
       <span class="block text-[12px]">{run.status === "skipped" && (run.blockingRun || run.detail === "Overlaps an active execution") ? "Skipped (overlap)" : runLabels[run.status]}</span>
     </span>

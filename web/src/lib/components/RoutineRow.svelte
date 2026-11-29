@@ -5,9 +5,9 @@
   import RowMenu from "./RowMenu.svelte";
   import type { Routine, RoutineRun } from "../api";
   import { fileName } from "../format";
-  import { onceLabel, readSchedule, zoneSuffix } from "../routineSchedule";
+  import { differentZone, onceLabel, readSchedule, zoneSuffix } from "../routineSchedule";
   import { app } from "../state/app.svelte";
-  import { routines, runLabels, runTime, runTone } from "../state/routines.svelte";
+  import { routines, runLabels, runTime, runTimeTitle, runTone } from "../state/routines.svelte";
 
   let { routine, last, busy, onedit, onrun, ontoggle, ondelete, oninspect }: {
     routine: Routine; last?: RoutineRun; busy: boolean;
@@ -16,10 +16,13 @@
   } = $props();
 
   const project = $derived(app.projects.find(p => p.path === routine.project)?.name ?? fileName(routine.project));
-  const rule = $derived(readSchedule(routine.schedule));
-  const schedule = $derived(routine.consumed ? "Once" : rule.date
-    ? onceLabel(rule.date, rule.time, routine.next, routines.today) + zoneSuffix(routines.zone, routines.browserZone)
-    : rule.label);
+  const different = $derived(differentZone(routines.zone, routines.browserZone));
+  const rule = $derived(readSchedule(routine.schedule, routine.next));
+  const foreignRule = $derived(differentZone(routine.timeZone || routines.zone, routines.browserZone));
+  const shownZone = $derived(rule.date && routine.next ? routines.browserZone : routine.timeZone || routines.zone);
+  const schedule = $derived(routine.consumed ? "Once" : foreignRule && rule.frequency ? rule.frequency :
+    (rule.date && routine.next ? onceLabel(routine.next) : rule.label) +
+    zoneSuffix(routines.zone, routines.browserZone, routine.next, shownZone));
   const unread = $derived(last && last.seen < last.revision);
   const waiting = $derived(last?.status === "waiting_permission" || last?.status === "waiting_answer");
   const inspect = $derived(last && (unread || waiting) ? last : undefined);
@@ -48,9 +51,9 @@
     <span id={'routine-prompt-' + routine.id} class="block truncate text-[13px] text-muted" title={routine.prompt}>{routine.prompt}</span>
     <span id={'routine-status-' + routine.id} class="routine-status text-[12px] text-muted" title={summary}>
       <span class="project truncate">{project}</span><span aria-hidden="true"> · </span>
-      <span class="truncate" class:shrink-0={routine.consumed}>{schedule}</span>
+      <span class="truncate" class:shrink-0={routine.consumed} title={different || foreignRule ? rule.label + " (" + shownZone + ")" : undefined}>{schedule}</span>
       {#if paused}<span class="shrink-0"> · Paused</span>{/if}
-      {#if result || next}<span aria-hidden="true"> · </span><span class={'outcome truncate ' + (result && last ? runTone(last.status) : '')}>{result || next}</span>{/if}
+      {#if result || next}<span aria-hidden="true"> · </span><span title={runTimeTitle(result ? last?.finishedAt : routine.next)} class={'outcome truncate ' + (result && last ? runTone(last.status) : '')}>{result || next}</span>{/if}
     </span>
   </button>
   <div class="row-actions absolute flex items-center gap-2">

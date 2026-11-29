@@ -900,6 +900,7 @@ export interface RoutineDraft {
 }
 
 export interface Routine extends RoutineDraft {
+  timeZone?: string;
   consumed?: boolean;
   id: string;
   next?: string;
@@ -939,7 +940,7 @@ export interface RoutineInbox {
 }
 
 export interface HarnessApi {
-  previewRoutine(schedule: string, id?: string): Promise<{ next?: string; zone: string }>;
+  previewRoutine(schedule: string, id?: string, timeZone?: string): Promise<{ next?: string; zone: string }>;
   routineInbox(): Promise<RoutineInbox>;
   createRoutine(draft: RoutineDraft & { runNow?: boolean }): Promise<Routine>;
   updateRoutine(id: string, patch: Partial<RoutineDraft> & { runNow?: boolean }): Promise<Routine>;

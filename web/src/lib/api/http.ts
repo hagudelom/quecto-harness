@@ -1585,9 +1585,10 @@ async function created(body: Record<string, unknown>): Promise<Session> {
 }
 
 class HttpApi implements HarnessApi {
-  previewRoutine(schedule: string, id?: string): Promise<{ next: string; zone: string }> {
+  previewRoutine(schedule: string, id?: string, timeZone?: string): Promise<{ next: string; zone: string }> {
     const query = new URLSearchParams({ schedule });
     if (id) query.set("id", id);
+    if (timeZone) query.set("timeZone", timeZone);
     return call(`/routines/preview?${query}`);
   }
 
@@ -1596,11 +1597,12 @@ class HttpApi implements HarnessApi {
   }
 
   createRoutine(draft: RoutineDraft & { runNow?: boolean }): Promise<Routine> {
-    return call("/routines", "POST", draft);
+    return call("/routines", "POST", { ...draft, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   }
 
   updateRoutine(id: string, patch: Partial<RoutineDraft> & { runNow?: boolean }): Promise<Routine> {
-    return call(`/routines/${encodeURIComponent(id)}`, "PATCH", patch);
+    const timeZone = patch.schedule !== undefined || patch.enabled ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
+    return call(`/routines/${encodeURIComponent(id)}`, "PATCH", { ...patch, timeZone });
   }
 
   deleteRoutine(id: string): Promise<void> {
@@ -1923,7 +1925,7 @@ class HttpApi implements HarnessApi {
     const wire = await call<WireSent>(
       `/sessions/${encodeURIComponent(id)}/message`,
       "POST",
-      { text, attachments: files, mode, effort },
+      { text, attachments: files, mode, effort, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     );
     if (wire.queued) {
       return { queued: true, seq: 0, files: [], steer: toSteer(wire.steer) };
@@ -1955,7 +1957,7 @@ class HttpApi implements HarnessApi {
   }
 
   async answer(questionId: string, answer: Answer): Promise<void> {
-    await call(`/questions/${encodeURIComponent(questionId)}`, "POST", answer);
+    await call(`/questions/${encodeURIComponent(questionId)}`, "POST", { ...answer, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   }
 
   getMemory(): Promise<Memory> {

@@ -3,19 +3,22 @@
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineRow from "./RoutineRow.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
-  import { missedRunLabels, onScheduleElapsed, zoneSuffix } from "../routineSchedule";
+  import { missedRunLabels, onScheduleElapsed } from "../routineSchedule";
   import { api, ApiError, type Routine, type RoutineDraft } from "../api";
   import { app } from "../state/app.svelte";
   import { confirm } from "../state/confirm.svelte";
   import { toast } from "../state/toast.svelte";
-  import { inspectRun, openRoutineRun, refreshRoutines, routines, runLabels, runTime, startRoutine } from "../state/routines.svelte";
+  import { inspectRun, openRoutineRun, refreshRoutines, routines, runLabels, runTime, runTimeTitle, startRoutine } from "../state/routines.svelte";
 
   let { onleave }: { onleave: () => Promise<boolean> } = $props();
   let draft = $state<RoutineDraft | null>(null);
   let original = $state<RoutineDraft | null>(null);
   let editing = $state("");
   let advanced = $state(false);
-  const consumed = $derived(routines.definitions.find(r => r.id === editing)?.consumed);
+  const currentRoutine = $derived(routines.definitions.find(r => r.id === editing));
+  const consumed = $derived(currentRoutine?.consumed);
+  const calendarZone = $derived(!editing || draft?.schedule !== original?.schedule ||
+    (draft?.enabled && !original?.enabled) ? routines.browserZone : currentRoutine?.timeZone || routines.zone);
   const armed = $derived(draft?.enabled || (consumed && draft?.schedule !== original?.schedule));
   const dirty = $derived(!!draft && JSON.stringify(draft) !== JSON.stringify(original));
   let busy = $state(false);
@@ -54,8 +57,7 @@
     const id = editing;
     // Resuming an interval gives it a new anchor.
     void draft?.enabled;
-    // A new server zone changes the next occurrence of a wall-clock schedule.
-    void routines.zone;
+    const zone = calendarZone;
     previewError = "";
     invalidSchedule = false;
     preview = undefined;
@@ -63,7 +65,7 @@
     let current = true;
     const timer = setTimeout(async () => {
       try {
-        const result = await api.previewRoutine(schedule, id);
+        const result = await api.previewRoutine(schedule, id, zone === "Server local time" ? undefined : zone);
         if (current) preview = result;
       } catch (err) {
         if (!current) return;
@@ -207,8 +209,10 @@
       <span class="label">Prompt</span><textarea class="input" rows="2" required bind:value={draft.prompt}></textarea>
     </label>
     <RoutineScheduleField bind:value={draft.schedule} creating={!editing}
-      zoneMark={zoneSuffix(preview?.zone || routines.zone, routines.browserZone)}
-      nextRun={preview?.next && armed ? runTime(preview.next, preview.zone) : ""}
+      zone={preview?.zone || calendarZone} serverZone={routines.zone}
+      browserZone={routines.browserZone} occurrence={preview?.next}
+      nextTitle={preview?.next && armed ? runTimeTitle(preview.next) : undefined}
+      nextRun={preview?.next && armed ? runTime(preview.next) : ""}
       error={previewError} {elapsed} />
     <details bind:open={advanced}>
       <summary class="cursor-pointer text-[13px] font-medium">Advanced</summary>

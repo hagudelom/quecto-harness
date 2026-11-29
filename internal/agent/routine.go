@@ -61,7 +61,7 @@ func (e *Engine) StartRoutine(sessionID, routineID, runID, name, project, agentI
 	s.routineTurn = true
 	s.Title, s.Named = name, true
 	s.state = StatePreflight
-	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: prompt, InContext: true, Visible: true, Meta: map[string]any{"mode": string(s.Mode)}})
+	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: prompt, TimeZone: scheduledAt.Location().String(), InContext: true, Visible: true, Meta: map[string]any{"mode": string(s.Mode)}})
 	s.beginTurn(a, "")
 	memory, warning := e.readSessionMemory()
 	s.Entries[0].Memory = memory
@@ -225,6 +225,7 @@ func (e *Engine) SetCalendar(calendar *routines.Manager) { e.calendar = calendar
 func (e *Engine) proposeRoutine(ctx context.Context, s *Session, call llm.ToolCall) (tools.Result, error) {
 	s.mu.Lock()
 	available := s.Parent == "" && s.routine == nil
+	zone := s.calendarZone()
 	project := s.Project
 	if s.Scratch {
 		project = ""
@@ -251,7 +252,8 @@ func (e *Engine) proposeRoutine(ctx context.Context, s *Session, call llm.ToolCa
 		return tools.Result{}, err
 	}
 	edit := routines.Edit{
-		Name: &args.Name, Project: &project, Prompt: &args.Prompt,
+		TimeZone: &zone,
+		Name:     &args.Name, Project: &project, Prompt: &args.Prompt,
 		Schedule: &args.Schedule, Mode: &args.Mode, Missed: args.Missed,
 		Agent: &args.Agent,
 	}
@@ -276,6 +278,13 @@ func (e *Engine) proposeRoutine(ctx context.Context, s *Session, call llm.ToolCa
 		})
 		if err != nil || ctx.Err() != nil {
 			return tools.Result{Output: "routine proposal canceled: the session stopped"}, nil
+		}
+		if ans.TimeZone != "" && ans.TimeZone != zone {
+			zone = ans.TimeZone
+			proposal.TimeZone = zone
+			if len(ans.Options) == 1 && ans.Options[0] != 1 && ans.Options[0] != 2 && proposal.Zone != zone {
+				continue
+			}
 		}
 		if once && len(ans.Options) == 1 && ans.Options[0] == 2 {
 			args.Schedule = "@once " + ans.Text

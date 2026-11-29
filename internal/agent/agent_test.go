@@ -2870,7 +2870,7 @@ func TestContextBreakdownIsEstimatedFromThePrompt(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	baseChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(), topBrief()).Content)
+	baseChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(""), topBrief()).Content)
 	schemaChars := len(mustJSON(tools.Schemas(topBrief().offer)))
 	s.mu.Unlock()
 	parts := s.Breakdown()
@@ -2996,8 +2996,8 @@ func TestProjectRulesReestimatedWhenTheFileGrows(t *testing.T) {
 	withRules := topBrief()
 	withRules.rules, withRules.rulesName = grown, "AGENTS.md"
 	s.mu.Lock()
-	baseChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(), topBrief()).Content)
-	sysChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(), withRules).Content)
+	baseChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(""), topBrief()).Content)
+	sysChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(""), withRules).Content)
 	s.mu.Unlock()
 	if parts := s.Breakdown(); parts == nil {
 		t.Fatal("no breakdown after the second turn")
@@ -3042,8 +3042,8 @@ func TestContextBreakdownIncludesProjectRules(t *testing.T) {
 	withRules := topBrief()
 	withRules.rules, withRules.rulesName = rulesMarker, "AGENTS.md"
 	s.mu.Lock()
-	baseChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(), topBrief()).Content)
-	sysChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(), withRules).Content)
+	baseChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(""), topBrief()).Content)
+	sysChars := len(s.systemMessage(h.agent, h.engine.os, h.engine.today(""), withRules).Content)
 	s.mu.Unlock()
 	parts := s.Breakdown()
 	if parts == nil {

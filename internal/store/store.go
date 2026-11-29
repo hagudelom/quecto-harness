@@ -78,6 +78,7 @@ type CatalogUpdate struct {
 // Entry is one row of a session. Kind drives rendering; InContext drives what
 // is sent to the model.
 type Entry struct {
+	TimeZone   string            `json:"time_zone,omitempty"`
 	Catalog    *CatalogUpdate    `json:"catalog,omitempty"`
 	Discovered map[string]string `json:"discovered,omitempty"`
 	Seq        int               `json:"seq"`

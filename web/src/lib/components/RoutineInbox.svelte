@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { RoutineRun } from "../api";
   import { app } from "../state/app.svelte";
-  import { inspectRun, markRunRead, openRoutineRun, routines, routineDeleted, runOrigins, runLabels, runTone, runTime } from "../state/routines.svelte";
+  import { inspectRun, markRunRead, openRoutineRun, routines, routineDeleted, runOrigins, runLabels, runTone, runTime, runTimeTitle } from "../state/routines.svelte";
   import { fileName } from "../format";
   import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineRuns from "./RoutineRuns.svelte";
@@ -57,13 +57,13 @@
           <dt class="text-muted">Origin</dt><dd>{runOrigins[selected.trigger]}</dd>
           <dt class="text-muted">Status</dt><dd class={runTone(selected.status)}>{runLabels[selected.status]}</dd>
           {#if selected.firstScheduledAt && selected.scheduledAt && selected.firstScheduledAt !== selected.scheduledAt}
-            <dt class="text-muted">Missed from</dt><dd>{runTime(selected.firstScheduledAt)} to {runTime(selected.scheduledAt)}</dd>
+            <dt class="text-muted">Missed from</dt><dd><span title={runTimeTitle(selected.firstScheduledAt)}>{runTime(selected.firstScheduledAt)}</span> to <span title={runTimeTitle(selected.scheduledAt)}>{runTime(selected.scheduledAt)}</span></dd>
           {:else}
             <dt class="text-muted">{selected.trigger === "manual" ? "Started at" : "Scheduled for"}</dt>
-            <dd>{runTime(selected.trigger === "manual" ? selected.startedAt : selected.scheduledAt)}</dd>
+            <dd title={runTimeTitle(selected.trigger === "manual" ? selected.startedAt : selected.scheduledAt)}>{runTime(selected.trigger === "manual" ? selected.startedAt : selected.scheduledAt)}</dd>
           {/if}
           {#if selected.trigger === "recovered"}
-            <dt class="text-muted">Recovered at</dt><dd>{runTime(selected.startedAt)}</dd>
+            <dt class="text-muted">Recovered at</dt><dd title={runTimeTitle(selected.startedAt)}>{runTime(selected.startedAt)}</dd>
           {/if}
           {#if selected.category}<dt class="text-muted">Error category</dt><dd>{errorLabels[selected.category] ?? "Other"}</dd>{/if}
           {#if selected.detail}<dt class="text-muted">Reason</dt><dd class="whitespace-pre-wrap break-words">{selected.detail}</dd>{/if}

@@ -169,14 +169,15 @@ func noAgent(cfg config.Config) error {
 	return ErrNoAgent
 }
 
-// today is the calendar day the prompt runs on, in the host's zone. It is
-// read per request but changes at most once a day, so the system message it
-// opens stays token for token across the day and the prefill cache of a
-// running conversation survives it. The time of day is left to bash,
-// since anything finer would put a new token at the front of every request
-// and re-prefill the whole conversation each turn.
-func (e *Engine) today() string {
-	return time.Now().Format("2006-01-02")
+// The prompt date follows the sender’s calendar. It stays stable within a day.
+func (e *Engine) today(zone string) string {
+	now := time.Now()
+	if zone != "" {
+		if loc, err := time.LoadLocation(zone); err == nil {
+			return now.In(loc).Format("2006-01-02") + " (" + zone + ")"
+		}
+	}
+	return now.Format("2006-01-02")
 }
 
 // messages builds the prompt for a session. The bytes of images, documents
@@ -214,7 +215,7 @@ func (e *Engine) messagesUntil(s *Session, a config.Agent, b brief, end int) []l
 	if end < 0 || end > len(s.Entries) {
 		end = len(s.Entries)
 	}
-	return s.contextMessagesUntil(a, e.os, e.today(), b, images, end)
+	return s.contextMessagesUntil(a, e.os, e.today(s.calendarZone()), b, images, end)
 }
 
 // mimeOf reads the type back off the bytes, so the data URI says what the
@@ -555,6 +556,10 @@ type Sent struct {
 // the stream. Attached files are read here, so a file that cannot be read
 // refuses the message rather than reaching the model half sent.
 func (e *Engine) Send(id, text string, files []string) (Sent, error) {
+	return e.SendInZone(id, text, files, "")
+}
+
+func (e *Engine) SendInZone(id, text string, files []string, zone string) (Sent, error) {
 	if strings.TrimSpace(text) == "" && len(files) == 0 {
 		return Sent{}, ErrEmptyText
 	}
@@ -571,7 +576,7 @@ func (e *Engine) Send(id, text string, files []string) (Sent, error) {
 	if err != nil {
 		return Sent{}, err
 	}
-	sent, err := e.deliver(s, text, attachments)
+	sent, err := e.deliverFrom(s, sender{TimeZone: zone}, text, attachments)
 	if err != nil {
 		e.dropFiles(attachments)
 	}
@@ -899,7 +904,7 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 	}
 	s.rewindTo(i)
 	s.beginTurn(a, note)
-	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: content,
+	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: content, TimeZone: previous.TimeZone,
 		Memory: previous.Memory, Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true})
 	// A session takes its name from its opening message, so a rewritten one
 	// renames it unless the name was typed.
@@ -1652,8 +1657,8 @@ func (e *Engine) estimateBase(s *Session, a config.Agent, b brief) {
 	s.mu.Lock()
 	baseBrief := b
 	baseBrief.rules, baseBrief.rulesName = "", ""
-	baseChars := len(s.systemMessage(a, e.os, e.today(), baseBrief).Content)
-	sysChars := len(s.systemMessage(a, e.os, e.today(), b).Content)
+	baseChars := len(s.systemMessage(a, e.os, e.today(s.calendarZone()), baseBrief).Content)
+	sysChars := len(s.systemMessage(a, e.os, e.today(s.calendarZone()), b).Content)
 	schemaChars := 0
 	if raw, err := json.Marshal(tools.Schemas(b.offer)); err == nil {
 		schemaChars = len(raw)
