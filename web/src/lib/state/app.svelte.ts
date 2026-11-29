@@ -374,8 +374,9 @@ export async function moveSession(id: string, project: Project): Promise<void> {
       const count = preview.files;
       if (!await confirm({
         title: `Move to ${project.name}?`,
-        body: `Copy ${count} ${count === 1 ? "file" : "files"} from this conversation to ${project.name}.`,
-        bodyTitle: project.path,
+        titleHint: project.path,
+        fitContent: true,
+        body: `${count} ${count === 1 ? "file" : "files"} from this conversation will be copied into the project.`,
         confirmLabel: "Move",
         destructive: false,
       })) return;
