@@ -151,7 +151,7 @@ export async function openRoutineRun(run: RoutineRun, quiet = false): Promise<Op
   }
   if (!opened) return "failed";
   routines.inboxOpen = false;
-  await markRunRead(run);
+  void markRunRead(run);
   return "opened";
 }
 

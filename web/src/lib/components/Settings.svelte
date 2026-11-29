@@ -165,7 +165,12 @@
   }
 
   async function leave() {
-    if (leaving) return;
+    // Closing while a run's conversation opens keeps the draft already
+    // discarded and lets the opening finish behind.
+    if (leaving) {
+      onclose();
+      return;
+    }
     if (!(await keepDraft())) return;
     onclose();
   }
@@ -302,11 +307,14 @@
         <SettingsSearch bind:this={current} search={draft.search} onchange={editSearch} />
       {:else if pane === "routines"}
         <SettingsRoutines bind:this={current} onleave={async (open) => {
-          if (!(await keepDraft())) return false;
           // Focus waits on Close while the pane is inert, and goes back to
-          // where it was if the conversation does not open.
+          // the row if the draft is kept or the conversation does not open.
           const from = document.activeElement as HTMLElement | null;
           const closer = from?.closest("[role=dialog]")?.querySelector<HTMLElement>('[aria-label="Close"]');
+          if (!(await keepDraft())) {
+            if (from?.isConnected && document.activeElement === document.body) from.focus();
+            return false;
+          }
           closer?.focus();
           leaving = true;
           const opened = await open().finally(() => (leaving = false));
