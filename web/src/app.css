@@ -5594,8 +5594,7 @@
   background: var(--surface-2);
 }
 
-.routine-entry,
-.routine-run {
+.routine-entry {
   position: relative;
 }
 .split-rail .routine-entry {
@@ -5616,13 +5615,3 @@
   .inbox-note { color: var(--text); }
   .inbox-manage { margin: 0 8px 8px; color: var(--muted); }
 }
-.routine-run {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 12px;
-  padding: 13px 18px 13px 24px;
-  text-align: left;
-  font-size: 13px;
-}
-.routine-run:hover { background: var(--color-panel); }

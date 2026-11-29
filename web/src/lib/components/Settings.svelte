@@ -2,7 +2,6 @@
   import Plus from "phosphor-svelte/lib/PlusIcon";
   import Clock from "phosphor-svelte/lib/ClockIcon";
   import SettingsRoutines from "./SettingsRoutines.svelte";
-  import { inspectRun, openRoutineRun } from "../state/routines.svelte";
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlassIcon";
@@ -299,11 +298,10 @@
       {:else if pane === "search"}
         <SettingsSearch bind:this={current} search={draft.search} onchange={editSearch} />
       {:else if pane === "routines"}
-        <SettingsRoutines bind:this={current} onopen={async (run) => {
-          if (!(await keepDraft())) return;
+        <SettingsRoutines bind:this={current} onleave={async () => {
+          if (!(await keepDraft())) return false;
           onclose();
-          if (run.detail || !run.sessionId) inspectRun(run);
-          else await openRoutineRun(run);
+          return true;
         }} />
       {:else}
         <SettingsProjects bind:this={current} onopen={async (id) => {

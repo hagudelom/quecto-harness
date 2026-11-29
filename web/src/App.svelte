@@ -1,6 +1,6 @@
 <script lang="ts">
   import RoutineInbox from "./lib/components/RoutineInbox.svelte";
-  import { openInbox, routines, watchRoutines } from "./lib/state/routines.svelte";
+  import { routines, watchRoutines } from "./lib/state/routines.svelte";
   import Hero from "./lib/components/Hero.svelte";
   import Onboarding from "./lib/components/Onboarding.svelte";
   import SessionView from "./lib/components/SessionView.svelte";
@@ -103,9 +103,6 @@
 
 {#if app.ready && setup}
   <Onboarding />
-  {#if routines.runs.length || routines.definitions.length || routines.error}
-    <button class="btn btn-sm btn-ghost fixed top-4 right-4" onclick={() => openInbox()}>Routine inbox</button>
-  {/if}
 {:else if app.ready}
   <div class="flex h-screen bg-page text-ink">
     {#if !away}

@@ -121,18 +121,14 @@ export function inspectRun(run: RoutineRun) {
 }
 
 export async function openRoutineRun(run: RoutineRun) {
-  if (run.sessionId) {
-    const opened = await selectSession(run.sessionId, () => {
-      inspectRun(run);
-      void loadSessions();
-      void refreshRoutines();
-    });
-    if (!opened) return;
-    routines.inboxOpen = false;
-  } else {
-    inspectRun(run);
-    return;
-  }
+  if (!run.sessionId) return;
+  const opened = await selectSession(run.sessionId, () => {
+    if (!routines.inboxOpen) toast("This conversation was deleted.", "info");
+    void loadSessions();
+    void refreshRoutines();
+  });
+  if (!opened) return;
+  routines.inboxOpen = false;
   await markRunRead(run);
 }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import ArrowUUpLeft from "phosphor-svelte/lib/ArrowUUpLeftIcon";
-  import { inspectRun, routines, runLabels } from "../state/routines.svelte";
+  import { routines, runLabels } from "../state/routines.svelte";
   import Composer from "./Composer.svelte";
   import PanelButton from "./PanelButton.svelte";
   import SidePanel from "./SidePanel.svelte";
@@ -40,7 +40,7 @@
     <div class="flex min-w-0 items-baseline gap-3">
       <h1 class="max-w-[420px] truncate text-[15px] font-medium">{session?.title ?? "Session"}</h1>
       {#if routine}
-        <button class="truncate text-[12px] text-muted hover:underline" class:text-warn={routine.status.startsWith("waiting_")} onclick={() => inspectRun(routine)}>Routine · {runLabels[routine.status]}</button>
+        <span class="truncate text-[12px] text-muted" class:text-warn={routine.status.startsWith("waiting_")}>Routine · {runLabels[routine.status]}</span>
       {:else if launcher}
         <span class="shrink-0 text-[12.5px] text-muted">Working for another agent</span>
       {:else}

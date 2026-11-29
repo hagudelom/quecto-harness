@@ -5,13 +5,13 @@
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
   import { missedRunLabels, readSchedule, zoneSuffix } from "../routineSchedule";
   import { fileName } from "../format";
-  import { api, ApiError, type Routine, type RoutineDraft, type RoutineRun } from "../api";
+  import { api, ApiError, type Routine, type RoutineDraft } from "../api";
   import { app } from "../state/app.svelte";
   import { confirm } from "../state/confirm.svelte";
   import { toast } from "../state/toast.svelte";
-  import { refreshRoutines, routines, runLabels, runTone, runTime, startRoutine } from "../state/routines.svelte";
+  import { inspectRun, openRoutineRun, refreshRoutines, routines, runLabels, runTone, runTime, startRoutine } from "../state/routines.svelte";
 
-  let { onopen }: { onopen: (run: RoutineRun) => void } = $props();
+  let { onleave }: { onleave: () => Promise<boolean> } = $props();
   let draft = $state<RoutineDraft | null>(null);
   let original = $state("");
   let editing = $state("");
@@ -149,7 +149,7 @@
   <p class="text-[13px] text-crit" role="alert">{error || routines.error}</p>
   {#if conflictId}
     {@const active = routines.runs.find((r) => r.id === conflictId)}
-    {#if active}<button class="btn btn-sm btn-ghost self-start" onclick={() => onopen(active)}>Open active run</button>{/if}
+    {#if active?.sessionId}<button class="btn btn-sm btn-ghost self-start" onclick={async () => { if (await onleave()) await openRoutineRun(active); }}>Open active run</button>{/if}
   {/if}
 {/if}
 
@@ -223,7 +223,7 @@
           <dt class="text-muted">Next run</dt><dd>{r.next ? runTime(r.next) : "Unavailable"}</dd>
         {/if}
         <dt class="text-muted">Last run</dt><dd>
-          {#if last}<button class={`flex max-w-full flex-wrap gap-x-2 text-left hover:underline ${runTone(last.status) || "text-accent"}`} onclick={() => onopen(last)}><span class="w-[12em] max-w-full">{runLabels[last.status]}</span><span>{runTime(last.scheduledAt || last.startedAt)}</span></button>{:else}No runs yet{/if}
+          {#if last}<button class={`flex max-w-full flex-wrap gap-x-2 text-left hover:underline ${runTone(last.status) || "text-accent"}`} onclick={async () => { if (await onleave()) inspectRun(last); }}><span class="w-[12em] max-w-full">{runLabels[last.status]}</span><span>{runTime(last.scheduledAt || last.startedAt)}</span></button>{:else}No runs yet{/if}
         </dd>
       </RoutineFacts>
       <div class="flex flex-wrap gap-2 border-t border-hair pt-3">

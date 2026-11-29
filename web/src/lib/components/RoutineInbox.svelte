@@ -38,7 +38,7 @@
   {#snippet rail()}
     <nav class="min-h-0 flex-1 overflow-y-auto" aria-label="Routine runs">
       <div class="rail-group">
-        <RoutineRuns runs={routines.runs} rail selected={selected?.id} onopen={inspectRun} />
+        <RoutineRuns runs={routines.runs} selected={selected?.id} />
       </div>
     </nav>
     <button class="inbox-manage" onclick={manage}>Manage routines</button>
