@@ -1,31 +1,64 @@
 <script lang="ts">
   import CaretRight from "phosphor-svelte/lib/CaretRightIcon";
-  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTime, runTimeTitle } from "../state/routines.svelte";
+  import { inspectRun, routines, routineDeleted, runOrigins, runLabels, runTimeTitle, runTone } from "../state/routines.svelte";
+  import { timeOf } from "../format";
   import type { RoutineRun } from "../api";
 
-  let { runs, selected }: {
-    runs: RoutineRun[];
-    selected?: string;
-  } = $props();
+  let { runs }: { runs: RoutineRun[] } = $props();
+
+  // The inbox lists what needs attention: a run waiting on a decision, one
+  // still running, and any result not yet read. What needs a decision comes first.
+  const waiting = (r: RoutineRun) => r.status === "waiting_permission" || r.status === "waiting_answer";
+  const sorted = $derived(runs.filter((r) => waiting(r) || r.status === "running" || r.revision > r.seen)
+    .sort((a, b) => Number(waiting(b)) - Number(waiting(a))));
+
+  function when(r: RoutineRun): string {
+    const ms = Date.parse(r.scheduledAt || r.startedAt);
+    return Number.isFinite(ms) ? timeOf(ms) : "";
+  }
 </script>
 
 {#if routines.error}
-  <p class="inbox-note px-4 py-3 text-[13px]" role="alert">{routines.error}</p>
+  <p class="px-5 py-3 text-[13px] text-crit" role="alert">{routines.error}</p>
 {/if}
-{#each runs as run (run.id)}
-  <button class="rail-row routine-entry" class:is-active={selected === run.id}
-    aria-current={selected === run.id ? "true" : undefined} onclick={() => inspectRun(run)}>
-    {#if run.revision > run.seen}<span class="finished" role="img" aria-label="Unread"></span>{/if}
+{#each sorted as run (run.id)}
+  <button class="inbox-row" onclick={() => inspectRun(run)}>
+    <span class="slot">{#if run.revision > run.seen}<span class="finished" role="img" aria-label="Unread"></span>{/if}</span>
     <span class="min-w-0 flex-1">
-      <span class="block truncate font-medium">{run.name}</span>
-      <span class="block text-[12px]" title={runTimeTitle(run.scheduledAt || run.startedAt)}>{runOrigins[run.trigger]} · {runTime(run.scheduledAt || run.startedAt)}</span>
-      {#if routineDeleted(run.routineId)}<span class="block text-[12px]">Routine deleted</span>{/if}
-      <span class="block text-[12px]">{run.status === "skipped" && (run.blockingRun || run.detail === "Overlaps an active execution") ? "Skipped (overlap)" : runLabels[run.status]}</span>
+      <span class="block truncate text-[13.5px] font-medium">{run.name}</span>
+      <span class="block truncate text-[12px] text-muted" title={runTimeTitle(run.scheduledAt || run.startedAt)}>
+        {[runOrigins[run.trigger], when(run), routineDeleted(run.routineId) ? "Routine deleted" : ""].filter(Boolean).join(" · ")}
+      </span>
     </span>
-    <CaretRight size={14} class="rail-chevron" />
+    <span class="shrink-0 text-[13px] {runTone(run.status) || 'text-muted'}">
+      {run.status === "skipped" && run.blockingRun ? "Skipped (overlap)" : runLabels[run.status]}
+    </span>
+    <CaretRight size={14} class="shrink-0 text-muted" />
   </button>
 {:else}
   {#if !routines.error}
-    <p class="inbox-note px-4 py-5 text-[13px]">{routines.loaded ? "No runs need attention." : "Loading routine runs"}</p>
+    <p class="px-5 py-8 text-center text-[13px] text-muted">{routines.loaded ? "No runs need attention." : "Loading routine runs"}</p>
   {/if}
 {/each}
+
+<style>
+  .inbox-row {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 16px 11px 8px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+  }
+  .inbox-row:last-child { border-bottom: 0; }
+  .inbox-row:hover { background: var(--surface-2); }
+  .slot {
+    position: relative;
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    margin-left: 8px;
+  }
+  .slot .finished { position: absolute; inset: 0; margin: 0; left: 0; top: 0; }
+</style>

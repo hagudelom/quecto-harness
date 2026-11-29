@@ -2,7 +2,7 @@ import { calendarTime } from "../format";
 import { differentZone, zoneSuffix } from "../routineSchedule";
 import { randomID } from "../id";
 import { api, ApiError, type Routine, type RoutineRun } from "../api";
-import { loadSessions, selectSession } from "./app.svelte";
+import { loadSessions, selectSession, sessionsOf } from "./app.svelte";
 import { toast } from "./toast.svelte";
 
 export const routines = $state({
@@ -113,10 +113,16 @@ export async function markRunRead(run: RoutineRun) {
   await refreshRoutines();
 }
 
-export function inspectRun(run: RoutineRun) {
-  openInbox(run.id);
-  // The detail acknowledges a final result after displaying it.
-  if (!run.dismissOnRead) void markRunRead(run);
+// A run is read in its conversation. One without a conversation says why and
+// counts as read.
+export async function inspectRun(run: RoutineRun) {
+  if (run.sessionId && !run.sessionDeleted && sessionsOf(run.project).some((s) => s.id === run.sessionId)) {
+    await openRoutineRun(run);
+    return;
+  }
+  const why = run.status === "skipped" ? "it overlapped an active run" : "its conversation was deleted";
+  toast(`${run.name}: ${why}.`, "info");
+  await markRunRead(run);
 }
 
 export async function openRoutineRun(run: RoutineRun) {
