@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -33,6 +34,7 @@ type Definition struct {
 }
 
 type Edit struct {
+	RunNow   bool         `json:"runNow,omitempty"`
 	Name     *string      `json:"name"`
 	Schedule *string      `json:"schedule"`
 	Project  *string      `json:"project"`
@@ -142,6 +144,8 @@ type Manager struct {
 
 var ErrMissing = errors.New("Routine or execution not found")
 var ErrBusy = errors.New("A routine is still active in this project")
+var ErrProposalChanged = errors.New("The proposed next run changed. Request a new confirmation")
+var ErrOnceElapsed = errors.New("The scheduled time has passed. Run now or choose another time")
 var ErrClosed = errors.New("The routine calendar is unavailable")
 
 type InputError struct{ error }
@@ -202,7 +206,7 @@ func validateState(s state) error {
 		if err != nil {
 			return err
 		}
-		if spec.interval == 0 && spec.next(d.Anchor, d.Anchor, time.UTC).IsZero() {
+		if spec.once.IsZero() && spec.interval == 0 && spec.next(d.Anchor, d.Anchor, time.UTC).IsZero() {
 			return errors.New("The saved schedule has no possible date")
 		}
 		ids[d.ID] = true
@@ -317,6 +321,7 @@ func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
 	}
 	now := m.now().UTC()
 	anchor := now
+	zone, name := m.location()
 	if id != "" {
 		idx := routineIndex(m.state, id)
 		if idx < 0 {
@@ -325,12 +330,14 @@ func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
 		d := m.state.Routines[idx]
 		if d.Enabled && d.Schedule == strings.TrimSpace(expression) {
 			anchor = d.Anchor
+			if !spec.once.IsZero() {
+				return d.Next.In(zone), displayZone(name), nil
+			}
 		}
 	}
-	zone, name := m.location()
-	at := spec.next(now, anchor, zone)
-	if at.IsZero() {
-		return at, name, invalid("The schedule has no possible date")
+	at, err := spec.scheduledTime(now, anchor, zone)
+	if err != nil {
+		return at, name, err
 	}
 	return at.In(zone), displayZone(name), nil
 }
@@ -338,7 +345,9 @@ func (m *Manager) Preview(id, expression string) (time.Time, string, error) {
 // Proposal holds the calendar values shown for a single confirmation.
 type Proposal struct {
 	Definition
-	Zone string `json:"zone"`
+	Zone    string `json:"zone"`
+	Label   string `json:"label"`
+	Expired bool   `json:"expired,omitempty"`
 }
 
 func (m *Manager) Propose(p Edit) (Proposal, error) {
@@ -351,11 +360,13 @@ func (m *Manager) Propose(p Edit) (Proposal, error) {
 	return proposal, err
 }
 
-func (m *Manager) Confirm(proposal Proposal) (Definition, error) {
-	if proposal.Next == nil || !store.ValidID(proposal.ID) {
+var routineIDPattern = regexp.MustCompile(`^rtn_[a-z2-7]{16}$`)
+
+func (m *Manager) Confirm(proposal Proposal, runNow bool) (Definition, error) {
+	if proposal.Next == nil || !routineIDPattern.MatchString(proposal.ID) {
 		return Definition{}, invalid("Request a new routine proposal")
 	}
-	p := Edit{Name: &proposal.Name, Schedule: &proposal.Schedule, Project: &proposal.Project, Prompt: &proposal.Prompt,
+	p := Edit{RunNow: runNow, Name: &proposal.Name, Schedule: &proposal.Schedule, Project: &proposal.Project, Prompt: &proposal.Prompt,
 		Mode: &proposal.Mode, Agent: &proposal.Agent, Missed: &proposal.Missed}
 	return m.edit("", p, &proposal)
 }
@@ -381,10 +392,22 @@ func (m *Manager) edit(id string, p Edit, expected *Proposal) (Definition, error
 	d := proposal.Definition
 	if expected != nil {
 		if d.Next == nil || proposal.Zone != expected.Zone || !d.Next.Equal(*expected.Next) {
-			return Definition{}, invalid("The proposed next run changed. Request a new confirmation")
+			return Definition{}, ErrProposalChanged
 		}
 		d.ID = expected.ID
 	}
+	if proposal.Expired && !p.RunNow {
+		return Definition{}, ErrOnceElapsed
+	}
+	if p.RunNow {
+		if !proposal.Expired {
+			return Definition{}, invalid("Run now requires an elapsed one-time schedule")
+		}
+		now := m.now()
+		d.Next = &now
+	}
+	zone, _ := m.location()
+	localNext := localTime(d.Next, zone)
 	d.Next = localTime(d.Next, time.UTC)
 	idx := routineIndex(m.state, id)
 	s := m.state.clone()
@@ -397,6 +420,7 @@ func (m *Manager) edit(id string, p Edit, expected *Proposal) (Definition, error
 		return Definition{}, err
 	}
 	m.signal()
+	d.Next = localNext
 	return d, nil
 }
 
@@ -405,7 +429,7 @@ func (m *Manager) prepareLocked(id string, p Edit, anchor time.Time) (Proposal, 
 		return Proposal{}, err
 	}
 	now := m.now().UTC()
-	d := Definition{ID: store.NewID(), Mode: config.ModeAsk, Enabled: true, Missed: "run_once", Anchor: now}
+	d := Definition{ID: "rtn_" + store.RandomID(), Mode: config.ModeAsk, Enabled: true, Missed: "run_once", Anchor: now}
 	idx := routineIndex(m.state, id)
 	if id != "" {
 		if idx < 0 {
@@ -449,22 +473,26 @@ func (m *Manager) prepareLocked(id string, p Edit, anchor time.Time) (Proposal, 
 		}
 	}
 	zone, name := m.location()
+	expired := false
 	if id == "" || d.Schedule != old.Schedule || d.Enabled != old.Enabled {
 		d.Anchor = now
 		if !anchor.IsZero() {
 			d.Anchor = anchor
 		}
-		next := spec.next(now, d.Anchor, zone)
-		if next.IsZero() {
-			return Proposal{}, invalid("The schedule has no possible date")
-		}
 		d.Next = nil
-		if d.Enabled {
-			next = next.In(zone)
-			d.Next = &next
+		if d.Enabled || spec.once.IsZero() || d.Schedule != old.Schedule || id == "" {
+			next, err := spec.scheduledTime(now, d.Anchor, zone)
+			if err != nil {
+				return Proposal{}, err
+			}
+			if d.Enabled {
+				expired = !spec.once.IsZero() && !next.After(now)
+				next = next.In(zone)
+				d.Next = &next
+			}
 		}
 	}
-	return Proposal{Definition: d, Zone: displayZone(name)}, nil
+	return Proposal{Definition: d, Zone: displayZone(name), Label: spec.label(d.Schedule), Expired: expired}, nil
 }
 
 func (m *Manager) Delete(id string) error {
@@ -598,7 +626,7 @@ func (m *Manager) Manual(id, key string) (Run, error) {
 
 func (m *Manager) reserve(s state, d Definition, key, trigger string, due, now time.Time) (Run, error) {
 	run := Run{
-		ID: store.NewID(), RoutineID: d.ID, Name: d.Name, Project: d.Project,
+		ID: "run_" + store.RandomID(), RoutineID: d.ID, Name: d.Name, Project: d.Project,
 		ScheduledAt: due, StartedAt: now, Trigger: trigger, Status: "running",
 		Revision: 1, Seen: 1, Key: key,
 	}
@@ -708,7 +736,7 @@ func recordSkipped(s *state, d Definition, spec schedule, first, last, now time.
 		return
 	}
 	s.Runs = append(s.Runs, Run{
-		ID: store.NewID(), RoutineID: d.ID, Name: d.Name, Project: d.Project,
+		ID: "run_" + store.RandomID(), RoutineID: d.ID, Name: d.Name, Project: d.Project,
 		Trigger: "scheduled", Status: "skipped", Detail: reason, BlockingRun: blocking,
 		FirstScheduledAt: &first, ScheduledAt: last, StartedAt: now, FinishedAt: &now,
 		SkippedCount: count, Revision: 1,
@@ -731,7 +759,7 @@ func (m *Manager) tick() (time.Duration, error) {
 		s.Zone = name
 		for i, d := range s.Routines {
 			spec, _ := parseSchedule(d.Schedule)
-			if d.Enabled && spec.interval == 0 {
+			if d.Enabled && spec.once.IsZero() && spec.interval == 0 {
 				next := spec.next(now, d.Anchor, zone).UTC()
 				s.Routines[i].Next = &next
 			}
@@ -751,9 +779,11 @@ func (m *Manager) tick() (time.Duration, error) {
 			continue
 		}
 		spec, _ := parseSchedule(d.Schedule)
-		at := spec.latest(now, d.Anchor, zone).UTC()
-		if at.Before(*d.Next) {
-			at = *d.Next
+		at := *d.Next
+		if spec.once.IsZero() {
+			if last := spec.latest(now, d.Anchor, zone).UTC(); last.After(at) {
+				at = last
+			}
 		}
 		due = append(due, dueRoutine{i, spec, at})
 	}
@@ -773,8 +803,13 @@ func (m *Manager) tick() (time.Duration, error) {
 		d := m.state.Routines[item.index]
 		s := m.state.clone()
 		first, at := *d.Next, item.at
-		next := item.spec.next(now, d.Anchor, zone).UTC()
-		s.Routines[item.index].Next = &next
+		if item.spec.once.IsZero() {
+			next := item.spec.next(now, d.Anchor, zone).UTC()
+			s.Routines[item.index].Next = &next
+		} else {
+			s.Routines[item.index].Enabled = false
+			s.Routines[item.index].Next = nil
+		}
 		trigger, reason, blocking := "scheduled", "", ""
 		if !at.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) {
 			switch {

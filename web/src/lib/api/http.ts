@@ -1595,11 +1595,11 @@ class HttpApi implements HarnessApi {
     return call("/routines");
   }
 
-  createRoutine(draft: RoutineDraft): Promise<Routine> {
+  createRoutine(draft: RoutineDraft & { runNow?: boolean }): Promise<Routine> {
     return call("/routines", "POST", draft);
   }
 
-  updateRoutine(id: string, patch: Partial<RoutineDraft>): Promise<Routine> {
+  updateRoutine(id: string, patch: Partial<RoutineDraft> & { runNow?: boolean }): Promise<Routine> {
     return call(`/routines/${encodeURIComponent(id)}`, "PATCH", patch);
   }
 

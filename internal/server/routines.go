@@ -117,6 +117,9 @@ func routineError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	var input routines.InputError
 	switch {
+	case errors.Is(err, routines.ErrOnceElapsed):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "once_elapsed"})
+		return
 	case errors.As(err, &input):
 		code = http.StatusBadRequest
 	case errors.Is(err, routines.ErrMissing):

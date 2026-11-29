@@ -255,29 +255,46 @@ func (e *Engine) proposeRoutine(ctx context.Context, s *Session, call llm.ToolCa
 		Schedule: &args.Schedule, Mode: &args.Mode, Missed: args.Missed,
 		Agent: &args.Agent,
 	}
-	proposal, err := e.calendar.Propose(edit)
-	if err != nil {
-		return tools.Result{}, fmt.Errorf("schedule: %w", err)
+	for {
+		proposal, err := e.calendar.Propose(edit)
+		if err != nil {
+			return tools.Result{}, fmt.Errorf("schedule: %w", err)
+		}
+		q := Question{
+			ID: newQuestionID(), CallID: call.ID, SessionID: s.ID, Text: "Create routine?",
+			Options: []Option{{Label: "Create routine"}, {Label: "Cancel"}}, Proposal: &proposal,
+		}
+		once := strings.HasPrefix(proposal.Schedule, "@once")
+		if once {
+			q.Options = append(q.Options, Option{Label: "Choose another time"}, Option{Label: "Run now"})
+			if proposal.Expired {
+				q.Text = "The scheduled time has passed."
+			}
+		}
+		ans, err := e.waitOn(ctx, s, q, func() {
+			e.publish(s.ID, ev("question", map[string]any{"id": call.ID, "ask": q.ID, "proposal": proposal}))
+		})
+		if err != nil || ctx.Err() != nil {
+			return tools.Result{Output: "routine proposal canceled: the session stopped"}, nil
+		}
+		if once && len(ans.Options) == 1 && ans.Options[0] == 2 {
+			args.Schedule = "@once " + ans.Text
+			continue
+		}
+		runNow := once && len(ans.Options) == 1 && ans.Options[0] == 3
+		if len(ans.Options) != 1 || (!runNow && ans.Options[0] != 0) || ans.Text != "" {
+			return tools.Result{Output: "routine rejected by the user"}, nil
+		}
+		created, err := e.calendar.Confirm(proposal, runNow)
+		if errors.Is(err, routines.ErrOnceElapsed) || errors.Is(err, routines.ErrProposalChanged) {
+			continue
+		}
+		if err != nil {
+			return tools.Result{}, fmt.Errorf("schedule: %w", err)
+		}
+		return tools.Result{
+			Output: fmt.Sprintf("created routine %s (%s), schedule: %s, next run %s", created.ID, created.Name, proposal.Label, created.Next.Format("2006-01-02 15:04 -07:00")),
+			Meta:   map[string]any{"routine_id": created.ID},
+		}, nil
 	}
-	q := Question{
-		ID: newQuestionID(), CallID: call.ID, SessionID: s.ID, Text: "Create routine?",
-		Options: []Option{{Label: "Create routine"}, {Label: "Cancel"}}, Proposal: &proposal,
-	}
-	ans, err := e.waitOn(ctx, s, q, func() {
-		e.publish(s.ID, ev("question", map[string]any{"id": call.ID, "ask": q.ID, "proposal": proposal}))
-	})
-	if err != nil || ctx.Err() != nil {
-		return tools.Result{Output: "routine proposal canceled: the session stopped"}, nil
-	}
-	if len(ans.Options) != 1 || ans.Options[0] != 0 || ans.Text != "" {
-		return tools.Result{Output: "routine rejected by the user"}, nil
-	}
-	created, err := e.calendar.Confirm(proposal)
-	if err != nil {
-		return tools.Result{}, fmt.Errorf("schedule: %w", err)
-	}
-	return tools.Result{
-		Output: fmt.Sprintf("created routine %s (%s), next run %s", created.ID, created.Name, created.Next.Format(time.RFC3339Nano)),
-		Meta:   map[string]any{"routine_id": created.ID},
-	}, nil
 }

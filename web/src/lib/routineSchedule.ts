@@ -16,9 +16,10 @@ export function zoneSuffix(zone: string, browserZone: string): string {
 }
 
 export const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-export type Preset = "hourly" | "daily" | "weekdays" | "weekly" | "custom";
+export type Preset = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "custom";
 
 interface Schedule {
+  date?: string;
   preset: Preset;
   time: string;
   day: number;
@@ -47,6 +48,8 @@ function durationLabel(value: string): string | undefined {
 export function readSchedule(raw: string): Schedule {
   const value = raw.trim();
   const custom: Schedule = { preset: "custom", time: "09:00", day: 1, label: durationLabel(value) ?? raw };
+  const once = /^@once\s+(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/.exec(value);
+  if (once) return { ...custom, preset: "once", date: once[1], time: once[2], label: `Once on ${once[1]} at ${once[2]}` };
   const cron = value === "@hourly" ? "0 * * * *" : value === "@daily" ? "0 0 * * *" : value;
   const fields = cron.split(/\s+/);
   if (fields.length !== 5) return custom;
@@ -84,10 +87,23 @@ export function readSchedule(raw: string): Schedule {
   return custom;
 }
 
-export function presetSchedule(preset: Exclude<Preset, "custom">, time: string, day: number): string {
+export function presetSchedule(preset: Exclude<Preset, "custom">, time: string, day: number, date = ""): string {
   if (preset === "hourly") return "@hourly";
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return "";
+  if (preset === "once") return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `@once ${date}T${time}` : "";
   const [hour, minute] = time.split(":").map(Number);
   const week = preset === "weekly" ? day : preset === "weekdays" ? "1-5" : "*";
   return `${minute} ${hour} * * ${week}`;
+}
+
+export function onScheduleElapsed(next: string, expired: () => void): () => void {
+  const instant = Date.parse(next);
+  let timer: ReturnType<typeof setTimeout>;
+  function check() {
+    const remaining = instant - Date.now();
+    if (remaining <= 0) expired();
+    else if (Number.isFinite(remaining)) timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
+  }
+  check();
+  return () => clearTimeout(timer);
 }

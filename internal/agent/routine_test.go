@@ -348,7 +348,7 @@ func TestScheduleWaitsForEachDecision(t *testing.T) {
 				if len(got) != 0 || !strings.Contains(result.Content, "rejected") {
 					t.Fatalf("rejection: %+v, %q", got, result.Content)
 				}
-			} else if len(got) != 1 || got[0].ID != q.Proposal.ID || !strings.Contains(result.Content, got[0].ID) {
+			} else if len(got) != 1 || got[0].ID != q.Proposal.ID || !strings.Contains(result.Content, got[0].ID) || !strings.Contains(result.Content, q.Proposal.Label) || !strings.Contains(result.Content, q.Proposal.Next.Format("2006-01-02 15:04 -07:00")) {
 				t.Fatalf("creation: %+v, %q", got, result.Content)
 			}
 		})

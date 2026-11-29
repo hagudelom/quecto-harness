@@ -47,3 +47,13 @@ test("Schedule labels distinguish server zones even when their offsets agree", (
   assert.equal(zoneSuffix("Server local time", browserZone), " (Server local time)");
   assert.equal(zoneSuffix("", browserZone), "");
 });
+
+test("Once preserves a local date and minute in Settings", () => {
+  const schedule = presetSchedule("once", "19:37", 1, "2026-11-28");
+  assert.equal(schedule, "@once 2026-11-28T19:37");
+  const parsed = readSchedule(schedule);
+  assert.equal(parsed.label, "Once on 2026-11-28 at 19:37");
+  assert.equal(presetSchedule(parsed.preset, parsed.time, parsed.day, parsed.date), schedule);
+  assert.equal(presetSchedule("once", "", 1, parsed.date), "");
+  assert.equal(presetSchedule("once", parsed.time, 1), "");
+});

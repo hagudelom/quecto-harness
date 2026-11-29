@@ -5,6 +5,7 @@
 
   let { value = $bindable(), zoneMark }: { value: string; zoneMark: string } = $props();
   const presets: { value: Preset; label: string }[] = [
+    { value: "once", label: "Once" },
     { value: "hourly", label: "Hourly" },
     { value: "daily", label: "Daily" },
     { value: "weekdays", label: "Weekdays" },
@@ -17,6 +18,7 @@
   let preset = $state<Preset>(initial.preset);
   let time = $state(initial.time);
   let day = $state(initial.day);
+  let date = $state(initial.date ?? "");
 
   function choose(next: Preset) {
     if (preset === "custom") {
@@ -25,6 +27,7 @@
       if (parsed.preset !== "custom") {
         time = parsed.time;
         day = parsed.day;
+        if (parsed.date) date = parsed.date;
       }
     }
     preset = next;
@@ -37,8 +40,8 @@
       if (saved.preset === "custom") value = source;
       return;
     }
-    const cron = presetSchedule(preset, time, day);
-    value = saved.preset === preset && presetSchedule(preset, saved.time, saved.day) === cron ? source : cron;
+    const cron = presetSchedule(preset, time, day, date);
+    value = saved.preset === preset && presetSchedule(preset, saved.time, saved.day, saved.date) === cron ? source : cron;
   }
 </script>
 
@@ -57,7 +60,12 @@
     </label>
   {:else if preset !== "hourly"}
     <div class="grid gap-3 sm:grid-cols-2">
-      {#if preset === "weekly"}
+      {#if preset === "once"}
+        <label class="flex min-w-0 flex-col gap-1.5">
+          <span class="label">Date</span>
+          <input type="date" class="input num" required value={date} oninput={(e) => { date = e.currentTarget.value; update(); }} />
+        </label>
+      {:else if preset === "weekly"}
         <div class="flex min-w-0 flex-col gap-1.5">
           <span class="label">Day</span>
           <OptionPicker label="Day" value={String(day)} options={days} onpick={(v) => { day = Number(v); update(); }} />

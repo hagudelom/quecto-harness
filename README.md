@@ -81,11 +81,13 @@ On a volume with no trash the harness can use, the folder stays where it is.
 - **Routines.** Settings schedules a prompt in a registered project. Each run opens
   a conversation in the working folder, including uncommitted changes. Leave the
   server running or install the user service. Schedules use server local time,
-  five cron fields, `@hourly`, `@daily` or a duration such as `@every 2h`.
+  with `@once YYYY-MM-DDTHH:MM` for a single run. A one-time routine pauses
+  after its scheduled occurrence. Recurring schedules accept five cron fields,
+  `@hourly`, `@daily` or a duration such as `@every 2h`.
   After downtime the latest occurrence in the past seven days runs once by
   default. Choose Skip for work that only makes sense at its scheduled time.
   Open Routines for unread results, failures and pending approvals.
-  In a project conversation, ask to repeat a task and confirm the schedule with
+  In a project conversation, ask to schedule a task and confirm the schedule with
   Create routine. Each proposal needs confirmation, including in Full auto.
   Use Settings to edit, pause or delete a routine. Routine runs cannot propose
   other routines. Bash and enabled MCP servers retain the rights of their processes.

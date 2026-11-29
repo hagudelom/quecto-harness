@@ -6,7 +6,7 @@
   import { quoted, takeQuotes } from "../state/quotes.svelte";
   import { withQuotes } from "../quote";
   import { answer, app, stop } from "../state/app.svelte";
-  import { missedRunLabels, readSchedule, zoneSuffix } from "../routineSchedule";
+  import { missedRunLabels, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
   import RoutineFacts from "./RoutineFacts.svelte";
   import { fileName } from "../format";
   import { routines, runTime } from "../state/routines.svelte";
@@ -18,6 +18,16 @@
 
   let expanded = $state(false);
   const proposal = $derived(item.proposal);
+  let elapsed = $state(false);
+  let replacement = $state("");
+  $effect(() => {
+    const pending = proposal;
+    elapsed = !!pending?.expired;
+    replacement = "";
+    if (pending?.schedule.startsWith("@once") && !pending.expired) {
+      return onScheduleElapsed(pending.next, () => elapsed = true);
+    }
+  });
   const scheduleLabel = $derived(proposal ? readSchedule(proposal.schedule).label : "");
   const questions = $derived(asked(item.args));
   const many = $derived(questions.length > 1);
@@ -78,12 +88,12 @@
 
 {#if proposal}
   <div class="max-h-[55vh] overflow-y-auto">
-    <div class="mb-2 text-[15px] font-medium">Create routine?</div>
+    <div class="mb-2 text-[15px] font-medium">{elapsed ? "The scheduled time has passed." : "Create routine?"}</div>
     <RoutineFacts>
       <dt class="text-muted">Name</dt><dd class="break-words">{proposal.name}</dd>
       <dt class="text-muted">Project</dt><dd class="break-all" title={proposal.project}>{app.projects.find((p) => p.path === proposal.project)?.name ?? fileName(proposal.project)}</dd>
-      <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{scheduleLabel === proposal.schedule ? "Custom cron: " : ""}{scheduleLabel}{zoneSuffix(proposal.zone, routines.browserZone)}</dd>
-      <dt class="text-muted">Next run</dt><dd>{runTime(proposal.next, proposal.zone)}</dd>
+      <dt class="text-muted">Schedule</dt><dd title={proposal.schedule}>{proposal.label ?? (scheduleLabel === proposal.schedule ? "Custom cron: " + scheduleLabel : scheduleLabel)}{zoneSuffix(proposal.zone, routines.browserZone)}</dd>
+      <dt class="text-muted">{elapsed ? "Scheduled for" : "Next run"}</dt><dd>{runTime(proposal.next, proposal.zone)}</dd>
       {#if proposal.agent}
         <dt class="text-muted">Agent</dt><dd>{app.agents.find((a) => a.id === proposal.agent)?.name ?? proposal.agent}</dd>
       {/if}
@@ -97,8 +107,16 @@
       <button class="chip chip-plain mt-1" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Show full prompt"}</button>
     {/if}
   </div>
+  {#if elapsed}
+    <form class="mt-2 flex flex-wrap items-end gap-2" onsubmit={(e) => { e.preventDefault(); if (open && replacement) void answer(item, { options: [2], text: replacement }); }}>
+      <label class="flex flex-col gap-1"><span class="label">New date and time{zoneSuffix(proposal.zone, routines.browserZone)}</span>
+        <input class="input num" type="datetime-local" required bind:value={replacement} />
+      </label>
+      <button class="chip chip-tall" disabled={!open || !replacement}>Choose another time</button>
+    </form>
+  {/if}
   <div class="mt-3 flex items-center gap-2 border-t border-hair pt-3">
-    <button class="chip chip-brand chip-tall" disabled={!open} onclick={() => answer(item, { options: [0], text: "" })}>Create routine</button>
+    <button class="chip chip-brand chip-tall" disabled={!open} onclick={() => answer(item, { options: [elapsed ? 3 : 0], text: "" })}>{elapsed ? "Run now" : "Create routine"}</button>
     <button class="chip chip-tall" disabled={!open} onclick={() => answer(item, { options: [1], text: "" })}>Cancel</button>
   </div>
 {:else}

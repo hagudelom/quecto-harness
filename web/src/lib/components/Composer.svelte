@@ -171,6 +171,8 @@
       const target = event.target;
       if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]")) return;
       if (event.key === "Enter" && target instanceof Element && target.closest("button, a, summary")) return;
+      if (event.key === "Enter" && question.proposal.schedule.startsWith("@once") &&
+          (question.proposal.expired || Date.parse(question.proposal.next) <= Date.now())) return;
       event.preventDefault();
       void answer(question, { options: [event.key === "Enter" ? 0 : 1], text: "" });
       return;

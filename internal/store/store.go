@@ -1430,10 +1430,13 @@ func summarise(sess *Session, size int64) Summary {
 
 var idEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
-func NewID() string {
+func NewID() string { return "sess_" + RandomID() }
+
+// RandomID returns the random suffix of a record identifier.
+func RandomID() string {
 	b := make([]byte, 10)
 	rand.Read(b)
-	return "sess_" + idEncoding.EncodeToString(b)[:16]
+	return idEncoding.EncodeToString(b)[:16]
 }
 
 // Title is the first 60 runes of the first user entry, newlines collapsed.

@@ -904,7 +904,7 @@ export interface Routine extends RoutineDraft {
   next?: string;
 }
 
-export type RoutineProposal = RoutineDraft & { next: string; zone: string };
+export type RoutineProposal = RoutineDraft & { next: string; zone: string; label?: string; expired?: boolean };
 
 export interface RoutineRun {
   id: string;
@@ -939,8 +939,8 @@ export interface RoutineInbox {
 export interface HarnessApi {
   previewRoutine(schedule: string, id?: string): Promise<{ next?: string; zone: string }>;
   routineInbox(): Promise<RoutineInbox>;
-  createRoutine(draft: RoutineDraft): Promise<Routine>;
-  updateRoutine(id: string, patch: Partial<RoutineDraft>): Promise<Routine>;
+  createRoutine(draft: RoutineDraft & { runNow?: boolean }): Promise<Routine>;
+  updateRoutine(id: string, patch: Partial<RoutineDraft> & { runNow?: boolean }): Promise<Routine>;
   deleteRoutine(id: string): Promise<void>;
   runRoutine(id: string, key: string): Promise<RoutineRun>;
   readRoutineRun(id: string, revision: number): Promise<void>;

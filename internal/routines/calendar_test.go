@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -418,11 +419,11 @@ func TestProposedIntervalKeepsReviewedTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.clock = r.clock.Add(5 * time.Minute)
-	d, err := r.Confirm(p)
+	d, err := r.Confirm(p, false)
 	if err != nil || !d.Next.Equal(*p.Next) || d.ID != p.ID {
 		t.Fatal(d, err)
 	}
-	if _, err = r.Confirm(p); err == nil {
+	if _, err = r.Confirm(p, false); err == nil {
 		t.Fatal("confirmed twice")
 	}
 	pending, err := r.Propose(Edit{Name: ptr("Second"), Project: ptr("/project"), Prompt: ptr("Inspect"), Schedule: ptr("@every 2h")})
@@ -430,7 +431,138 @@ func TestProposedIntervalKeepsReviewedTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.clock = *pending.Next
-	if _, err = r.Confirm(pending); err == nil || len(r.Snapshot().Routines) != 1 {
+	if _, err = r.Confirm(pending, false); !errors.Is(err, ErrProposalChanged) || len(r.Snapshot().Routines) != 1 {
 		t.Fatal("saved an expired proposal", err)
+	}
+}
+
+func TestOnceConfirmation(t *testing.T) {
+	r := newRig(t)
+	r.zone, _ = time.LoadLocation("America/Bogota")
+	r.clock = instant("2026-11-28T19:36:59-05:00")
+	edit := Edit{Name: ptr("Check"), Project: ptr("/project"), Prompt: ptr("Inspect"), Schedule: ptr("@once 2026-11-28T19:37"), Missed: ptr("skip")}
+	p, err := r.Propose(edit)
+	if err != nil || p.Expired || p.Label != "Once on 2026-11-28 at 19:37" || p.Next.Format("2006-01-02 15:04 -07:00") != "2026-11-28 19:37 -05:00" {
+		t.Fatal(p, err)
+	}
+	if _, err = r.Confirm(p, true); err == nil {
+		t.Fatal("Ran early")
+	}
+	r.clock = r.clock.Add(11 * time.Second)
+	if _, err = r.Confirm(p, false); !errors.Is(err, ErrOnceElapsed) {
+		t.Fatal(err)
+	}
+	if _, err = r.Edit("", edit); !errors.Is(err, ErrOnceElapsed) {
+		t.Fatal(err)
+	}
+	p, err = r.Propose(edit)
+	if err != nil || !p.Expired || len(r.Snapshot().Routines) != 0 {
+		t.Fatal(p, err)
+	}
+	r.clock = r.clock.Add(8 * 24 * time.Hour)
+	d, err := r.Confirm(p, true)
+	if err != nil || !d.Next.Equal(r.clock) || d.Next.Format("-07:00") != "-05:00" {
+		t.Fatal(d, err)
+	}
+	if _, err = r.Confirm(p, true); err == nil {
+		t.Fatal("Duplicate confirmation")
+	}
+	r.step(t)
+	s := r.Snapshot()
+	if len(s.Runs) != 1 || s.Runs[0].Status != "running" || !s.Runs[0].ScheduledAt.Equal(r.clock) || s.Routines[0].Enabled || s.Routines[0].Next != nil {
+		t.Fatal(s)
+	}
+	if !strings.HasPrefix(d.ID, "rtn_") || !strings.HasPrefix(s.Runs[0].ID, "run_") || !strings.HasPrefix(r.eng.started[0], "sess_") {
+		t.Fatal(d, s.Runs)
+	}
+	if _, err = r.Edit(d.ID, Edit{Name: ptr("Renamed")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Edit(d.ID, Edit{Enabled: ptr(true)}); !errors.Is(err, ErrOnceElapsed) {
+		t.Fatal(err)
+	}
+}
+
+func TestOnceAdmission(t *testing.T) {
+	for _, tt := range []struct {
+		name, policy, status, trigger string
+		delay                         time.Duration
+		overlap                       bool
+	}{
+		{"Due", "skip", "running", "scheduled", 0, false},
+		{"Recover", "run_once", "running", "recovered", 168 * time.Hour, false},
+		{"Too old", "run_once", "skipped", "scheduled", 169 * time.Hour, false},
+		{"Skip", "skip", "skipped", "scheduled", time.Hour, false},
+		{"Overlap", "run_once", "skipped", "scheduled", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			if tt.overlap {
+				other := r.add(t, "Other", "@every 72h", "/project")
+				if _, err := r.Manual(other.ID, "manual"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := r.add(t, "Once", "@once 2026-01-01T11:00", "/project")
+			if _, err := r.Edit(d.ID, Edit{Missed: &tt.policy}); err != nil {
+				t.Fatal(err)
+			}
+			r.clock = d.Next.Add(tt.delay)
+			r.zone = time.FixedZone("Other", -18000)
+			r.step(t)
+			if err := validateState(r.state); err != nil {
+				t.Fatal(err)
+			}
+			s := r.Snapshot()
+			run := s.Runs[0]
+			if run.RoutineID != d.ID || run.Status != tt.status || run.Trigger != tt.trigger || !strings.HasPrefix(run.ID, "run_") || !run.ScheduledAt.Equal(*d.Next) || (run.BlockingRun != "") != tt.overlap {
+				t.Fatal(run)
+			}
+			idx := routineIndex(r.state, d.ID)
+			if s.Routines[idx].Next != nil || s.Routines[idx].Enabled {
+				t.Fatal(s)
+			}
+			reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, func(Definition) error { return nil })
+			reopened.now = r.now
+			reopened.location = r.location
+			if _, err := reopened.tick(); err != nil || len(reopened.Snapshot().Runs) != len(s.Runs) {
+				t.Fatal(err, reopened.Snapshot())
+			}
+		})
+	}
+}
+
+func TestOnceCivilTime(t *testing.T) {
+	r := newRig(t)
+	r.zone, _ = time.LoadLocation("America/New_York")
+	for _, expr := range []string{"@once 2026-03-08T02:30", "@once 2026-02-30T09:00", "@once 2026-11-01T01:30Z", "@once 0001-01-01T00:00"} {
+		if _, _, err := r.Preview("", expr); err == nil {
+			t.Errorf("Accepted %s", expr)
+		}
+	}
+	at, _, err := r.Preview("", "@once 2026-11-01T01:30")
+	if err != nil || !at.Equal(instant("2026-11-01T01:30:00-04:00")) {
+		t.Fatal(at, err)
+	}
+}
+
+func TestCalendarKeepsLegacyIDs(t *testing.T) {
+	r := newRig(t)
+	d := r.add(t, "Legacy", "@daily", "/project")
+	run, err := r.Manual(d.ID, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := r.state.clone()
+	s.Routines[0].ID = "sess_aaaaaaaaaaaaaaaa"
+	s.Runs[0].RoutineID = s.Routines[0].ID
+	s.Runs[0].ID = "sess_bbbbbbbbbbbbbbbb"
+	if err := r.put(s); err != nil {
+		t.Fatal(err)
+	}
+	reopened := Open(context.Background(), filepath.Dir(r.path), r.eng, func(Definition) error { return nil })
+	got := reopened.Snapshot()
+	if got.Error != "" || got.Routines[0].ID != s.Routines[0].ID || got.Runs[0].ID != s.Runs[0].ID || got.Runs[0].RoutineID != s.Routines[0].ID || got.Runs[0].ID == run.ID {
+		t.Fatal(got)
 	}
 }

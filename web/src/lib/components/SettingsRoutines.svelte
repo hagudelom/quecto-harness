@@ -3,7 +3,7 @@
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineFacts from "./RoutineFacts.svelte";
   import RoutineScheduleField from "./RoutineScheduleField.svelte";
-  import { missedRunLabels, readSchedule, zoneSuffix } from "../routineSchedule";
+  import { missedRunLabels, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
   import { fileName } from "../format";
   import { api, ApiError, type Routine, type RoutineDraft } from "../api";
   import { app } from "../state/app.svelte";
@@ -13,7 +13,7 @@
 
   let { onleave }: { onleave: () => Promise<boolean> } = $props();
   let draft = $state<RoutineDraft | null>(null);
-  let original = $state("");
+  let original = $state<RoutineDraft | null>(null);
   let editing = $state("");
   let busy = $state(false);
   let error = $state("");
@@ -36,6 +36,14 @@
   });
   let preview = $state<{ next?: string; zone: string }>();
   let previewError = $state("");
+  let elapsed = $state(false);
+  $effect(() => {
+    elapsed = false;
+    if (draft?.enabled && (!original?.enabled || !editing || draft.schedule !== original.schedule) &&
+        draft.schedule.trim().startsWith("@once") && preview?.next) {
+      return onScheduleElapsed(preview.next, () => elapsed = true);
+    }
+  });
 
   $effect(() => {
     const schedule = draft?.schedule.trim();
@@ -73,7 +81,7 @@
 
   export async function canLeave() {
     if (busy) return false;
-    if (!draft || JSON.stringify(draft) === original) return true;
+    if (!draft || JSON.stringify(draft) === JSON.stringify(original)) return true;
     return confirm({ title: "Discard routine changes?", body: "Your changes have not been saved.", confirmLabel: "Discard" });
   }
 
@@ -85,7 +93,7 @@
       agent: r?.agent ?? "",
       mode: r?.mode ?? "ask", missed: r?.missed ?? "run_once", enabled: r?.enabled ?? true,
     };
-    original = JSON.stringify(draft);
+    original = $state.snapshot(draft);
     error = "";
   }
 
@@ -98,6 +106,7 @@
       await work();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
+        if (err.body?.code === "once_elapsed") elapsed = true;
         const run = err.body?.run;
         if (run && typeof run === "object" && "id" in run && typeof run.id === "string") conflictId = run.id;
       }
@@ -107,18 +116,29 @@
     }
   }
 
-  function save() {
+  function save(runNow = false) {
     if (!draft) return;
     const changes = $state.snapshot(draft);
     void act(async () => {
-      if (editing) await api.updateRoutine(editing, changes);
-      else await api.createRoutine(changes);
+      if (editing && original) {
+        const patch = Object.fromEntries(Object.entries(changes).filter(([key, value]) =>
+          original?.[key as keyof RoutineDraft] !== value));
+        if (changes.schedule !== original.schedule) patch.enabled = changes.enabled;
+        await api.updateRoutine(editing, { ...patch, runNow });
+      } else {
+        await api.createRoutine({ ...changes, runNow });
+      }
       draft = null;
       await refreshRoutines();
     });
   }
 
   function pause(r: Routine) {
+    if (!r.enabled && r.schedule.trim().startsWith("@once")) {
+      edit(r);
+      if (draft) draft.enabled = true;
+      return;
+    }
     void act(async () => {
       await api.updateRoutine(r.id, { enabled: !r.enabled });
       await refreshRoutines();
@@ -154,7 +174,7 @@
 {/if}
 
 {#if draft}
-  <form class="field-card" onsubmit={(e) => { e.preventDefault(); save(); }}>
+  <form class="field-card" onsubmit={(e) => { e.preventDefault(); if (!elapsed) save(); }}>
     <h4 class="field-head">{editing ? "Edit routine" : "New routine"}</h4>
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="flex min-w-0 flex-col gap-1.5">
@@ -175,7 +195,9 @@
       <RoutineScheduleField bind:value={draft.schedule} zoneMark={zoneSuffix(preview?.zone || routines.zone, routines.browserZone)} />
       {#if previewError}
         <p class="text-[11.5px] text-crit" role="status">{previewError}</p>
-      {:else if preview?.next}
+      {:else if elapsed}
+        <p class="text-[11.5px] text-muted" role="status">The scheduled time has passed. Run now or choose another time.</p>
+      {:else if preview?.next && draft.enabled}
         <p class="flex flex-wrap gap-x-2 text-[11.5px]" role="status"><span class="text-muted">Next run</span><span>{runTime(preview.next, preview.zone)}</span></p>
       {/if}
     </div>
@@ -201,7 +223,12 @@
     </div>
     <div class="flex justify-end gap-2.5 border-t border-hair pt-3">
       <button type="button" class="btn btn-sm btn-ghost" disabled={busy} onclick={async () => { if (await canLeave()) { draft = null; error = ""; } }}>Cancel</button>
-      <button class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}>Save routine</button>
+      {#if elapsed}
+        <button type="button" class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}
+          onclick={(e) => { if (e.currentTarget.form?.reportValidity()) save(true); }}>Run now</button>
+      {:else}
+        <button class="btn btn-sm btn-primary" disabled={busy || !projects.some((p) => p.value === draft?.project)}>Save routine</button>
+      {/if}
     </div>
   </form>
 {:else}

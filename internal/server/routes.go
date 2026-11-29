@@ -1255,9 +1255,20 @@ func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, agent.ErrNoSuchQuestion.Error())
 		return
 	}
-	if q.Proposal != nil && (len(body.Options) != 1 || body.Text != "") {
-		writeError(w, http.StatusBadRequest, "Choose Create routine or Cancel")
-		return
+	if q.Proposal != nil {
+		if len(body.Options) != 1 {
+			writeError(w, http.StatusBadRequest, "Choose a routine action")
+			return
+		}
+		if len(q.Options) > 2 && body.Options[0] == 2 {
+			if _, _, err := s.calendar.Preview("", "@once "+body.Text); err != nil {
+				routineError(w, err)
+				return
+			}
+		} else if body.Text != "" {
+			writeError(w, http.StatusBadRequest, "Choose a routine action")
+			return
+		}
 	}
 	for _, i := range body.Options {
 		if i < 0 || i >= len(q.Options) {
