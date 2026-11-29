@@ -7,6 +7,14 @@
   import RoutineRuns from "./RoutineRuns.svelte";
   import SplitDialog from "./SplitDialog.svelte";
 
+  const errorLabels: Record<string, string> = {
+    admission: "Run startup", auth: "Authentication", bad_request: "Invalid request",
+    canceled: "Canceled", context_overflow: "Context limit", internal: "Internal error",
+    malformed: "Invalid response", model_loading: "Model loading", not_found: "Not found",
+    save: "Session storage", shutdown: "Server shutdown", stalled: "Response stalled",
+    tool_limit: "Tool limit", unreachable: "Connection", upstream: "Server error",
+  };
+
   let receipt = $state<RoutineRun>();
   const live = $derived(routines.runs.find((r) => r.id === routines.detailId));
   const record = $derived(routines.detailId ? live : routines.runs[0]);
@@ -57,7 +65,7 @@
           {#if selected.trigger === "recovered"}
             <dt class="text-muted">Recovered at</dt><dd>{runTime(selected.startedAt)}</dd>
           {/if}
-          {#if selected.category}<dt class="text-muted">Error category</dt><dd>{selected.category}</dd>{/if}
+          {#if selected.category}<dt class="text-muted">Error category</dt><dd>{errorLabels[selected.category] ?? "Other"}</dd>{/if}
           {#if selected.detail}<dt class="text-muted">Reason</dt><dd class="whitespace-pre-wrap break-words">{selected.detail}</dd>{/if}
           {#if (selected.skippedCount ?? 0) > 1}
             <dt class="text-muted">Skipped</dt><dd>{selected.skippedCount}</dd>

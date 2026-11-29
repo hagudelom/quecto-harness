@@ -54,9 +54,9 @@
   });
 </script>
 
-<div class="flex shrink-0 gap-2 border-b border-hair px-3 py-2" role="group" aria-label="Run history">
-  <button class="btn btn-sm btn-ghost" aria-pressed={!scheduled} onclick={() => (scheduled = false)}>Session agents</button>
-  <button class="btn btn-sm btn-ghost" aria-pressed={scheduled} onclick={() => (scheduled = true)}>Routine runs</button>
+<div class="flex shrink-0 gap-4 border-b border-hair px-3" role="group" aria-label="Run history">
+  <button class="tab" class:is-active={!scheduled} aria-pressed={!scheduled} onclick={() => (scheduled = false)}>Session agents</button>
+  <button class="tab" class:is-active={scheduled} aria-pressed={scheduled} onclick={() => (scheduled = true)}>Routine runs</button>
 </div>
 {#if scheduled}
   <div class="min-h-0 overflow-y-auto">

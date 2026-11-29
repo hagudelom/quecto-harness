@@ -327,11 +327,11 @@
           <MagnifyingGlass /> Search
           <span class="side-kbd">{keys.search}</span>
         </button>
+        <button class="side-act" onclick={() => { openInbox(); onclose?.(); }}>
+          <Clock /> Routines
+          {#if routines.unread}<span class="ml-auto rounded-md bg-accent-bg px-2 text-[12px] font-medium text-accent" aria-label={`${routines.unread} unread runs`}>{routines.unread}</span>{/if}
+        </button>
       {/if}
-      <button class="side-act" onclick={() => { openInbox(); onclose?.(); }}>
-        <Clock /> Routines
-        {#if routines.unread}<span class="ml-auto rounded-md bg-accent-bg px-2 text-[12px] font-medium text-accent" aria-label={`${routines.unread} unread runs`}>{routines.unread}</span>{/if}
-      </button>
     </div>
 
     <div class="flex items-center gap-1 pt-3 pr-[15px] pb-1.5 pl-5">
