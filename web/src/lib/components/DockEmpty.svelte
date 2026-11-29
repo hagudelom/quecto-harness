@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { Component, Snippet } from "svelte";
+  import type { Snippet } from "svelte";
 
-  let { icon: Icon, title, description, children }: {
-    icon: Component<{ size: number }>;
+  let { graphic, title, description, children }: {
+    graphic: Snippet;
     title: string;
     description: string;
     children?: Snippet;
@@ -10,7 +10,7 @@
 </script>
 
 <div class="dock-empty" class:with-action={!!children}>
-  <div class="dock-empty-icon"><Icon size={21} /></div>
+  {@render graphic()}
   <h3>{title}</h3>
   <p>{description}</p>
   {@render children?.()}

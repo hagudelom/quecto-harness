@@ -56,8 +56,12 @@
   <div class="panel-path">
     <div class="panel-crumbs"><span class="crumb">No agents</span></div>
   </div>
-  <DockEmpty icon={UsersThree} title="No agents yet"
-    description="When the model hands a task to another agent, its work shows here while the conversation carries on." />
+  <DockEmpty title="No agents yet"
+    description="When the model hands a task to another agent, its work shows here while the conversation carries on.">
+    {#snippet graphic()}
+      <div class="dock-empty-icon"><UsersThree size={21} /></div>
+    {/snippet}
+  </DockEmpty>
 {:else}
   <div class="panel-path">
     <div class="panel-crumbs">

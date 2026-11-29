@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Clock from "phosphor-svelte/lib/ClockIcon";
   import DockEmpty from "./DockEmpty.svelte";
   import OptionPicker from "./OptionPicker.svelte";
   import RoutineFacts from "./RoutineFacts.svelte";
@@ -256,8 +255,16 @@
   {:else}
     {#if !routines.error}
       {#if routines.loaded}
-        <DockEmpty icon={Clock} title="No routines yet"
+        <DockEmpty title="No routines yet"
           description="Run a prompt on a schedule in one of your projects.">
+          {#snippet graphic()}
+            <svg class="stopwatch" width="56" height="62" viewBox="0 0 88 98" aria-hidden="true"
+              fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M37.5 18.5 37.3 12 28 12.1 27.8 4.2Q43.5 3.6 60 4L60.2 11.9 50.8 12 51 18.5" />
+              <path class="dial" d="M44 16.8C65.4 16.5 82.8 33.5 82.9 55.3 83 77.6 66.1 94 44.3 94.2 22.2 94.4 5.3 77.9 5 56.1 4.7 34.8 21.8 17.1 44 16.8Z" />
+              <path d="M43.7 27.9 43.9 59.1Q43.9 60.2 45 59.6L64.2 49" />
+            </svg>
+          {/snippet}
           <button class="btn btn-ghost mt-2" disabled={busy || !projects.length}
             title={!projects.length ? "Add a project to schedule a routine." : undefined}
             onclick={() => edit()}>New routine</button>
@@ -270,6 +277,12 @@
 {/if}
 
 <style>
+  .stopwatch {
+    flex-shrink: 0;
+    margin-bottom: 8px;
+    color: var(--text-2);
+  }
+  .dial { fill: color-mix(in srgb, var(--surface-2) 85%, currentColor); }
   .routine-summary { container-type: inline-size; }
   @container (max-width: 285px) {
     .routine-summary :global(dl) { grid-template-columns: minmax(0, 1fr); }
