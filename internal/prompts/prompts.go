@@ -207,10 +207,8 @@ func PlanCarried(plan string) string {
 	return strings.TrimRight(b.String(), " \t\r\n")
 }
 
-// ModePlan is plan mode's rules, carried in the first message sent in it.
-// canAsk and canSearch say whether ask_user_question, write_plan and
-// exit_plan_mode, and web_search, are offered; scratch whether the
-// conversation works in a folder the app made for it.
+// ModePlan renders the first plan message's rules for the available tools
+// and the conversation's working folder.
 func ModePlan(canAsk, canSearch, scratch bool) string {
 	var b strings.Builder
 	vars := struct{ CanAsk, CanSearch, Scratch bool }{canAsk, canSearch, scratch}

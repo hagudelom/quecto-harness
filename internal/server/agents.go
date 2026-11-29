@@ -276,10 +276,8 @@ func (s *Server) probeAgent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// afterAgentWrite keeps the client pool to the addresses in use and reads the
-// active agent again, since a write may have been what made it usable. The
-// selection it is given is the one from before the write: disabling an agent
-// can change the default for new conversations.
+// afterAgentWrite drops unused clients and probes the default agent when its
+// settings or its selection changed.
 func (s *Server) afterAgentWrite(a config.Agent, was string) {
 	s.pool.Retain(s.cfg.AgentKeys())
 	cfg := s.cfg.Config()

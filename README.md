@@ -38,12 +38,12 @@ quecto-harness version             Print version, commit, Go version
 
 The first run writes `~/.quecto-harness/config.json`. The setup screen asks for
 one agent: name it, give it the server address and pick a model. Add your
-project folders in settings, or edit that file. A session is scoped to one
-project folder and tool calls cannot leave it. Every write and every command is
-asked about until you change the permission mode to `allowlist` or `full`.
+project folders in settings, or edit that file. File tools work in the
+conversation's folder and any other folder you grant it access to. Every write
+and every command is asked about until you change the permission mode to
+`allowlist` or `full`.
 
 Configuration, the allowlist, sessions and logs live under `~/.quecto-harness`.
-Nothing is written into a project folder.
 
 A conversation started without a project works in a folder the harness makes
 for it, under `scratch-workspaces` in the platform's data folder:
@@ -51,13 +51,12 @@ for it, under `scratch-workspaces` in the platform's data folder:
 - macOS: `~/Library/Application Support/Quecto Harness/scratch-workspaces`
 - Linux: `$XDG_DATA_HOME/quecto-harness/scratch-workspaces`, by default
   `~/.local/share/quecto-harness/scratch-workspaces`
-- Windows: `%LocalAppData%\Quecto Harness\scratch-workspaces`
 
 With `$QUECTO_HARNESS_HOME` or `--home` set to a folder, they live beside it in
 `<folder>.scratch-workspaces`. Deleting `~/.quecto-harness` does not delete
-them. To back them up, copy that folder while the harness is stopped. On
-Windows, deleting a conversation keeps its folder, since the harness cannot
-confirm it is the same folder it made.
+them. To back them up, copy that folder while the harness is stopped.
+Moving a conversation from one of these folders into a project copies its
+files there after the turn. Existing files in the project stay in place.
 
 On macOS and Linux the harness never deletes one of these folders. Once no
 conversation needs it, the folder is moved to the trash of its own volume:
@@ -68,15 +67,14 @@ On a volume with no trash the harness can use, the folder stays where it is.
 
 ## Features
 
-- **Agents.** Any number of named agents, one selected at a time. Each carries
-  its own address, key, protocol (llama.cpp, OpenAI chat or OpenAI responses),
+- **Agents.** Each conversation keeps its selected agent. A default agent
+  answers new conversations. Each agent has its own address, key,
+  protocol (llama.cpp, OpenAI chat or OpenAI responses),
   model, reasoning effort, sampling, context and instructions. Picking a model
   loads nothing: it loads on the first message that needs it.
-- **Plan and execute.** A session runs in one of the two modes. Plan runs no
-  tool that writes a file: the agent reads, searches and asks, then submits a
-  plan. The card offers to approve it and switch to execute, or to keep
-  planning. Both modes send the same prompt head and tools, so approving a
-  plan keeps the model server's cache.
+- **Plan and execute.** In plan mode the agent reads, searches and asks, then
+  submits a plan. The card offers to approve it and switch to execute, or to
+  keep planning. Project changes begin after approval.
 - **Tools.** `read`, `grep`, `write`, `edit`, `bash`,
   `todo_write`, `ask_user_question`, `web_search`, `subagent` and `send_message`,
   plus `write_plan` and `exit_plan_mode`, which run in plan mode alone.

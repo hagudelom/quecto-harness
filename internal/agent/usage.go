@@ -165,10 +165,8 @@ func (u turnUsage) fields(wall, tool time.Duration, agent, model string) map[str
 	return out
 }
 
-// rows renders each call of the turn, in the order they were made. A count the
-// server did not report is left out rather than written as zero, and so is a
-// summary's prompt, which counted the messages it replaced. A summary carries
-// the context before and after it instead, and the entry it wrote.
+// rows lists calls in order and omits unreported counts. A summary records
+// its entry and the context size before and after compaction.
 func (u turnUsage) rows() []map[string]any {
 	out := make([]map[string]any, 0, len(u.each))
 	for _, c := range u.each {
