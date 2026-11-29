@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -648,5 +649,47 @@ func TestRoutineUsesTheUsersClockAfterRestartAndDST(t *testing.T) {
 	}
 	if _, err := r.Edit(d.ID, Edit{TimeZone: ptr("Unknown/Zone")}); err == nil {
 		t.Fatal("Accepted unknown zone")
+	}
+}
+
+func TestHistoryKeepsNewestReadRuns(t *testing.T) {
+	r := newRig(t)
+	d := r.add(t, "Check", "@daily", "/project")
+	var ids []string
+	for i := 0; i < keptRuns+5; i++ {
+		run, err := r.Manual(d.ID, fmt.Sprintf("key-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.eng.states[run.SessionID] = "completed"
+		r.step(t)
+		var rev int64
+		for _, got := range r.Snapshot().Runs {
+			if got.ID == run.ID {
+				rev = got.Revision
+			}
+		}
+		if err := r.Read(run.ID, rev); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, run.ID)
+	}
+	unread, err := r.Manual(d.ID, "key-unread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.eng.states[unread.SessionID] = "completed"
+	r.step(t)
+
+	runs := r.Snapshot().Runs
+	if len(runs) != keptRuns+1 {
+		t.Fatalf("kept %d runs, want %d", len(runs), keptRuns+1)
+	}
+	have := map[string]bool{}
+	for _, got := range runs {
+		have[got.ID] = true
+	}
+	if have[ids[0]] || !have[ids[len(ids)-1]] || !have[unread.ID] {
+		t.Fatal("history did not keep the newest read runs and the unread one")
 	}
 }

@@ -89,17 +89,34 @@ func (s state) clone() state {
 	return s
 }
 
+// keptRuns is how many finished, read runs a routine keeps in its history.
+const keptRuns = 20
+
 // A run that finishes after deletion stays until its final revision is read.
-// Overlap records can outlive the run that blocked them.
+// A routine keeps its newest keptRuns finished, read runs; active and unread
+// runs always stay. Overlap records can outlive the run that blocked them.
 func (s *state) pruneInbox() bool {
 	defined := make(map[string]bool, len(s.Routines))
 	for _, d := range s.Routines {
 		defined[d.ID] = true
 	}
+	drop := make(map[int]bool)
+	seen := make(map[string]int)
+	for i := len(s.Runs) - 1; i >= 0; i-- {
+		r := s.Runs[i]
+		if r.active() || r.Seen < r.Revision {
+			continue
+		}
+		if seen[r.RoutineID]++; seen[r.RoutineID] > keptRuns {
+			drop[i] = true
+		}
+	}
 	kept := make(map[string]bool, len(s.Runs))
 	before := len(s.Runs)
+	i := -1
 	s.Runs = slices.DeleteFunc(s.Runs, func(r Run) bool {
-		if defined[r.RoutineID] || r.active() || (r.DismissOnRead && r.Seen < r.Revision) {
+		i++
+		if !drop[i] && (defined[r.RoutineID] || r.active() || (r.DismissOnRead && r.Seen < r.Revision)) {
 			kept[r.ID] = true
 			return false
 		}
@@ -264,6 +281,7 @@ func (m *Manager) ready() error {
 }
 
 func (m *Manager) put(s state) error {
+	s.pruneInbox()
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err == nil {
 		err = config.WriteAtomic(m.path, append(raw, '\n'), 0600)
