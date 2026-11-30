@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,14 +76,20 @@ func TestFlushSteerKeepsFilesDeliveredDuringProbe(t *testing.T) {
 			if data, err := h.engine.files.Read(pdf.File); err != nil || string(data) != "%PDF-1.7" {
 				t.Fatalf("delivered document = %q, %v", data, err)
 			}
-			if held := s.Steers(); state == "another queue" && (len(held) != 1 || held[0].Text != "New report") {
-				t.Fatal("the old probe discarded the new queue")
-			}
 			if got := h.rec.ofType("error"); len(got) > 0 {
 				t.Fatalf("obsolete probe reported an error: %v", got)
 			}
 			releaseChat()
 			h.engine.wg.Wait()
+			// The new queue is looked at again rather than dropped: it is
+			// still waiting or it started a turn of its own.
+			if state == "another queue" {
+				doc, _, _, _ := s.Snapshot()
+				delivered := slices.ContainsFunc(doc.Entries, func(e store.Entry) bool { return e.Content == "New report" })
+				if held := s.Steers(); !delivered && (len(held) != 1 || held[0].Text != "New report") {
+					t.Fatal("the old probe discarded the new queue")
+				}
+			}
 		})
 	}
 }

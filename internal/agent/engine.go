@@ -634,8 +634,8 @@ func (e *Engine) deliverLocked(s *Session, from sender, text string, attachments
 		return Sent{}, err
 	}
 	held := s.steersLocked()
-	s.mu.Unlock()
 	e.publish(s.ID, ev("queued", steerFields(held)))
+	s.mu.Unlock()
 	return Sent{Queued: true, Steers: held}, nil
 }
 
@@ -657,13 +657,25 @@ func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message
 		memory, warning = e.readSessionMemory()
 	}
 	first := len(s.Entries)
+	// The turn answers every message it starts with. The first is the turn's
+	// start, and the ones after it are marked joined so they stay with it.
 	var entries []store.Entry
+	add := func(m Steer) {
+		e := m.entry(s.Mode, false)
+		if len(entries) > 0 {
+			e.Meta["joined"] = true
+		}
+		entries = append(entries, s.appendEntry(e))
+	}
 	for _, m := range s.takeSteers("") {
-		entries = append(entries, s.appendEntry(m.entry(s.Mode, false)))
+		add(m)
 	}
 	queued := len(entries)
+	if queued > 0 {
+		e.publish(s.ID, ev("queued", steerFields(nil)))
+	}
 	if message != nil {
-		entries = append(entries, s.appendEntry(message.entry(s.Mode, false)))
+		add(*message)
 	}
 	// The memory copy goes with the first message of the conversation.
 	if memory != nil {
@@ -683,9 +695,6 @@ func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message
 	}
 	if changed {
 		e.publish(s.ID, ev("resync", nil))
-	}
-	if queued > 0 {
-		e.publish(s.ID, ev("queued", steerFields(nil)))
 	}
 	// A message from another agent or off the queue was typed into no
 	// composer, so nothing has drawn it. One from a person is already on the
@@ -774,16 +783,15 @@ func (e *Engine) absorb(s *Session, only string) bool {
 	for _, m := range taken {
 		entries = append(entries, s.appendEntry(m.entry(s.Mode, true)))
 	}
-	left := s.steersLocked()
+	// The queue is redrawn without the messages taken, which are now in the
+	// transcript, before another message can join it.
+	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
 	s.mu.Unlock()
 
 	e.save(s)
 	for _, entry := range entries {
 		e.publishMessage(s, entry)
 	}
-	// The queue is redrawn without the messages taken, which are now in the
-	// transcript.
-	e.publish(s.ID, ev("queued", steerFields(left)))
 	return true
 }
 
@@ -813,33 +821,36 @@ func (e *Engine) EditSteer(id, steerID, text string) error {
 		return ErrEmptyText
 	}
 	found.Text = text
-	held := s.steersLocked()
+	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
 	s.mu.Unlock()
-	e.publish(s.ID, ev("queued", steerFields(held)))
 	return nil
 }
 
-// DeleteSteer removes a queued message before the turn picks it up.
+// DeleteSteer removes a queued message, and its stored files, before the turn
+// picks it up.
 func (e *Engine) DeleteSteer(id, steerID string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	found := false
+	var dropped *Steer
 	for i, st := range s.steers {
 		if st.ID == steerID {
+			dropped = st
 			s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
-			found = true
 			break
 		}
 	}
-	held := s.steersLocked()
-	s.mu.Unlock()
-	if !found {
+	if dropped == nil {
+		s.mu.Unlock()
 		return ErrSteerGone
 	}
-	e.publish(s.ID, ev("queued", steerFields(held)))
+	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
+	s.mu.Unlock()
+	// Nothing else refers to the stored copies of a withdrawn message's
+	// files, so they go with it.
+	e.dropFiles(dropped.Attachments)
 	return nil
 }
 
@@ -894,9 +905,13 @@ func (e *Engine) flushSteer(s *Session) {
 			files = append(files, m.Attachments...)
 		}
 		a, note, err := e.deliveryAgentLocked(s, files, false)
-		// A turn may have taken this batch while the media probe held no lock.
-		if s.state != StateIdle || len(s.steers) == 0 || s.steers[0] != head {
+		// A turn may have taken this batch while the media probe held no lock,
+		// and the queue may have changed: an idle session looks at it again.
+		if s.state != StateIdle || len(s.steers) == 0 {
 			break
+		}
+		if s.steers[0] != head {
+			continue
 		}
 		if err == nil {
 			if _, err = e.startWithQueue(s, a, note, nil); err != nil {

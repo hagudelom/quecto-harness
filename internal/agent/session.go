@@ -741,7 +741,7 @@ func (s *Session) systemMessage(a config.Agent, osName, date string, b brief) ll
 	content := prompts.System(prompts.SystemVars{
 		Project: s.Project, OS: osName, Date: date,
 		CanAsk: b.offer.Ask, CanMessage: b.offer.Message, CanSearch: b.offer.Search,
-		Agents: b.agents, SubagentWait: b.subagentWait, Launcher: b.launcher,
+		Agents: b.agents, SubagentWait: b.subagentWait, Routine: b.routine, Launcher: b.launcher,
 		Rules: b.rules, RulesName: b.rulesName,
 		Instructions: a.Instructions,
 		Tools:        names,

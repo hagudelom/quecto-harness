@@ -37,6 +37,8 @@ type brief struct {
 	launcher string
 	// subagentWait is what a call that does not say whether it waits does.
 	subagentWait bool
+	// routine is a turn a routine runs.
+	routine bool
 	// rules is the content of the project's rules file and rulesName the
 	// file's name as it stands on disk. Both empty is a project with none.
 	rules     string
@@ -116,7 +118,7 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 	s.mu.Unlock()
 	rules, rulesName, note := readRules(project)
 	e.showNote(s, &s.rulesNote, note)
-	b := brief{rules: rules, rulesName: rulesName, scratch: scratch, subagentWait: cfg.SubagentWait}
+	b := brief{rules: rules, rulesName: rulesName, scratch: scratch, subagentWait: cfg.SubagentWait, routine: s.routine != nil}
 	if scratch {
 		b.recent = e.recentProjects(cfg)
 	}

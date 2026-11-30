@@ -102,6 +102,9 @@ type SystemVars struct {
 	// SubagentWait is what a subagent call does when it does not say: wait, or
 	// start the agent in the background.
 	SubagentWait bool
+	// Routine is a turn a routine runs, whose subagent calls wait and run one
+	// at a time whatever SubagentWait says.
+	Routine      bool
 	Launcher     string
 	Instructions string
 	// Rules is the project's rules file as the harness read it this turn, and

@@ -1220,3 +1220,41 @@ func TestDeleteFindsAMissingDescendantAfterRestart(t *testing.T) {
 		t.Fatalf("Missing run output: %v", err)
 	}
 }
+
+// A message taken off the queue takes its stored files with it, since nothing
+// else refers to them.
+func TestDeletingAQueuedMessageRemovesItsFiles(t *testing.T) {
+	h := newHarness(t)
+	s := h.session(t)
+	id, _, err := h.engine.files.PutBytes(onePixelPNG())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.steers = []*Steer{{ID: "q1", Text: "look", Attachments: []store.Attachment{{Kind: "image", File: id}}}}
+	s.mu.Unlock()
+	if err := h.engine.DeleteSteer(s.ID, "q1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.files.Read(id); err == nil {
+		t.Error("the file of a deleted queued message is still stored")
+	}
+}
+
+// A flush from a turn that ended leaves alone the queue of a turn that has
+// started since, so each message keeps its own id.
+func TestAFlushLeavesTheQueueOfANewTurn(t *testing.T) {
+	h := newHarness(t)
+	s := h.session(t)
+	s.mu.Lock()
+	s.state = StateStreaming
+	s.steers = []*Steer{{ID: "q1", Text: "one"}, {ID: "q2", Text: "two"}}
+	s.mu.Unlock()
+	h.engine.flushSteer(s)
+	if got := s.Steers(); len(got) != 2 || got[0].ID != "q1" || got[1].ID != "q2" {
+		t.Errorf("queue after the flush = %+v, want both messages as they were", got)
+	}
+	s.mu.Lock()
+	s.state, s.steers = StateIdle, nil
+	s.mu.Unlock()
+}

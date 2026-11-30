@@ -478,3 +478,22 @@ func TestSendNowLeavesACommandRunning(t *testing.T) {
 	h.engine.Stop(s.ID)
 	waitIdle(t, s)
 }
+
+// A turn started off the queue answers every message it started with, so the
+// request a compaction carries holds each of them with its sender.
+func TestATurnStartedOffTheQueueKeepsEveryMessage(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt", "stream_title.txt")
+	s := h.session(t)
+	from := sender{Name: "Worker", Session: "child"}
+	s.mu.Lock()
+	s.steers = []*Steer{{ID: "q1", Text: "From the worker", From: from}, {ID: "q2", Text: "From the person"}}
+	s.mu.Unlock()
+	h.engine.flushSteer(s)
+	waitIdle(t, s)
+	h.engine.wg.Wait()
+	doc, _, _, _ := s.Snapshot()
+	want := prompts.Message(from.Name, from.Session, "From the worker") + "\n\nFrom the person"
+	if got := recentRequest(doc.Entries, 0, false, false); got != want {
+		t.Errorf("request = %q, want %q", got, want)
+	}
+}
