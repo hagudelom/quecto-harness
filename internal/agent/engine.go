@@ -828,18 +828,19 @@ func (e *Engine) EditSteer(id, steerID, text string) error {
 
 // DeleteSteer removes a queued message, and the stored copies of its files,
 // before the turn picks it up. Nothing else refers to those copies. A copy
-// that cannot be deleted is reported, and one set aside is deleted again on
-// the next start.
-func (e *Engine) DeleteSteer(id, steerID string) error {
+// that cannot be deleted is set aside for the next start when it can be
+// renamed. The notice it answers with names what is still on disk, and is
+// empty when nothing is.
+func (e *Engine) DeleteSteer(id, steerID string) (string, error) {
 	s, err := e.Get(id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	s.mu.Lock()
 	i := slices.IndexFunc(s.steers, func(st *Steer) bool { return st.ID == steerID })
 	if i < 0 {
 		s.mu.Unlock()
-		return ErrSteerGone
+		return "", ErrSteerGone
 	}
 	gone := s.steers[i]
 	s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
@@ -852,16 +853,18 @@ func (e *Engine) DeleteSteer(id, steerID string) error {
 			files = append(files, a.File)
 		}
 	}
-	if left, unmarked := e.files.Discard(files); len(left) > 0 {
-		msg := "The message was deleted, but some of its files are still on disk: " + strings.Join(left, ", ") +
-			". They are deleted again when the harness starts"
-		if len(unmarked) > 0 {
-			msg = "The message was deleted, but some of its files are still on disk: " + strings.Join(unmarked, ", ") +
-				". Check the permissions on the attachments folder and delete them by hand"
-		}
-		e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": msg}))
+	aside, stuck := e.files.Discard(files)
+	if len(aside) == 0 && len(stuck) == 0 {
+		return "", nil
 	}
-	return nil
+	notice := "The message was deleted, but some of its files are still on disk."
+	if len(aside) > 0 {
+		notice += " These are deleted when the harness next starts: " + strings.Join(aside, ", ") + "."
+	}
+	if len(stuck) > 0 {
+		notice += " Check the permissions on the attachments folder and delete these by hand: " + strings.Join(stuck, ", ") + "."
+	}
+	return notice, nil
 }
 
 // SendNow delivers one queued message without waiting for the step in hand.

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -389,10 +388,10 @@ func TestSteerEditAndDelete(t *testing.T) {
 	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, "uno"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.engine.DeleteSteer(s.ID, sent.Steers[1].ID); err != nil {
+	if _, err := h.engine.DeleteSteer(s.ID, sent.Steers[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.engine.DeleteSteer(s.ID, sent.Steers[1].ID); err != ErrSteerGone {
+	if _, err := h.engine.DeleteSteer(s.ID, sent.Steers[1].ID); err != ErrSteerGone {
 		t.Errorf("second delete = %v, want ErrSteerGone", err)
 	}
 	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, " "); err != ErrEmptyText {
@@ -501,8 +500,8 @@ func TestATurnStartedOffTheQueueKeepsEveryMessage(t *testing.T) {
 }
 
 // A queued message leaves the queue when it is deleted even if one of its
-// files cannot be deleted. That file is set aside for the next start and the
-// person is told.
+// files cannot be deleted. That file is set aside for the next start, and the
+// delete answers with a notice naming it.
 func TestDeletingAQueuedMessageSetsAsideAFileThatStays(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
@@ -531,7 +530,8 @@ func TestDeletingAQueuedMessageSetsAsideAFileThatStays(t *testing.T) {
 	s.mu.Lock()
 	s.steers = []*Steer{{ID: "q1", Text: "look", Attachments: attached}}
 	s.mu.Unlock()
-	if err := h.engine.DeleteSteer(s.ID, "q1"); err != nil {
+	notice, err := h.engine.DeleteSteer(s.ID, "q1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got := s.Steers(); len(got) != 0 {
@@ -543,7 +543,12 @@ func TestDeletingAQueuedMessageSetsAsideAFileThatStays(t *testing.T) {
 	if _, err := os.Stat(second + ".removing"); err != nil {
 		t.Errorf("the second file was not set aside: %v", err)
 	}
-	if got := h.rec.ofType("error"); len(got) != 1 || !strings.Contains(fmt.Sprint(got[0].Fields["message"]), second+".removing") {
-		t.Errorf("notices = %v, want one naming the file set aside", got)
+	if !strings.Contains(notice, second+".removing") {
+		t.Errorf("notice = %q, want it to name the file set aside", notice)
+	}
+	// The notice goes to whoever deleted the message, and the turn's state
+	// is left alone.
+	if got := h.rec.ofType("error"); len(got) != 0 {
+		t.Errorf("error events = %v, want none", got)
 	}
 }

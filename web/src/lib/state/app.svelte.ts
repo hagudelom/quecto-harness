@@ -931,9 +931,12 @@ export async function saveSteerEdit(text: string): Promise<void> {
   if (!kept) await send(message);
 }
 
+// A notice about files left on disk reaches whoever deleted the message, in
+// whichever conversation is open by then.
 export async function deleteSteer(id: string): Promise<void> {
   if (!app.sessionId) return;
-  await guard(() => api.deleteSteer(app.sessionId, id));
+  const notice = await guard(() => api.deleteSteer(app.sessionId, id));
+  if (notice) toast(notice, "warn", true);
 }
 
 /** Delivers one queued message without waiting for the step in hand. */

@@ -102,8 +102,8 @@ const asideSuffix = ".removing"
 
 // Discard deletes files nothing refers to any more. One that cannot be deleted
 // is renamed aside, so the next start deletes it again. It returns the paths
-// still on disk and, of those, the ones it could not rename either.
-func (f *Files) Discard(ids []string) (left, unmarked []string) {
+// set aside and the paths it could neither delete nor rename.
+func (f *Files) Discard(ids []string) (aside, stuck []string) {
 	for _, id := range ids {
 		path, err := f.Path(id)
 		if err != nil {
@@ -113,13 +113,12 @@ func (f *Files) Discard(ids []string) (left, unmarked []string) {
 			continue
 		}
 		if err := os.Rename(path, path+asideSuffix); err != nil {
-			unmarked = append(unmarked, path)
-			left = append(left, path)
+			stuck = append(stuck, path)
 			continue
 		}
-		left = append(left, path+asideSuffix)
+		aside = append(aside, path+asideSuffix)
 	}
-	return left, unmarked
+	return aside, stuck
 }
 
 // sweep deletes the files Discard set aside.

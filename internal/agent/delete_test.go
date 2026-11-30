@@ -1221,8 +1221,8 @@ func TestDeleteFindsAMissingDescendantAfterRestart(t *testing.T) {
 	}
 }
 
-// A message taken off the queue takes its stored files with it, since nothing
-// else refers to them.
+// A message taken off the queue takes the stored copies of its files with it,
+// since nothing else refers to them.
 func TestDeletingAQueuedMessageRemovesItsFiles(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
@@ -1233,7 +1233,7 @@ func TestDeletingAQueuedMessageRemovesItsFiles(t *testing.T) {
 	s.mu.Lock()
 	s.steers = []*Steer{{ID: "q1", Text: "look", Attachments: []store.Attachment{{Kind: "image", File: id}}}}
 	s.mu.Unlock()
-	if err := h.engine.DeleteSteer(s.ID, "q1"); err != nil {
+	if _, err := h.engine.DeleteSteer(s.ID, "q1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.engine.files.Read(id); err == nil {
