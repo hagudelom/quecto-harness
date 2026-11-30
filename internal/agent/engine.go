@@ -594,20 +594,6 @@ func (e *Engine) dropFiles(attachments []store.Attachment) {
 	}
 }
 
-// removeFiles deletes the stored copies of attachments and stops at the first
-// that cannot be removed.
-func (e *Engine) removeFiles(attachments []store.Attachment) error {
-	for _, a := range attachments {
-		if a.File == "" {
-			continue
-		}
-		if err := e.files.Remove(a.File); err != nil {
-			return fmt.Errorf("Remove the files of the queued message: %w. Check the permissions on the attachments folder and delete it again", err)
-		}
-	}
-	return nil
-}
-
 // deliver starts a turn with the message, or queues it. Every path that
 // delivers a message goes through here, so a turn that starts between the
 // caller's check and this one queues the message rather than refusing it.
@@ -840,29 +826,32 @@ func (e *Engine) EditSteer(id, steerID, text string) error {
 	return nil
 }
 
-// DeleteSteer removes a queued message, and its stored files, before the turn
-// picks it up.
+// DeleteSteer removes a queued message, and the stored copies of its files,
+// before the turn picks it up. Nothing else refers to those copies. When one
+// cannot be removed, the message stays queued with all of its files, so the
+// delete can be tried again.
 func (e *Engine) DeleteSteer(id, steerID string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	i := slices.IndexFunc(s.steers, func(st *Steer) bool { return st.ID == steerID })
 	if i < 0 {
-		s.mu.Unlock()
 		return ErrSteerGone
 	}
-	// Nothing else refers to the stored copies of a withdrawn message's
-	// files. One that cannot be removed keeps the message queued, so the
-	// delete can be tried again.
-	if err := e.removeFiles(s.steers[i].Attachments); err != nil {
-		s.mu.Unlock()
-		return err
+	var files []string
+	for _, a := range s.steers[i].Attachments {
+		if a.File != "" {
+			files = append(files, a.File)
+		}
+	}
+	if err := e.files.RemoveAll(files); err != nil {
+		return fmt.Errorf("Remove the files of the queued message: %w. Check the permissions on the attachments folder and delete it again", err)
 	}
 	s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
 	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
-	s.mu.Unlock()
 	return nil
 }
 

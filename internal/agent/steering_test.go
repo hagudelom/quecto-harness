@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -495,5 +496,56 @@ func TestATurnStartedOffTheQueueKeepsEveryMessage(t *testing.T) {
 	want := prompts.Message(from.Name, from.Session, "From the worker") + "\n\nFrom the person"
 	if got := recentRequest(doc.Entries, 0, false, false); got != want {
 		t.Errorf("request = %q, want %q", got, want)
+	}
+}
+
+// When one of a queued message's files cannot be removed, the message stays
+// queued with every file it had, so the delete can be tried again.
+func TestDeletingAQueuedMessageKeepsItWholeWhenAFileStays(t *testing.T) {
+	h := newHarness(t)
+	s := h.session(t)
+	var ids []string
+	var attached []store.Attachment
+	for range 2 {
+		id, _, err := h.engine.files.PutBytes(onePixelPNG())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		attached = append(attached, store.Attachment{Kind: "image", File: id})
+	}
+	// A folder where the second file would be set aside stops its removal.
+	second, err := h.engine.files.Path(ids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(second+".removing", "kept")
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.steers = []*Steer{{ID: "q1", Text: "look", Attachments: attached}}
+	s.mu.Unlock()
+	if err := h.engine.DeleteSteer(s.ID, "q1"); err == nil {
+		t.Fatal("the delete reported success with a file still stored")
+	}
+	if got := s.Steers(); len(got) != 1 || len(got[0].Attachments) != 2 {
+		t.Fatalf("queue after a failed delete = %+v, want the message whole", got)
+	}
+	for _, id := range ids {
+		if _, err := h.engine.files.Read(id); err != nil {
+			t.Errorf("file %s of the kept message: %v", id, err)
+		}
+	}
+	if err := os.RemoveAll(second + ".removing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.DeleteSteer(s.ID, "q1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if _, err := h.engine.files.Read(id); err == nil {
+			t.Errorf("file %s is still stored after the second delete", id)
+		}
 	}
 }

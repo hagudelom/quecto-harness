@@ -93,6 +93,37 @@ func (f *Files) Remove(id string) error {
 	return nil
 }
 
+// RemoveAll deletes files together. Each is first renamed aside, and if one
+// cannot be, the ones already renamed are put back and none is deleted. A file
+// that is already gone is skipped.
+func (f *Files) RemoveAll(ids []string) error {
+	var aside []string
+	undo := func() {
+		for _, path := range aside {
+			os.Rename(path+".removing", path)
+		}
+	}
+	for _, id := range ids {
+		path, err := f.Path(id)
+		if err != nil {
+			undo()
+			return err
+		}
+		if err := os.Rename(path, path+".removing"); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			undo()
+			return err
+		}
+		aside = append(aside, path)
+	}
+	for _, path := range aside {
+		os.Remove(path + ".removing")
+	}
+	return nil
+}
+
 func NewFileID() string {
 	b := make([]byte, 10)
 	rand.Read(b)

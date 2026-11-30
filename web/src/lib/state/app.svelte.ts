@@ -496,6 +496,7 @@ export async function selectSession(id: string, onMissing?: () => void, onError?
   app.usage = t.usage;
   app.todos = t.todos;
   app.steers = t.steers;
+  queueEvents++;
   app.workMode = t.mode;
   app.sessionToolset = t.toolset;
   app.sessionEffort = t.effort ?? "";
@@ -762,8 +763,13 @@ export async function pasteFile(name: string, blob: Blob): Promise<string> {
 
 // Counts the queue snapshots the event stream has delivered. The answer to a
 // send holds the queue as it stood when the server took the message, so it is
-// drawn only when no newer snapshot arrived while it was on its way.
+// drawn only for the conversation still open and only when no newer snapshot
+// arrived while it was on its way.
 let queueEvents = 0;
+
+function sameQueue(session: string, seen: number): boolean {
+  return app.sessionId === session && queueEvents === seen;
+}
 
 export async function send(text: string, files: string[] = []): Promise<void> {
   const message = text.trim();
@@ -779,9 +785,10 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // A message typed while the turn runs waits for it, and shows as the queue
   // rather than as a message the model has already been given.
   if (app.status !== "idle") {
+    const session = app.sessionId;
     const seen = queueEvents;
-    const queued = await guard(() => api.sendMessage(app.sessionId, message, files));
-    if (queued && seen === queueEvents) app.steers = queued.steers;
+    const queued = await guard(() => api.sendMessage(session, message, files));
+    if (queued && sameQueue(session, seen)) app.steers = queued.steers;
     return;
   }
   const divider = modeChange();
@@ -792,8 +799,9 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // The harness reads the attachments, so a file it refuses refuses the whole
   // message. The bubble comes back off the transcript when that happens.
   const item = app.items[app.items.length - 1];
+  const session = app.sessionId;
   const seen = queueEvents;
-  const sent = await guard(() => api.sendMessage(app.sessionId, message, files, app.workMode, app.sessionEffort));
+  const sent = await guard(() => api.sendMessage(session, message, files, app.workMode, app.sessionEffort));
   if (sent === null) {
     app.items = app.items.filter((i) => i.id !== item?.id && i.id !== divider?.id);
     // A refused first message leaves the session it created behind, and the
@@ -805,7 +813,7 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // queued one, so the bubble it was drawn as comes back off the transcript.
   if (sent.queued) {
     app.items = app.items.filter((i) => i.id !== item?.id && i.id !== divider?.id);
-    if (seen === queueEvents) app.steers = sent.steers;
+    if (sameQueue(session, seen)) app.steers = sent.steers;
     return;
   }
   // The harness stored the files and gave each one an id, which is what the
