@@ -1,6 +1,7 @@
 <script lang="ts">
   import ArrowsIn from "phosphor-svelte/lib/ArrowsInIcon";
   import ArrowsOut from "phosphor-svelte/lib/ArrowsOutIcon";
+  import ClipboardText from "phosphor-svelte/lib/ClipboardTextIcon";
   import Folder from "phosphor-svelte/lib/FolderIcon";
   import GitBranch from "phosphor-svelte/lib/GitBranchIcon";
   import Paperclip from "phosphor-svelte/lib/PaperclipIcon";
@@ -45,6 +46,7 @@
   const RING = 2 * Math.PI * 6.5;
 
   const LABELS: Record<Section, string> = {
+    plan: "Plan",
     files: "Files",
     git: "Git",
     agents: "Agents",
@@ -66,7 +68,9 @@
     aria-label={on(section) ? `Close ${LABELS[section]}` : `Open ${LABELS[section]}`}
     aria-pressed={on(section)}
   >
-    {#if section === "files"}
+    {#if section === "plan"}
+      <ClipboardText size={16} />
+    {:else if section === "files"}
       <Folder size={16} />
       {#if writing}<span class="spinner"></span>{/if}
     {:else if section === "git"}
@@ -115,6 +119,9 @@
     {#if app.artifactsWide}<ArrowsIn size={16} />{:else}<ArrowsOut size={16} />{/if}
   </button>
   <span class="entry-divider" class:is-hidden={!app.panel} class:hidden={app.dockCrowded}></span>
+  {#if app.draft}
+    {@render button("plan", false)}
+  {/if}
   {@render button("files", writing)}
   <!-- A conversation without a project has no repository of the user's. -->
   {#if app.projectPath !== NO_FOLDER}

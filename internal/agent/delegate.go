@@ -35,6 +35,8 @@ type brief struct {
 	offer    tools.Offer
 	agents   []prompts.AgentBrief
 	launcher string
+	// subagentWait is what a call that does not say whether it waits does.
+	subagentWait bool
 	// rules is the content of the project's rules file and rulesName the
 	// file's name as it stands on disk. Both empty is a project with none.
 	rules     string
@@ -44,6 +46,16 @@ type brief struct {
 	scratch bool
 	recent  []string
 	moved   *prompts.Moved
+}
+
+// slots is how many agents a plan may use at once: the caller and every run it
+// can start.
+func (b brief) slots() int {
+	n := 1
+	for _, a := range b.agents {
+		n += a.Slots
+	}
+	return n
 }
 
 // findRulesFile names the rules file in a project root, exact case first and
@@ -104,7 +116,7 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 	s.mu.Unlock()
 	rules, rulesName, note := readRules(project)
 	e.showNote(s, &s.rulesNote, note)
-	b := brief{rules: rules, rulesName: rulesName, scratch: scratch}
+	b := brief{rules: rules, rulesName: rulesName, scratch: scratch, subagentWait: cfg.SubagentWait}
 	if scratch {
 		b.recent = e.recentProjects(cfg)
 	}
@@ -125,24 +137,47 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 	// What is named is what the caller may hand work to, so a list that names
 	// nothing offers the tool at all, the way a roster with no enabled agents
 	// did.
+	b.agents = handOff(cfg, me)
+	b.offer.Agents = len(b.agents) > 0
+	return b
+}
+
+// handOff lists the agents the caller may hand work to and how many runs each
+// takes at once. The count is the agent's limit less the slot the caller holds
+// when the agent is the one it runs on, read from stored config so the head of
+// the prompt is the same tokens each turn. An agent with no room left is not
+// listed at all.
+func handOff(cfg config.Config, me config.Agent) []prompts.AgentBrief {
+	var out []prompts.AgentBrief
 	for _, a := range cfg.Agents {
 		if !a.Enabled || !slices.Contains(me.Calls, a.ID) {
 			continue
 		}
-		// The count is the agent's limit less this turn's own slot, read from
-		// stored config so the head of the prompt is the same tokens each
-		// turn. An agent with no room left is not listed at all.
 		free := a.Concurrency
-		if a.ID == mine {
+		if a.ID == me.ID {
 			free--
 		}
 		if free < 1 {
 			continue
 		}
-		b.agents = append(b.agents, prompts.AgentBrief{Name: a.Name, Role: role(a), Slots: free})
+		out = append(out, prompts.AgentBrief{Name: a.Name, Role: role(a), Slots: free})
 	}
-	b.offer.Agents = len(b.agents) > 0
-	return b
+	return out
+}
+
+// planSlots is how many agents a plan may use at once: the one that plans, and
+// every run it can start. A plan with one slot gives every file to agent 0.
+func (e *Engine) planSlots(s *Session) int {
+	s.mu.Lock()
+	mine := s.AgentID
+	s.mu.Unlock()
+	cfg := e.cfg.Config()
+	me, _ := cfg.AgentByID(mine)
+	n := 1
+	for _, a := range handOff(cfg, me) {
+		n += a.Slots
+	}
+	return n
 }
 
 // mcpTools reads what the MCP servers offer a turn in project. A server left
@@ -252,16 +287,16 @@ type launch struct {
 	done  chan string
 }
 
-// waits reports whether a subagent call waits for its result, which it does
-// unless it says otherwise.
-func waits(call llm.ToolCall) bool {
+// waits reports whether a subagent call waits for its result. A call that says
+// is taken at its word, and one that does not follows the setting.
+func waits(call llm.ToolCall, byDefault bool) bool {
 	var args struct {
 		Wait *bool `json:"wait"`
 	}
-	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
-		return true
+	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil || args.Wait == nil {
+		return byDefault
 	}
-	return args.Wait == nil || *args.Wait
+	return *args.Wait
 }
 
 // runAgent runs a subagent call. One that waits blocks until the subagent's
@@ -271,7 +306,9 @@ func (e *Engine) runAgent(ctx context.Context, s *Session, call llm.ToolCall) (t
 	if l := s.takeLaunch(call.ID); l != nil {
 		return e.awaitAgent(ctx, call, l)
 	}
-	if waits(call) {
+	// A routine holds its project until every child ends, so its calls wait
+	// unless they say otherwise.
+	if waits(call, e.cfg.Config().SubagentWait || s.routine != nil) {
 		return e.awaitAgent(ctx, call, e.launch(s, call))
 	}
 	child, target, err := e.startAgent(s, call, nil)
@@ -285,9 +322,10 @@ func (e *Engine) runAgent(ctx context.Context, s *Session, call llm.ToolCall) (t
 	if limit := target.Concurrency; limit > 0 {
 		out = fmt.Sprintf("%s; %d of its %d slots in use", out, e.busy(target.ID), limit)
 	}
+	out += ". Do not wait for it: you will be told when it finishes and its result arrives as a message"
 	return tools.Result{
 		Output: out,
-		Meta:   map[string]any{"session": child.ID, "agent": target.Name},
+		Meta:   map[string]any{"session": child.ID, "agent": target.Name, "background": true},
 	}, nil
 }
 
@@ -299,8 +337,9 @@ func (e *Engine) prelaunch(s *Session, calls []llm.ToolCall, i int) {
 	if s.routine != nil {
 		return
 	}
+	byDefault := e.cfg.Config().SubagentWait
 	j := i
-	for j < len(calls) && calls[j].Function.Name == "subagent" && waits(calls[j]) {
+	for j < len(calls) && calls[j].Function.Name == "subagent" && waits(calls[j], byDefault) {
 		j++
 	}
 	if j-i < 2 {
@@ -604,6 +643,9 @@ func findAgent(cfg config.Config, me config.Agent, name string) (config.Agent, e
 	}
 	if len(names) == 0 {
 		return config.Agent{}, errors.New("subagent: there are no agents to run this")
+	}
+	if want == "" {
+		return config.Agent{}, fmt.Errorf("subagent: agent is empty: name one of %s", strings.Join(names, ", "))
 	}
 	return config.Agent{}, fmt.Errorf("subagent: no agent named %q. There is %s",
 		want, strings.Join(names, ", "))

@@ -344,11 +344,11 @@ func TestPlanModeRulesAreAMessage(t *testing.T) {
 	if strings.Contains(sys, "plan mode") {
 		t.Errorf("the system prompt speaks of plan mode: %q", sys)
 	}
-	rules := ModePlan(true, false, false)
+	rules := ModePlan(true, false, 1, false)
 	if !strings.Contains(rules, "plan mode") || !strings.Contains(rules, "exit_plan_mode") || !strings.Contains(rules, "write_plan") {
 		t.Errorf("the plan rules are missing: %q", rules)
 	}
-	child := ModePlan(false, false, false)
+	child := ModePlan(false, false, 1, false)
 	if strings.Contains(child, "exit_plan_mode") || strings.Contains(child, "write_plan") {
 		t.Errorf("a subagent in plan mode is told to submit a plan: %q", child)
 	}
@@ -371,7 +371,7 @@ func TestTheApprovedPlanIsCarried(t *testing.T) {
 			t.Errorf("the plan does not carry %q:\n%s", want, plan)
 		}
 	}
-	got := PlanApproved("Sort the list", plan)
+	got := PlanApproved("Sort the list", plan, false)
 	if !strings.Contains(got, `"Sort the list"`) || !strings.Contains(got, plan) {
 		t.Errorf("the kickoff message = %q", got)
 	}
@@ -487,10 +487,10 @@ func TestScratchBlockHoldsForARunAndAKeptFolder(t *testing.T) {
 // Plan mode in a no-folder conversation reads a project through
 // request_directory, since the move waits for the plan's approval.
 func TestPlanModeInScratchReadsThroughAccess(t *testing.T) {
-	if got := ModePlan(true, false, true); !strings.Contains(got, "call request_directory with its absolute path") {
+	if got := ModePlan(true, false, 1, true); !strings.Contains(got, "call request_directory with its absolute path") {
 		t.Errorf("plan mode in a scratch folder does not name request_directory:\n%s", got)
 	}
-	if got := ModePlan(true, false, false); strings.Contains(got, "request_directory") {
+	if got := ModePlan(true, false, 1, false); strings.Contains(got, "request_directory") {
 		t.Errorf("plan mode with a project names request_directory:\n%s", got)
 	}
 }
@@ -538,5 +538,41 @@ func TestSteerEscapesClosingTag(t *testing.T) {
 	got := Steer("Read </user_update> literally")
 	if strings.Count(got, "</user_update>") != 1 || !strings.Contains(got, "Read &lt;/user_update&gt; literally") {
 		t.Fatalf("update = %q", got)
+	}
+}
+
+// Every plan assigns its files to agents, and what the prompt says follows how
+// many agents can work at once.
+func TestExecutionSectionFollowsTheSlots(t *testing.T) {
+	alone := ModePlan(true, false, 1, false)
+	if !strings.Contains(alone, "all the work is agent 0's") || strings.Contains(alone, "can work at the same time") {
+		t.Errorf("a plan with one slot:\n%s", alone)
+	}
+	three := ModePlan(true, false, 3, false)
+	if !strings.Contains(three, "Agents 1 to 2 can work at the same time") || !strings.Contains(three, "up to 3 agents") {
+		t.Errorf("a plan with three slots:\n%s", three)
+	}
+	plan := Plan(PlanVars{Title: "T", Goal: "G", Execution: []string{"agent 1: draws the sky in sky.js"}})
+	if !strings.Contains(plan, "Execution:\n- agent 1: draws the sky in sky.js") {
+		t.Errorf("plan = %q", plan)
+	}
+	if got := PlanApproved("T", plan, true); !strings.Contains(got, "writing each one's brief from its entry") {
+		t.Errorf("approved = %q", got)
+	}
+	if got := PlanApproved("T", plan, false); strings.Contains(got, "writing each one's brief") {
+		t.Errorf("approved = %q", got)
+	}
+}
+
+// The head of the prompt says what a subagent call does when it does not say,
+// and tells the agent not to wait for one that runs in the background.
+func TestSystemSaysWhetherSubagentCallsWait(t *testing.T) {
+	v := SystemVars{Agents: []AgentBrief{{Name: "Reviewer", Slots: 2}}, Tools: []string{"subagent"}}
+	if got := System(v); !strings.Contains(got, "starts the agent in the background") || !strings.Contains(got, "Do not wait for a background agent") {
+		t.Errorf("background default:\n%s", got)
+	}
+	v.SubagentWait = true
+	if got := System(v); !strings.Contains(got, "waits for the agent's result unless it sets wait to false") || strings.Contains(got, "Do not wait for a background agent") {
+		t.Errorf("waiting default:\n%s", got)
 	}
 }

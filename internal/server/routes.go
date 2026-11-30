@@ -65,6 +65,7 @@ type configJSON struct {
 	BackgroundAfterS int     `json:"background_after_s"`
 	OutputLimitBytes int     `json:"output_limit_bytes"`
 	MaxToolCalls     int     `json:"max_tool_calls"`
+	SubagentWait     bool    `json:"subagent_wait"`
 	Listen           string  `json:"listen"`
 	Note             string  `json:"note,omitempty"`
 }
@@ -74,7 +75,7 @@ func toConfigJSON(c config.Config) configJSON {
 		Agent: c.AgentID, Permissions: string(c.Mode), Toolset: string(c.Toolset), CompactAt: c.CompactAt,
 		Shell: c.Shell, CommandTimeoutS: int(c.CommandTimeout / time.Second),
 		BackgroundAfterS: int(c.BackgroundAfter / time.Second),
-		OutputLimitBytes: c.OutputLimitBytes, MaxToolCalls: c.MaxToolCalls, Listen: c.Listen,
+		OutputLimitBytes: c.OutputLimitBytes, MaxToolCalls: c.MaxToolCalls, SubagentWait: c.SubagentWait, Listen: c.Listen,
 	}
 }
 
@@ -626,8 +627,8 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		// it, so a launcher carries the list of what it launched.
 		"children": s.children(doc.ID),
 		// A tab that refetches still draws the message waiting for the turn.
-		"steer": steerJSON(sess.Steer()),
-		"state": string(state), "n_ctx": nctx, "n_ctx_source": source,
+		"steers": steersJSON(sess.Steers()),
+		"state":  string(state), "n_ctx": nctx, "n_ctx_source": source,
 		"fill": fill, "compactions": doc.Compactions, "compactable": sess.Compactable(),
 		"pending": pending, "entries": entries, "todos": todos,
 		"last_seq": view.Seq,
@@ -1075,7 +1076,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	// joined message rather than its own half.
 	if sent.Queued {
 		writeJSON(w, http.StatusAccepted, map[string]any{
-			"state": string(state), "queued": true, "steer": steerJSON(sent.Steer),
+			"state": string(state), "queued": true, "steers": steersJSON(sent.Steers),
 		})
 		return
 	}
@@ -1091,13 +1092,62 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// steerJSON renders the message waiting for a running turn.
-func steerJSON(held *agent.Steer) map[string]any {
-	if held == nil {
-		return nil
+// steersJSON renders the messages waiting for a running turn.
+func steersJSON(held []agent.Steer) []map[string]any {
+	out := make([]map[string]any, 0, len(held))
+	for _, st := range held {
+		out = append(out, map[string]any{"id": st.ID, "text": st.Text, "from": st.From.Name,
+			"attachments": agent.AttachmentFields(st.Attachments)})
 	}
-	return map[string]any{"text": held.Text, "from": held.From.Name,
-		"attachments": agent.AttachmentFields(held.Attachments)}
+	return out
+}
+
+// putSteer replaces the text of a queued message.
+func (s *Server) putSteer(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := s.engine.EditSteer(sess.ID, r.PathValue("steer"), body.Text); err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steers": steersJSON(sess.Steers())})
+}
+
+// deleteSteer removes a queued message.
+func (s *Server) deleteSteer(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	if err := s.engine.DeleteSteer(sess.ID, r.PathValue("steer")); err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steers": steersJSON(sess.Steers())})
+}
+
+// postSteerNow delivers a queued message ahead of the step in hand. cut is
+// false when nothing could be interrupted, and the message then goes in when
+// the step finishes.
+func (s *Server) postSteerNow(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	cut, err := s.engine.SendNow(sess.ID, r.PathValue("steer"))
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cut": cut})
 }
 
 // postResend runs the last message again, with the text rewritten when the
@@ -1365,6 +1415,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		BackgroundAfterS *int     `json:"background_after_s"`
 		OutputLimitBytes *int     `json:"output_limit_bytes"`
 		MaxToolCalls     *int     `json:"max_tool_calls"`
+		SubagentWait     *bool    `json:"subagent_wait"`
 		Listen           *string  `json:"listen"`
 	}
 	if !readJSON(w, r, &body) {
@@ -1411,6 +1462,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.MaxToolCalls != nil {
 			c.MaxToolCalls = *body.MaxToolCalls
+		}
+		if body.SubagentWait != nil {
+			c.SubagentWait = *body.SubagentWait
 		}
 		if body.Listen != nil {
 			c.Listen = *body.Listen
@@ -1488,6 +1542,8 @@ func writeEngineError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &aside):
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "aside_recovery", "error": aside.Error()})
+	case errors.Is(err, agent.ErrSteerGone):
+		writeError(w, http.StatusGone, err.Error())
 	case errors.Is(err, agent.ErrBusy):
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "session_busy", "error": err.Error()})
 	case errors.Is(err, agent.ErrKeptChanged):

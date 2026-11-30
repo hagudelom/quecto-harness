@@ -331,7 +331,22 @@ func buildSchemas() []llm.Tool {
 					"migration":  map[string]any{"type": "string", "description": "Stored data, config or API shapes that change and how, or None."},
 					"risks":      map[string]any{"type": "array", "description": "What could break: callers, behaviour a user sees, performance.", "items": map[string]any{"type": "string"}},
 					"steps":      map[string]any{"type": "array", "description": "The work in order, one line each, naming its files.", "items": map[string]any{"type": "string"}},
-					"open":       map[string]any{"type": "array", "description": "What is still undecided. Empty when nothing is.", "items": map[string]any{"type": "string"}},
+					"execution": map[string]any{
+						"type":        "array",
+						"description": "Who does what, one entry for each agent. Agent 0 is you.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": ordered{
+								{"agent", map[string]any{"type": "integer", "minimum": 0, "description": "The agent's number. 0 is the agent that plans."}},
+								{"label", map[string]any{"type": "string", "description": "Two to four words naming the agent's work, shown as the title of its entry."}},
+								{"goal", map[string]any{"type": "string", "description": "What the agent does, naming the files it writes."}},
+							},
+							"required":             []string{"agent", "label", "goal"},
+							"additionalProperties": false,
+						},
+					},
+					"open":    map[string]any{"type": "array", "description": "What is still undecided. Empty when nothing is.", "items": map[string]any{"type": "string"}},
+					"preview": map[string]any{"type": "string", "description": "Optional. One self-contained HTML page, with inline CSS and no external requests, showing how the change will look. It is drawn in a 16:9 frame about 460 px by 260 px."},
 				},
 				"additionalProperties": false,
 			}),
@@ -351,10 +366,10 @@ func buildSchemas() []llm.Tool {
 			Parameters: mustSchema(map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent": map[string]any{"type": "string", "description": "The name of the agent to run the task."},
+					"agent": map[string]any{"type": "string", "description": "Required. The name of one of the listed agents, spelled exactly."},
 					"title": map[string]any{"type": "string", "description": "The task in a few words, in sentence case. The run is listed under it."},
 					"task":  map[string]any{"type": "string", "description": "The whole brief. That agent sees none of this conversation."},
-					"wait":  map[string]any{"type": "boolean", "description": "False starts the agent and carries on without its result, which arrives later as a message. Waits when left out."},
+					"wait":  map[string]any{"type": "boolean", "description": "True waits for the result. False starts the agent and carries on, and the result arrives later as a message. Left out, the harness's setting decides."},
 				},
 				"required":             []string{"agent", "title", "task"},
 				"additionalProperties": false,

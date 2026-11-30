@@ -238,6 +238,9 @@ func runDialogRaw(ctx context.Context, name string, args ...string) (string, err
 		if errors.Is(err, exec.ErrNotFound) {
 			return "", errNoDialog
 		}
+		if ctx.Err() != nil {
+			return "", errors.New("The dialog did not answer in time: try again")
+		}
 		return "", errors.New("Open the dialog: " + err.Error())
 	}
 	return strings.TrimRight(string(out), "\r\n"), nil

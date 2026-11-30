@@ -55,9 +55,7 @@
 {:else}
 <div class="relative">
   <button class="chip chip-bare" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}>
-    <!-- Anything runs unreviewed, so the icon takes the colour kept for what
-         needs a look. -->
-    <Icon class={current.value === "full" ? "text-warn" : ""} />
+    <Icon />
     <span class="chip-perm-label">{current.label}</span>
     <CaretDown class="chip-caret" />
   </button>
@@ -66,9 +64,9 @@
     <Popover onclose={() => (open = false)} up width={300}>
       {#each modes as m (m.value)}
         <button class="popover-item" onclick={() => pick(m.value)}>
-          <span class="item-tile" class:is-warn={m.value === "full"}><m.icon /></span>
+          <span class="item-tile"><m.icon /></span>
           <span class="min-w-0 flex-1">
-            <span class="block" class:text-accent={m.value === current.value}>{m.label}</span>
+            <span class="block" class:text-mode={m.value === current.value}>{m.label}</span>
             <span class="block text-[12px] text-muted">{m.hint}</span>
           </span>
         </button>

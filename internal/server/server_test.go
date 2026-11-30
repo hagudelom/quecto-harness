@@ -1162,10 +1162,22 @@ func TestBusySession(t *testing.T) {
 	if w.Code != http.StatusAccepted || decode(t, w)["queued"] != true {
 		t.Errorf("message while busy = %d: %s", w.Code, w.Body.String())
 	}
-	steer, _ := decode(t, f.do(t, "GET", "/api/sessions/"+id, nil))["steer"].(map[string]any)
-	if steer == nil || steer["text"] != "again" {
-		t.Errorf("snapshot steer = %v, want the queued message", steer)
+	steers, _ := decode(t, f.do(t, "GET", "/api/sessions/"+id, nil))["steers"].([]any)
+	if len(steers) != 1 || steers[0].(map[string]any)["text"] != "again" {
+		t.Errorf("snapshot steers = %v, want the queued message", steers)
 	}
+	// A queued message can be reworded, and is gone once it is deleted.
+	steerID, _ := steers[0].(map[string]any)["id"].(string)
+	if w := f.do(t, "PUT", "/api/sessions/"+id+"/steers/"+steerID, map[string]string{"text": "once more"}); w.Code != 200 {
+		t.Errorf("edit = %d: %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+id+"/steers/"+steerID, nil); w.Code != 200 {
+		t.Errorf("delete = %d: %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, "DELETE", "/api/sessions/"+id+"/steers/"+steerID, nil); w.Code != http.StatusGone {
+		t.Errorf("second delete = %d, want 410", w.Code)
+	}
+	f.do(t, "POST", "/api/sessions/"+id+"/message", map[string]string{"text": "again"})
 	if w := f.do(t, "POST", "/api/sessions/"+id+"/compact", nil); w.Code != http.StatusConflict {
 		t.Errorf("compact while busy = %d, want 409", w.Code)
 	}
@@ -2352,6 +2364,29 @@ func TestFolderPick(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "install zenity or kdialog") {
 		t.Errorf("body = %s", w.Body.String())
+	}
+}
+
+// TestPickErrorsFitEitherDialog asserts that a dialog failure reads the same
+// from the folder and the file chooser and points to no typed path, since
+// the callers of this route have none.
+func TestPickErrorsFitEitherDialog(t *testing.T) {
+	f := newFixture(t)
+	folder, file := folderPicker, filePicker
+	t.Cleanup(func() { folderPicker, filePicker = folder, file })
+
+	for _, err := range []error{errNoDialog, fmt.Errorf("The dialog did not answer in time: try again")} {
+		folderPicker = func(context.Context) (string, error) { return "", err }
+		filePicker = func(context.Context) ([]string, error) { return nil, err }
+		for _, body := range []any{nil, map[string]string{"kind": "file"}} {
+			msg, _ := decode(t, f.do(t, "POST", "/api/fs/pick", body))["error"].(string)
+			if msg != err.Error() {
+				t.Errorf("kind %v: error = %q, want %q", body, msg, err.Error())
+			}
+			if strings.Contains(strings.ToLower(msg), "type the path") {
+				t.Errorf("kind %v: %q points to a typed path", body, msg)
+			}
+		}
 	}
 }
 

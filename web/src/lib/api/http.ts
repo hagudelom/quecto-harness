@@ -121,6 +121,7 @@ interface WireConfig {
   toolset?: string;
   compact_at?: number;
   max_tool_calls?: number;
+  subagent_wait?: boolean;
   shell?: string;
   command_timeout_s?: number;
   background_after_s?: number;
@@ -262,6 +263,7 @@ interface WireAttachment {
 }
 
 interface WireSteer {
+  id?: string;
   text?: string;
   from?: string;
   attachments?: WireAttachment[];
@@ -270,7 +272,7 @@ interface WireSteer {
 // A message either became an entry or joined the queue, and the two answers
 // carry different things.
 type WireSent =
-  | { queued: true; steer: WireSteer }
+  | { queued: true; steers?: WireSteer[] }
   | { queued: false; seq: number; attachments?: WireAttachment[] };
 
 interface WireSnapshot {
@@ -293,7 +295,7 @@ interface WireSnapshot {
   parent?: string;
   launcher_gone?: boolean;
   children?: { id?: string; title?: string; agent?: string; state?: string; fill?: number }[] | null;
-  steer?: WireSteer | null;
+  steers?: WireSteer[] | null;
   mode?: string;
   effort?: string;
   toolset?: string;
@@ -311,6 +313,7 @@ interface WireSnapshot {
 }
 
 interface WireEvent {
+  steers?: WireSteer[];
   proposal?: RoutineProposal;
   type?: string;
   project?: string;
@@ -891,6 +894,7 @@ function toConfig(c: WireConfig): Config {
     toolset: toToolset(c.toolset),
     compact_at: c.compact_at ?? 0.8,
     max_tool_calls: c.max_tool_calls ?? 50,
+    subagent_wait: c.subagent_wait ?? false,
     shell: c.shell ?? "/bin/sh",
     command_timeout_s: c.command_timeout_s ?? 120,
     background_after_s: c.background_after_s ?? 30,
@@ -1060,9 +1064,13 @@ function attachedKind(kind: string | undefined): AttachedKind {
   return kind === "image" || kind === "document" || kind === "video" ? kind : "text";
 }
 
-function toSteer(wire: WireSteer | null | undefined): Steer | null {
-  if (!wire) return null;
-  return { text: wire.text ?? "", from: wire.from ?? "", files: toAttached(wire.attachments) };
+function toSteers(wire: WireSteer[] | null | undefined): Steer[] {
+  return (wire ?? []).map((w) => ({
+    id: w.id ?? "",
+    text: w.text ?? "",
+    from: w.from ?? "",
+    files: toAttached(w.attachments),
+  }));
 }
 
 function toWorkMode(value: unknown): WorkMode {
@@ -1196,7 +1204,7 @@ function toTranscript(snap: WireSnapshot): Transcript {
     items,
     usage,
     todos: toTodos(snap.todos),
-    steer: toSteer(snap.steer),
+    steers: toSteers(snap.steers),
     status: toStatus(snap.state),
     replying,
     answerNow: reply?.answer_now === true && !reply.content,
@@ -1528,7 +1536,7 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
       return [
         {
           type: "queued",
-          steer: { text: ev.text ?? "", from: ev.from ?? "", files: toAttached(ev.attachments) },
+          steers: toSteers(ev.steers),
         },
       ];
 
@@ -1928,9 +1936,9 @@ class HttpApi implements HarnessApi {
       { text, attachments: files, mode, effort, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     );
     if (wire.queued) {
-      return { queued: true, seq: 0, files: [], steer: toSteer(wire.steer) };
+      return { queued: true, seq: 0, files: [], steers: toSteers(wire.steers) };
     }
-    return { queued: false, seq: wire.seq, files: toAttached(wire.attachments), steer: null };
+    return { queued: false, seq: wire.seq, files: toAttached(wire.attachments), steers: [] };
   }
 
   // The harness rewrites the history and tells every tab to refetch, so
@@ -1946,6 +1954,30 @@ class HttpApi implements HarnessApi {
   async answerNow(id: string): Promise<boolean> {
     const wire = await call<{ ok?: boolean }>(`/sessions/${encodeURIComponent(id)}/answer-now`, "POST", {});
     return wire.ok === true;
+  }
+
+  // A message the turn picked up in the meantime answers 410, which is the
+  // false here and not a failure.
+  private async onSteer(id: string, steer: string, method: string, body?: unknown, tail = ""): Promise<boolean> {
+    try {
+      await call(`/sessions/${encodeURIComponent(id)}/steers/${encodeURIComponent(steer)}${tail}`, method, body);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 410) return false;
+      throw err;
+    }
+  }
+
+  editSteer(id: string, steer: string, text: string): Promise<boolean> {
+    return this.onSteer(id, steer, "PUT", { text });
+  }
+
+  deleteSteer(id: string, steer: string): Promise<boolean> {
+    return this.onSteer(id, steer, "DELETE");
+  }
+
+  sendSteerNow(id: string, steer: string): Promise<boolean> {
+    return this.onSteer(id, steer, "POST", {}, "/now");
   }
 
   async compact(id: string): Promise<void> {

@@ -19,10 +19,18 @@ Work out the approach before the steps:
 - Say what stays the same, and what the change breaks: callers, stored data, tests, what a user sees.
 - Cover errors, missing and empty input, concurrency and limits wherever the change reaches them.
 - Follow the project's conventions for naming, errors, tests and comments.
+- Say in the execution section who does what. Agent 0 is you.
+{{if gt .Slots 1}}  Agents 1 to {{.Last}} can work at the same time, so use up to {{.Slots}} agents and no more.
+  Give an agent work that does not wait on the others, and keep for agent 0 what ties the work together, such as the final check.
+  Name the files an agent writes in its entry, and give no file to two agents.
+  Put shared modules, types and names with one agent, and say in the entry of each agent that uses them what they are.
+  Use agent 0 alone when the work does not split.
+{{else}}  No other agent is available, so all the work is agent 0's.
+{{end}}  An agent has one entry. Agent 0 may only check what the others write.
 {{if .CanAsk}}- Use ask_user_question when a choice changes the plan and the project does not settle it. Ask before submitting, not inside the plan.
 - Do not ask where code is or how it works: find out by reading.
 {{end}}
-{{if .CanAsk}}Write the plan with write_plan, a section at a time as you learn it. Every section but open is required.
+{{if .CanAsk}}Write the plan with write_plan, a section at a time as you learn it. Every section but open is required, the execution section included.
 Each step is small, names its files, and can be checked on its own.
 When every section is written, call exit_plan_mode as the only and last call in that reply, and wait for the answer.
 If the answer asks for changes, read what they touch, rewrite the sections they change with write_plan, then call exit_plan_mode again.

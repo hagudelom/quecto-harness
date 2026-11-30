@@ -156,7 +156,7 @@ func TestCatalogRequestHistory(t *testing.T) {
 			appendEntry(store.Entry{Kind: "assistant", ToolCalls: calls})
 			const update = "Keep the current directory."
 			s.mu.Lock()
-			err := s.queue(Steer{Text: update})
+			err := s.queue(sender{}, update, nil)
 			s.mu.Unlock()
 			if err != nil {
 				t.Fatal(err)

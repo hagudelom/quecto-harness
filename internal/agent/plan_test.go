@@ -136,7 +136,7 @@ func TestAPlanIsRevisedThenApprovedAndCarriedOut(t *testing.T) {
 	for _, e := range doc.Entries {
 		if e.Kind == "user" && e.Meta["kickoff"] == true {
 			kickoff = true
-			if e.Content != prompts.PlanApproved("Cache the list", renderPlan(*doc.Plan)) || e.Meta["mode"] != "execute" {
+			if e.Content != prompts.PlanApproved("Cache the list", renderPlan(*doc.Plan), hasWorkers(*doc.Plan)) || e.Meta["mode"] != "execute" {
 				t.Errorf("kickoff entry = %+v", e)
 			}
 		}
@@ -286,10 +286,10 @@ func TestWritePlanMergesSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(res.Output, "wrote title, steps") || !strings.Contains(res.Output, "still empty: goal, code, tests, validation, migration, risks") {
+	if !strings.Contains(res.Output, "wrote title, steps") || !strings.Contains(res.Output, "still empty: goal, code, tests, validation, migration, risks, execution") {
 		t.Errorf("result = %q", res.Output)
 	}
-	res, err = h.engine.writePlan(s, []byte(`{"goal":"g","code":["c"],"tests":["t"],"validation":["v"],"migration":"None","risks":["r"]}`))
+	res, err = h.engine.writePlan(s, []byte(`{"goal":"g","code":["c"],"tests":["t"],"validation":["v"],"migration":"None","risks":["r"],"execution":[{"agent":0,"label":"Whole change","goal":"All of it in a.go"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,10 +321,11 @@ func TestSubmitPlanRefusesAnIncompleteDraft(t *testing.T) {
 		t.Errorf("submit with no draft = %q", got)
 	}
 	if missing(store.Plan{Title: "T", Goal: "g", Code: []string{"c"}, Tests: []string{"t"},
-		Validation: []string{"v"}, Migration: "None", Risks: []string{"r"}, Steps: []string{"s"}}) != nil {
+		Validation: []string{"v"}, Migration: "None", Risks: []string{"r"}, Steps: []string{"s"},
+		Execution: []store.Assignment{{Agent: 0, Label: "l", Goal: "g"}}}) != nil {
 		t.Error("a plan with every required section is missing one")
 	}
-	if got := missing(store.Plan{Title: "T"}); !slices.Equal(got, []string{"goal", "code", "tests", "validation", "migration", "risks", "steps"}) {
+	if got := missing(store.Plan{Title: "T"}); !slices.Equal(got, []string{"goal", "code", "tests", "validation", "migration", "risks", "steps", "execution"}) {
 		t.Errorf("missing = %v", got)
 	}
 }
@@ -428,7 +429,7 @@ func TestApprovalAfterCompactionKeepsThePrefix(t *testing.T) {
 	plan := store.Plan{Title: "Cache the list", Steps: []string{"Add it"}}
 	s.Plan = &plan
 	s.Mode = config.WorkExecute
-	s.appendEntry(store.Entry{Kind: "user", Content: prompts.PlanApproved(plan.Title, renderPlan(plan)), InContext: true,
+	s.appendEntry(store.Entry{Kind: "user", Content: prompts.PlanApproved(plan.Title, renderPlan(plan), hasWorkers(plan)), InContext: true,
 		Meta: map[string]any{"mode": "execute", "kickoff": true}})
 	b.offer.Mode = config.WorkExecute
 	after := s.contextMessages(config.Agent{}, "darwin", "", b, nil)
@@ -538,5 +539,31 @@ func TestPlanCompactionSendsRulesRenderedOnTheRequest(t *testing.T) {
 	}
 	if first != second {
 		t.Error("the summary changed between two requests of the same turn setup")
+	}
+}
+
+// The assignments of a plan have a goal each, one entry for each agent, and no
+// agent beyond the slots that can work at once.
+func TestCheckExecution(t *testing.T) {
+	got, err := checkExecution([]store.Assignment{
+		{Agent: 1, Label: " Sky ", Goal: " sky "},
+		{Agent: 0, Label: "Glue", Goal: "glue"},
+	}, 3)
+	if err != nil || got[0].Agent != 0 || got[1].Goal != "sky" || got[1].Label != "Sky" {
+		t.Errorf("got %+v, %v, want sorted and cleaned", got, err)
+	}
+	for want, in := range map[string][]store.Assignment{
+		"outside 0 to 2": {{Agent: 3, Label: "l", Goal: "g"}},
+		"two entries":    {{Agent: 1, Label: "l", Goal: "g"}, {Agent: 1, Label: "l", Goal: "h"}},
+		"needs a goal":   {{Agent: 0, Label: "l"}},
+		"needs a label":  {{Agent: 0, Goal: "g"}},
+	} {
+		if _, err := checkExecution(in, 3); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: err = %v, want %q", in, err, want)
+		}
+	}
+	if _, err := checkExecution([]store.Assignment{{Agent: 1, Label: "l", Goal: "g"}}, 1); err == nil ||
+		!strings.Contains(err.Error(), "all the work is agent 0's") {
+		t.Errorf("one slot: err = %v", err)
 	}
 }

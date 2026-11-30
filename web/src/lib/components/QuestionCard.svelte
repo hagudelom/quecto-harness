@@ -2,8 +2,8 @@
   import CheckSquare from "phosphor-svelte/lib/CheckSquareIcon";
   import Square from "phosphor-svelte/lib/SquareIcon";
   import type { TranscriptItem } from "../api";
-  import QuoteFields from "./QuoteFields.svelte";
-  import { quoted, takeQuotes } from "../state/quotes.svelte";
+  import X from "phosphor-svelte/lib/XIcon";
+  import { quoted, removeQuote, takeQuotes } from "../state/quotes.svelte";
   import { withQuotes } from "../quote";
   import { answer, app, stop } from "../state/app.svelte";
   import { missedRunLabels, differentZone, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
@@ -168,8 +168,22 @@
   </div>
 
   <div class="mt-2 border-t border-hair pt-3">
-    <QuoteFields field={input} disabled={!open} {onkeydown} />
-  </div>
+  <!-- Passages quoted while the question is open go with the typed answer. -->
+  {#if quoted.items.length > 0}
+    <div class="quotes mb-3">
+      {#each quoted.items as q, i (i)}
+        <div class="quote">
+          <div class="quote-body">
+            <span class="quote-text">{q.text}</span>
+            {#if q.note}<span class="quote-note">{q.note}</span>{/if}
+          </div>
+          <button class="quote-x" aria-label="Remove quote" onclick={() => removeQuote(i)}>
+            <X size={12} />
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
   <div class="flex items-center gap-2">
     <input
       bind:this={input}
@@ -189,6 +203,7 @@
     <button class="round send is-stop" aria-label="Stop" onclick={() => stop()}>
       <Square weight="fill" />
     </button>
+  </div>
   </div>
 </div>
 {/if}

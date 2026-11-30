@@ -513,7 +513,7 @@ auth`. A panic becomes a 500 with a stack in the log; it never takes the process
   for a repository whose working tree or git directories overlap it, even when the project
   is a part of the tree that does not, since a stash, a commit of everything or a branch
   switch reaches the whole tree. An untracked link is shown as a link and what it points to
-  is never read; the patch a draft is made from tells it as git stores it.
+  is never read. The patch for a draft records its target as Git stores it.
 - **Auth.** The binary prints and opens a `?token=` URL; a match sets an `HttpOnly`
   `SameSite` cookie for 30 days and 303s to `/`, so the token leaves the address bar. Every
   `/api/*` request needs the cookie or a Bearer token; a 401 is a full-page state.

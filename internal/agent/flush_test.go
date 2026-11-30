@@ -46,7 +46,7 @@ func TestFlushSteerKeepsFilesDeliveredDuringProbe(t *testing.T) {
 			defer resume()
 			h.setAgent(t, func(a *config.Agent) { a.URL = server.URL })
 			pdf := queuedFile(t, h, "document", "note.pdf", []byte("%PDF-1.7"))
-			s.steer = []Steer{{Text: "Read the note", Attachments: []store.Attachment{pdf}}}
+			s.steers = []*Steer{{ID: "q1", Text: "Read the note", Attachments: []store.Attachment{pdf}}}
 			s.Named = true
 			releaseChat := h.replay.hold(h.agent.Model)
 			defer releaseChat()
@@ -67,7 +67,7 @@ func TestFlushSteerKeepsFilesDeliveredDuringProbe(t *testing.T) {
 				releaseChat()
 				h.engine.wg.Wait()
 				s.mu.Lock()
-				s.steer = []Steer{{Text: "New report"}}
+				s.steers = []*Steer{{ID: "q2", Text: "New report"}}
 				s.mu.Unlock()
 			}
 			resume()
@@ -75,7 +75,7 @@ func TestFlushSteerKeepsFilesDeliveredDuringProbe(t *testing.T) {
 			if data, err := h.engine.files.Read(pdf.File); err != nil || string(data) != "%PDF-1.7" {
 				t.Fatalf("delivered document = %q, %v", data, err)
 			}
-			if held := s.Steer(); state == "another queue" && (held == nil || held.Text != "New report") {
+			if held := s.Steers(); state == "another queue" && (len(held) != 1 || held[0].Text != "New report") {
 				t.Fatal("the old probe discarded the new queue")
 			}
 			if got := h.rec.ofType("error"); len(got) > 0 {
@@ -99,11 +99,11 @@ func TestFlushSteerRejectsOnlyUnsupportedMessages(t *testing.T) {
 	}
 	pdf := queuedFile(t, h, "document", "note.pdf", []byte("%PDF-1.7"))
 	image := queuedFile(t, h, "image", "photo.png", onePixelPNG())
-	s.steer = []Steer{
-		{Text: "Report", From: sender{Name: "Worker", Session: "child"}},
-		{Text: "Read this", Attachments: []store.Attachment{pdf}},
-		{Text: "See the picture", Attachments: []store.Attachment{image}},
-		{Text: "Finished", From: sender{Name: "Background process"}},
+	s.steers = []*Steer{
+		{ID: "q1", Text: "Report", From: sender{Name: "Worker", Session: "child"}},
+		{ID: "q2", Text: "Read this", Attachments: []store.Attachment{pdf}},
+		{ID: "q3", Text: "See the picture", Attachments: []store.Attachment{image}},
+		{ID: "q4", Text: "Finished", From: sender{Name: "Background process"}},
 	}
 	h.engine.flushSteer(s)
 	h.engine.wg.Wait()
@@ -139,7 +139,7 @@ func TestFlushSteerSaveFailureReleasesQueue(t *testing.T) {
 	h.engine.save(s)
 	h.setAgent(t, func(a *config.Agent) { a.Model = "Beta-30B" })
 	file := queuedFile(t, h, "image", "photo.png", onePixelPNG())
-	s.steer = []Steer{{Text: "Look", Attachments: []store.Attachment{file}}}
+	s.steers = []*Steer{{ID: "q1", Text: "Look", Attachments: []store.Attachment{file}}}
 
 	path := filepath.Join(h.paths.Sessions, s.ID+".json")
 	if err := os.Rename(path, path+".saved"); err != nil {
@@ -155,7 +155,7 @@ func TestFlushSteerSaveFailureReleasesQueue(t *testing.T) {
 	if err := os.Rename(path+".saved", path); err != nil {
 		t.Fatal(err)
 	}
-	if s.State() != StateIdle || s.Steer() != nil || len(h.rec.ofType("error")) != 1 || h.replay.Count() != 0 {
+	if s.State() != StateIdle || len(s.Steers()) > 0 || len(h.rec.ofType("error")) != 1 || h.replay.Count() != 0 {
 		t.Fatal("a failed save must report the error and release the pending turn")
 	}
 	doc, _, _, _ := s.Snapshot()

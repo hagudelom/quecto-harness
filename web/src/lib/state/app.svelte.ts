@@ -52,7 +52,6 @@ import { asked } from "../question";
 import {
   fileArtifactId,
   projectArtifacts,
-  planArtifacts,
   writtenPreviews,
   type Artifact,
 } from "../artifacts";
@@ -73,7 +72,7 @@ export const NO_FOLDER_LABEL = "No folder";
 
 // The dock's five sections. They are always there; what the conversation opens
 // joins the one it belongs to.
-export type Section = "files" | "git" | "agents" | "processes" | "context" | "attachments";
+export type Section = "plan" | "files" | "git" | "agents" | "processes" | "context" | "attachments";
 
 // Every screen reads this one object. It holds what the server would hold plus
 // the little the browser owns, like which panel is open and whether the last
@@ -104,8 +103,11 @@ export const app = $state({
   // sidebar lists conversations somebody started and nothing else.
   opened: null as Session | null,
   items: [] as TranscriptItem[],
-  // A message typed while the turn runs, waiting for it to pick it up.
-  steer: null as Steer | null,
+  // Messages typed while the turn runs, waiting for it to pick them up.
+  steers: [] as Steer[],
+  // The queued message being reworded in the composer, by id. It is held out of
+  // the queue while it is there.
+  editing: "",
   todos: [] as Todo[],
   // The mode the next turn runs in. With no session open it is held here and
   // sent with the message that creates one.
@@ -216,10 +218,7 @@ const projectPaths = $derived.by(() => {
   for (const path of app.openFiles) if (!paths.includes(path)) paths.push(path);
   return paths;
 });
-const artifactList = $derived([
-  ...planArtifacts(app.draft),
-  ...projectArtifacts(projectPaths, app.files, written),
-]);
+const artifactList = $derived(projectArtifacts(projectPaths, app.files, written));
 
 export function artifacts(): Artifact[] {
   return artifactList;
@@ -431,7 +430,8 @@ function clearSession(): void {
   app.opened = null;
   app.items = [];
   app.todos = [];
-  app.steer = null;
+  app.steers = [];
+  app.editing = "";
   app.workMode = "execute";
   app.sessionToolset = null;
   app.sessionEffort = "";
@@ -495,7 +495,7 @@ export async function selectSession(id: string, onMissing?: () => void, onError?
   app.items = t.items;
   app.usage = t.usage;
   app.todos = t.todos;
-  app.steer = t.steer;
+  app.steers = t.steers;
   app.workMode = t.mode;
   app.sessionToolset = t.toolset;
   app.sessionEffort = t.effort ?? "";
@@ -775,7 +775,7 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // rather than as a message the model has already been given.
   if (app.status !== "idle") {
     const queued = await guard(() => api.sendMessage(app.sessionId, message, files));
-    if (queued) app.steer = queued.steer;
+    if (queued) app.steers = queued.steers;
     return;
   }
   const divider = modeChange();
@@ -798,7 +798,7 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // queued one, so the bubble it was drawn as comes back off the transcript.
   if (sent.queued) {
     app.items = app.items.filter((i) => i.id !== item?.id && i.id !== divider?.id);
-    app.steer = sent.steer;
+    app.steers = sent.steers;
     return;
   }
   // The harness stored the files and gave each one an id, which is what the
@@ -894,6 +894,39 @@ export async function stop(): Promise<void> {
 
 /** Tells the reply under way to stop thinking and answer. The control goes
     either way: a refusal means the thinking had already ended. */
+/** Takes a queued message into the composer to be reworded. */
+export function editSteer(id: string): void {
+  app.editing = id;
+}
+
+/** Puts the composer back as it was, with the message back in the queue. */
+export function cancelSteerEdit(): void {
+  app.editing = "";
+}
+
+/** Saves the reworded message where it was in the queue. A message the turn
+    picked up while it was being reworded is sent again as a new one. */
+export async function saveSteerEdit(text: string): Promise<void> {
+  const id = app.editing;
+  const message = text.trim();
+  if (!id || !message || !app.sessionId) return;
+  const kept = await guard(() => api.editSteer(app.sessionId, id, message));
+  if (kept === null) return;
+  app.editing = "";
+  if (!kept) await send(message);
+}
+
+export async function deleteSteer(id: string): Promise<void> {
+  if (!app.sessionId) return;
+  await guard(() => api.deleteSteer(app.sessionId, id));
+}
+
+/** Delivers one queued message without waiting for the step in hand. */
+export async function sendSteerNow(id: string): Promise<void> {
+  if (!app.sessionId) return;
+  await guard(() => api.sendSteerNow(app.sessionId, id));
+}
+
 export async function answerNow(): Promise<void> {
   if (!app.sessionId || !app.answerNow) return;
   app.answerNow = false;
@@ -1554,7 +1587,7 @@ function onEvent(event: HarnessEvent): void {
     app.todos = event.transcript.todos;
     app.workMode = event.transcript.mode;
     app.draft = event.transcript.draft;
-    app.steer = event.transcript.steer;
+    app.steers = event.transcript.steers;
     app.status = event.transcript.status;
     app.waitSince = event.transcript.waitingSince ?? Date.now();
     app.awaitingModel = waiting(event.transcript);
@@ -1564,13 +1597,12 @@ function onEvent(event: HarnessEvent): void {
   }
 
   if (event.type === "queued") {
-    app.steer = event.steer;
+    app.steers = event.steers;
     return;
   }
 
   // The turn picked the queued message up, so it becomes an ordinary bubble.
   if (event.type === "message") {
-    app.steer = null;
     if (!app.items.some((i) => i.kind === "user" && i.seq === event.seq)) {
       pushUser(app.items, event.text, event.files, event.seq, false, event.from, event.steer);
     }
@@ -1582,10 +1614,16 @@ function onEvent(event: HarnessEvent): void {
     return;
   }
 
-  // The draft is drawn in the panel, which opens on it as it is first written.
+  // The draft has a section of its own, which the panel opens on as the draft
+  // is first written, unless the reader closed the panel this turn or chose a
+  // file to look at.
   if (event.type === "plan_draft") {
+    const first = app.draft === null;
     app.draft = event.plan;
-    announceArtifacts();
+    if (first) {
+      if (!app.artifactPinned) app.section = "plan";
+      if (!app.artifactsDismissed && !app.panel) app.panel = true;
+    }
     return;
   }
 

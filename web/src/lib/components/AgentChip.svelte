@@ -84,7 +84,7 @@
       <Robot class={problem ? "text-crit" : app.status === "loading" ? "text-warn" : ""} />
       <span class="chip-agent-name max-w-[190px] truncate">{current.name}{current.enabled ? "" : " · Disabled"}</span>
       {#if effort}
-        <span class="chip-effort {overridden ? 'text-accent' : 'text-muted'}">{effortLabel(effort)}</span>
+        <span class="chip-effort {overridden ? 'text-mode' : 'text-muted'}">{effortLabel(effort)}</span>
       {/if}
     {:else}
       <Robot class={app.agents.length > 0 ? "text-crit" : ""} />
@@ -106,7 +106,7 @@
         </button>
         <button class="popover-item" disabled={!current?.enabled} onclick={() => (view = "effort")}>
           <span class="flex-1">Effort</span>
-          <span class={overridden ? "text-accent" : "text-muted"}>{effort ? effortLabel(effort) : "None"}</span>
+          <span class={overridden ? "text-mode" : "text-muted"}>{effort ? effortLabel(effort) : "None"}</span>
           <CaretRight />
         </button>
         {#if overridden}
@@ -137,7 +137,7 @@
                 </span>
               </span>
               {#if agent.id === current?.id}
-                <Check size={14} class="text-accent" />
+                <Check size={14} class="text-mode" />
               {/if}
             </button>
           {/each}
@@ -158,7 +158,7 @@
                 <span class="block text-left text-[12px] text-muted">{effortHint(value)}</span>
               </span>
               {#if value === effort}
-                <Check size={14} class="text-accent" />
+                <Check size={14} class="text-mode" />
               {/if}
             </button>
           {/each}

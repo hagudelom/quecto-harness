@@ -240,7 +240,7 @@
   // moment they scroll up.
   $effect(() => {
     void count;
-    void app.steer?.text.length;
+    void app.steers.length;
     void tailLength;
     if (scroller && atBottom) scroller.scrollTop = scroller.scrollHeight;
   });
@@ -320,18 +320,26 @@
   </div>
 {/snippet}
 
-<!-- Quoted passages and reply paragraphs follow their order in the message. -->
+<!-- Quoted passages lead the message as tags and draw as blocks of their own,
+     each with its note, above what was typed. -->
 {#snippet message(text: string)}
-  {#each splitQuotes(text) as segment, i (i)}
-    {#if segment.kind === "quote"}
-      <div class="quote"><span class="quote-text">{segment.text}</span></div>
-    {:else if segment.kind === "break"}
-      <hr class="my-2 border-hair" />
-    {:else}
-      <!-- A file named with @ opens in the panel. -->
-      <p class="bubble-text" use:fileLinks>{#each mentions(segment.text) as part, j (j)}{#if "ref" in part}{@html fileLinkHtml(part.ref, part.label, true)}{:else}{part.text}{/if}{/each}</p>
-    {/if}
-  {/each}
+  {@const split = splitQuotes(text)}
+  {#if split.quotes.length > 0}
+    <div class="quotes">
+      {#each split.quotes as q, i (i)}
+        <div class="quote">
+          <div class="quote-body">
+            <span class="quote-text">{q.text}</span>
+            {#if q.note}<span class="quote-note">{q.note}</span>{/if}
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if split.body}
+    <!-- A file quoted with @ opens in the panel, as a file named in a reply does. -->
+    <p class="bubble-text" use:fileLinks>{#each mentions(split.body) as part, i (i)}{#if "ref" in part}{@html fileLinkHtml(part.ref, part.label, true)}{:else}{part.text}{/if}{/each}</p>
+  {/if}
 {/snippet}
 
 <!-- The clock is aria-hidden: a reader does not need it announced every
@@ -362,7 +370,7 @@
         <div class="ml-auto flex items-center gap-2">
           <button class="btn" onclick={() => (editing = "")}>Cancel</button>
           <button
-            class="btn btn-primary"
+            class="btn btn-primary btn-mode"
             onclick={() => commit(item)}
             disabled={!canResend(item) || (!draft.trim() && item.files.length === 0)}
           >
@@ -551,22 +559,6 @@
             {/if}
             {@render waitClock()}
           </div>
-        </div>
-      {/if}
-
-      {#if app.steer}
-        <div class="mt-4 flex flex-col items-end gap-1">
-          <div class="bubble bubble-queued">
-            {#if app.steer.files.length > 0}
-              {@render attachments(app.steer.files)}
-            {/if}
-            {#if app.steer.text}
-              {@render message(app.steer.text)}
-            {/if}
-          </div>
-          <span class="text-[12px] text-muted">
-            {app.status === "compacting" ? "Waiting for the compaction" : "Waiting for this turn"}
-          </span>
         </div>
       {/if}
     </div>

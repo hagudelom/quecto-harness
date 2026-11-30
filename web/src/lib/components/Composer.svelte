@@ -1,18 +1,20 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { placePopover } from "../placePopover";
   import { COMPOSE_EVENT } from "../keys";
   import AddMenu from "./AddMenu.svelte";
-  import ArrowUp from "phosphor-svelte/lib/ArrowUpIcon";
+  import ArrowRight from "phosphor-svelte/lib/ArrowRightIcon";
   import Square from "phosphor-svelte/lib/SquareIcon";
+  import X from "phosphor-svelte/lib/XIcon";
   import Lightning from "phosphor-svelte/lib/LightningIcon";
   import AgentChip from "./AgentChip.svelte";
   import ModeChip from "./ModeChip.svelte";
   import PermissionChip from "./PermissionChip.svelte";
-  import QuoteFields from "./QuoteFields.svelte";
   import FileIcon from "./FileIcon.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import PlanPanel from "./PlanPanel.svelte";
+  import QueueCard from "./QueueCard.svelte";
   import {
     app,
     decide,
@@ -30,11 +32,13 @@
     stop,
     answerNow,
     toolset,
+    cancelSteerEdit,
+    saveSteerEdit,
   } from "../state/app.svelte";
   import { previewKind, sheetText } from "../attachments";
   import AttachmentTile from "./AttachmentTile.svelte";
   import { withQuotes } from "../quote";
-  import { quoted, takeQuotes } from "../state/quotes.svelte";
+  import { quoted, removeQuote, takeQuotes } from "../state/quotes.svelte";
   import { overlayOpen } from "../overlay";
   import { asksForFolder } from "../steps";
 
@@ -136,6 +140,14 @@
     return () => window.removeEventListener(COMPOSE_EVENT, focus);
   });
 
+  // A passage just quoted is answered next, so the field takes the caret.
+  let seen = quoted.added;
+  $effect(() => {
+    if (quoted.added === seen) return;
+    seen = quoted.added;
+    field?.focus();
+  });
+
   // A quote belongs to the transcript it came from.
   let quotedIn = app.sessionId;
   $effect(() => {
@@ -205,7 +217,7 @@
     const item = pendingQuestion();
     return item?.kind === "tool" && (item.name === "ask_user_question" || item.proposal) ? item : undefined;
   });
-  // Return the caret to the pending reply when its question card closes.
+  // Quotes left when a question card closes are answered next.
   let questionSession: string | undefined;
   $effect(() => {
     if (question) {
@@ -213,8 +225,7 @@
       return;
     }
     if (questionSession === app.sessionId && quoted.items.length && document.activeElement === document.body) {
-      const reply = box?.querySelector<HTMLTextAreaElement>(".quote-reply");
-      (reply ?? field)?.focus();
+      field?.focus();
     }
     questionSession = undefined;
   });
@@ -324,7 +335,31 @@
     });
   }
 
+  // A queued message taken in to be reworded fills the field. What was typed
+  // is kept and comes back when the edit ends.
+  let held = "";
+  let editingId = "";
+  $effect(() => {
+    const id = app.editing;
+    if (id === editingId) return;
+    untrack(() => {
+      if (id) {
+        if (!editingId) held = text;
+        text = app.steers.find((s) => s.id === id)?.text ?? "";
+        field?.focus();
+      } else {
+        text = held;
+        held = "";
+      }
+      editingId = id;
+    });
+  });
+
   function submit() {
+    if (app.editing) {
+      if (!empty) void saveSteerEdit(text);
+      return;
+    }
     if (disabled || empty) return;
     const value = withQuotes(takeQuotes(), text);
     const attached = files;
@@ -369,6 +404,11 @@
       hits = [];
       return;
     }
+    if (event.key === "Escape" && app.editing) {
+      event.preventDefault();
+      cancelSteerEdit();
+      return;
+    }
     const bare = !event.shiftKey && !event.repeat && !event.isComposing;
     if (bare && (event.key === "Enter" || event.key === "Escape") && cards.length > 0) {
       if (empty) {
@@ -396,14 +436,20 @@
       {/each}
     </div>
   {/if}
+  <QueueCard />
   <div
     class="composer composer-main"
-    class:is-plan={app.workMode === "plan"}
     class:is-compact={compact}
     bind:this={box}
   >
     <!-- The model's todo list is the top of the same box while it has one. -->
     <PlanPanel />
+    {#if app.editing}
+      <div class="edit-badge">
+        <b>Editing queued message</b>
+        <button onclick={cancelSteerEdit}><X size={11} />Cancel</button>
+      </div>
+    {/if}
     {#if question}
       <QuestionCard item={question} />
     {:else}
@@ -422,7 +468,21 @@
         </div>
       {/if}
 
-      <QuoteFields {field} {disabled} {onkeydown} />
+      {#if quoted.items.length > 0}
+        <div class="quotes mb-3">
+          {#each quoted.items as q, i (i)}
+            <div class="quote">
+              <div class="quote-body">
+                <span class="quote-text">{q.text}</span>
+                {#if q.note}<span class="quote-note">{q.note}</span>{/if}
+              </div>
+              <button class="quote-x" aria-label="Remove quote" onclick={() => removeQuote(i)}>
+                <X size={12} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
 
       <div class="relative">
       {#if mention && hits.length > 0}
@@ -486,7 +546,7 @@
                against that turn is sent from the button beside it. -->
           {#if running && !empty}
             <button class="round" aria-label="Send" onclick={submit}>
-              <ArrowUp />
+              <ArrowRight />
             </button>
           {/if}
           {#if thinking}
@@ -506,7 +566,7 @@
               onclick={submit}
               disabled={disabled || empty}
             >
-              <ArrowUp />
+              <ArrowRight />
             </button>
           {/if}
         </div>

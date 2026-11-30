@@ -98,7 +98,10 @@ type SystemVars struct {
 	CanSearch  bool
 	// Agents are the ones this session may hand work to. Launcher is the handle
 	// of the session that gave this one its task, empty when a person did.
-	Agents       []AgentBrief
+	Agents []AgentBrief
+	// SubagentWait is what a subagent call does when it does not say: wait, or
+	// start the agent in the background.
+	SubagentWait bool
 	Launcher     string
 	Instructions string
 	// Rules is the project's rules file as the harness read it this turn, and
@@ -160,7 +163,9 @@ type PlanVars struct {
 	Migration  string
 	Risks      []string
 	Steps      []string
+	Execution  []string
 	Open       []string
+	Preview    string
 }
 
 // Plan renders an approved plan for the execute prompt.
@@ -189,15 +194,18 @@ func PlanContinue(left, total int, next string) string {
 // PlanApproved is the message that starts the turn carrying out a plan. It
 // carries the plan as Plan renders it, so the plan is in the history from the
 // point it was approved.
-func PlanApproved(title, plan string) string {
+func PlanApproved(title, plan string, execution bool) string {
 	var b strings.Builder
-	if err := approvedTmpl.Execute(&b, struct{ Title, Plan string }{title, plan}); err != nil {
+	if err := approvedTmpl.Execute(&b, struct {
+		Title, Plan string
+		Execution   bool
+	}{title, plan, execution}); err != nil {
 		panic("prompts: render plan_approved.md: " + err.Error())
 	}
 	return strings.TrimRight(b.String(), " \t\r\n")
 }
 
-// PlanCarried is an approved plan carried past the compaction that summarised
+// PlanCarried is an approved plan carried past past the compaction that summarised
 // the message it was approved in.
 func PlanCarried(plan string) string {
 	var b strings.Builder
@@ -207,12 +215,16 @@ func PlanCarried(plan string) string {
 	return strings.TrimRight(b.String(), " \t\r\n")
 }
 
-// ModePlan renders the first plan message's rules for the available tools
-// and the conversation's working folder.
-func ModePlan(canAsk, canSearch, scratch bool) string {
+// ModePlan renders the first plan message's rules for the available tools,
+// the number of agents the plan may use at once and the conversation's
+// working folder.
+func ModePlan(canAsk, canSearch bool, slots int, scratch bool) string {
 	var b strings.Builder
-	vars := struct{ CanAsk, CanSearch, Scratch bool }{canAsk, canSearch, scratch}
-	if err := modePlanTmpl.Execute(&b, vars); err != nil {
+	v := struct {
+		CanAsk, CanSearch, Scratch bool
+		Slots, Last                int
+	}{canAsk, canSearch, scratch, slots, slots - 1}
+	if err := modePlanTmpl.Execute(&b, v); err != nil {
 		panic("prompts: render mode_plan.md: " + err.Error())
 	}
 	return strings.TrimRight(b.String(), " \t\r\n")

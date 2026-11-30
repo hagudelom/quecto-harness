@@ -109,8 +109,15 @@ type Session struct {
 	// move out of it checks the folder it copies from against.
 	ScratchID string
 
-	// Pending messages stay in arrival order until the current step finishes.
-	steer []Steer
+	// steers are the messages waiting for the running turn to pick them up,
+	// oldest first. They are not part of the document: messages that outlive
+	// the turn they were typed against are sent as an ordinary one instead.
+	steers   []*Steer
+	steerSeq int
+	// cutStream ends the request being streamed, and is nil outside one.
+	// sendNow names the steer the reader asked to deliver by cutting it.
+	cutStream context.CancelFunc
+	sendNow   string
 
 	caps llm.Caps
 	// features is what the server does for this model beyond its protocol.
@@ -421,77 +428,86 @@ type sender struct {
 	Session  string
 }
 
-// Steer holds consecutive messages from one sender during a running turn.
+// Steer is a message typed while a turn was running. The turn picks up the
+// ones waiting together; consecutive messages from one sender join into one.
 type Steer struct {
+	// ID names the message for as long as it waits.
+	ID          string
 	Text        string
 	Attachments []store.Attachment
-	From        sender
+	// From is the agent that sent it, empty for the person.
+	From sender
 }
 
-// Steer returns the combined preview shown while messages are waiting.
-func (s *Session) Steer() *Steer {
+// Steers are the messages waiting for the running turn, oldest first.
+func (s *Session) Steers() []Steer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.steerPreview()
+	return s.steersLocked()
 }
 
-func (s *Session) steerPreview() *Steer {
-	if len(s.steer) == 0 {
-		return nil
+// steersLocked copies the queue. The caller holds the lock.
+func (s *Session) steersLocked() []Steer {
+	out := make([]Steer, 0, len(s.steers))
+	for _, st := range s.steers {
+		held := *st
+		held.Attachments = append([]store.Attachment(nil), st.Attachments...)
+		out = append(out, held)
 	}
-	preview := &Steer{From: s.steer[0].From}
-	var texts []string
-	for _, m := range s.steer {
-		if m.Text != "" {
-			texts = append(texts, m.Text)
-		}
-		preview.Attachments = append(preview.Attachments, m.Attachments...)
-		if m.From != preview.From {
-			preview.From = sender{}
-		}
-	}
-	preview.Text = strings.Join(texts, "\n")
-	return preview
+	return out
 }
 
-// queue joins adjacent messages from the same sender. The caller holds the lock.
-func (s *Session) queue(next Steer) error {
-	total := len(next.Attachments)
-	for _, m := range s.steer {
-		total += len(m.Attachments)
+// queue adds a message behind the ones waiting. A set of attachments that
+// would take the queue over the cap is refused whole, so the queue is never
+// left holding half of what was typed. The caller holds the lock.
+func (s *Session) queue(from sender, text string, attachments []store.Attachment) error {
+	total := len(attachments)
+	for _, st := range s.steers {
+		total += len(st.Attachments)
 	}
 	if total > maxAttachments {
 		return fmt.Errorf("Attach %d files: at most %d fit in one message", total, maxAttachments)
 	}
-	if n := len(s.steer); n > 0 && s.steer[n-1].From == next.From {
-		last := &s.steer[n-1]
-		last.Text = joinMessages(last.Text, next.Text)
-		last.Attachments = append(last.Attachments, next.Attachments...)
-	} else {
-		s.steer = append(s.steer, next)
-	}
+	s.steerSeq++
+	s.steers = append(s.steers, &Steer{ID: fmt.Sprintf("q%d", s.steerSeq),
+		Text: text, Attachments: attachments, From: from})
 	return nil
 }
 
-// takeSteer moves the queue into the transcript. The caller holds the lock.
-func (s *Session) takeSteer(midTurn bool) []store.Entry {
-	entries := make([]store.Entry, 0, len(s.steer))
-	for _, m := range s.steer {
-		entry := m.entry(s.Mode)
-		if midTurn {
-			entry.Meta["steer"] = true
+// takeSteers removes the waiting messages, all of them or only the one named.
+// Consecutive messages from one sender join into one, so each sender's words
+// stay apart and in the order they arrived. The caller holds the lock.
+func (s *Session) takeSteers(only string) []Steer {
+	var taken []Steer
+	kept := s.steers[:0:0]
+	for _, st := range s.steers {
+		if only != "" && st.ID != only {
+			kept = append(kept, st)
+			continue
 		}
-		entries = append(entries, s.appendEntry(entry))
+		if n := len(taken); n > 0 && taken[n-1].From == st.From {
+			last := &taken[n-1]
+			last.Text = joinMessages(last.Text, st.Text)
+			last.Attachments = append(last.Attachments, st.Attachments...)
+			continue
+		}
+		taken = append(taken, Steer{Text: st.Text, From: st.From,
+			Attachments: append([]store.Attachment(nil), st.Attachments...)})
 	}
-	s.steer = nil
-	return entries
+	s.steers = kept
+	return taken
 }
 
-// entry keeps the original text for the transcript and the senders for the model.
-func (m Steer) entry(mode config.WorkMode) store.Entry {
-	return store.Entry{Kind: "user", Role: "user", Content: m.Text, From: m.From.Name,
+// entry is the message as the transcript keeps it. One delivered while a turn
+// runs is marked steer, so the model reads it as an update to the request.
+func (m Steer) entry(mode config.WorkMode, steer bool) store.Entry {
+	e := store.Entry{Kind: "user", Role: "user", Content: m.Text, From: m.From.Name,
 		FromSession: m.From.Session, TimeZone: m.From.TimeZone, Attachments: m.Attachments,
 		InContext: true, Visible: true, Meta: map[string]any{"mode": string(mode)}}
+	if steer {
+		e.Meta["steer"] = true
+	}
+	return e
 }
 
 // joinMessages puts two messages on their own lines.
@@ -725,7 +741,7 @@ func (s *Session) systemMessage(a config.Agent, osName, date string, b brief) ll
 	content := prompts.System(prompts.SystemVars{
 		Project: s.Project, OS: osName, Date: date,
 		CanAsk: b.offer.Ask, CanMessage: b.offer.Message, CanSearch: b.offer.Search,
-		Agents: b.agents, Launcher: b.launcher,
+		Agents: b.agents, SubagentWait: b.subagentWait, Launcher: b.launcher,
 		Rules: b.rules, RulesName: b.rulesName,
 		Instructions: a.Instructions,
 		Tools:        names,
@@ -862,7 +878,7 @@ func entryMode(e store.Entry) config.WorkMode {
 // modeRules is what the first message sent in a mode carries in front of it.
 func modeRules(m config.WorkMode, b brief) string {
 	if m == config.WorkPlan {
-		return prompts.ModePlan(b.offer.Ask, b.offer.Search, b.scratch && b.offer.Sends("request_directory"))
+		return prompts.ModePlan(b.offer.Ask, b.offer.Search, b.slots(), b.scratch && b.offer.Sends("request_directory"))
 	}
 	return prompts.ModeExecute()
 }
