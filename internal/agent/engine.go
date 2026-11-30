@@ -859,7 +859,7 @@ func (e *Engine) DeleteSteer(id, steerID string) (string, error) {
 	}
 	notice := "The message was deleted, but some of its files are still on disk."
 	if len(aside) > 0 {
-		notice += " These are deleted when the harness next starts: " + strings.Join(aside, ", ") + "."
+		notice += " The harness will retry deleting these at startup: " + strings.Join(aside, ", ") + "."
 	}
 	if len(stuck) > 0 {
 		notice += " Check the permissions on the attachments folder and delete these by hand: " + strings.Join(stuck, ", ") + "."
