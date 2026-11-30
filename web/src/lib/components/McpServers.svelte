@@ -646,7 +646,7 @@
                   aria-pressed={allowed.has(t.name)}
                   class:border-brand={allowed.has(t.name)}
                   class:bg-brand={allowed.has(t.name)}
-                  class:text-white={allowed.has(t.name)}
+                  class:text-on-dark={allowed.has(t.name)}
                   class:border-line={!allowed.has(t.name)}
                   class:bg-surface={!allowed.has(t.name)}
                   class:text-ink-2={!allowed.has(t.name)}
