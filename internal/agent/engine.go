@@ -827,31 +827,40 @@ func (e *Engine) EditSteer(id, steerID, text string) error {
 }
 
 // DeleteSteer removes a queued message, and the stored copies of its files,
-// before the turn picks it up. Nothing else refers to those copies. When one
-// cannot be removed, the message stays queued with all of its files, so the
-// delete can be tried again.
+// before the turn picks it up. Nothing else refers to those copies. A copy
+// that cannot be deleted is reported, and one set aside is deleted again on
+// the next start.
 func (e *Engine) DeleteSteer(id, steerID string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	i := slices.IndexFunc(s.steers, func(st *Steer) bool { return st.ID == steerID })
 	if i < 0 {
+		s.mu.Unlock()
 		return ErrSteerGone
 	}
+	gone := s.steers[i]
+	s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
+	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
+	s.mu.Unlock()
+
 	var files []string
-	for _, a := range s.steers[i].Attachments {
+	for _, a := range gone.Attachments {
 		if a.File != "" {
 			files = append(files, a.File)
 		}
 	}
-	if err := e.files.RemoveAll(files); err != nil {
-		return fmt.Errorf("Remove the files of the queued message: %w. Check the permissions on the attachments folder and delete it again", err)
+	if left, unmarked := e.files.Discard(files); len(left) > 0 {
+		msg := "The message was deleted, but some of its files are still on disk: " + strings.Join(left, ", ") +
+			". They are deleted again when the harness starts"
+		if len(unmarked) > 0 {
+			msg = "The message was deleted, but some of its files are still on disk: " + strings.Join(unmarked, ", ") +
+				". Check the permissions on the attachments folder and delete them by hand"
+		}
+		e.publish(s.ID, ev("error", map[string]any{"kind": "internal", "message": msg}))
 	}
-	s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
-	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
 	return nil
 }
 

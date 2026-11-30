@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -499,9 +500,10 @@ func TestATurnStartedOffTheQueueKeepsEveryMessage(t *testing.T) {
 	}
 }
 
-// When one of a queued message's files cannot be removed, the message stays
-// queued with every file it had, so the delete can be tried again.
-func TestDeletingAQueuedMessageKeepsItWholeWhenAFileStays(t *testing.T) {
+// A queued message leaves the queue when it is deleted even if one of its
+// files cannot be deleted. That file is set aside for the next start and the
+// person is told.
+func TestDeletingAQueuedMessageSetsAsideAFileThatStays(t *testing.T) {
 	h := newHarness(t)
 	s := h.session(t)
 	var ids []string
@@ -514,38 +516,34 @@ func TestDeletingAQueuedMessageKeepsItWholeWhenAFileStays(t *testing.T) {
 		ids = append(ids, id)
 		attached = append(attached, store.Attachment{Kind: "image", File: id})
 	}
-	// A folder where the second file would be set aside stops its removal.
+	// A folder with something in it under the second file's name cannot be
+	// deleted, and can still be renamed.
 	second, err := h.engine.files.Path(ids[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocker := filepath.Join(second+".removing", "kept")
-	if err := os.MkdirAll(blocker, 0o700); err != nil {
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(second, "kept"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
 	s.steers = []*Steer{{ID: "q1", Text: "look", Attachments: attached}}
 	s.mu.Unlock()
-	if err := h.engine.DeleteSteer(s.ID, "q1"); err == nil {
-		t.Fatal("the delete reported success with a file still stored")
-	}
-	if got := s.Steers(); len(got) != 1 || len(got[0].Attachments) != 2 {
-		t.Fatalf("queue after a failed delete = %+v, want the message whole", got)
-	}
-	for _, id := range ids {
-		if _, err := h.engine.files.Read(id); err != nil {
-			t.Errorf("file %s of the kept message: %v", id, err)
-		}
-	}
-	if err := os.RemoveAll(second + ".removing"); err != nil {
-		t.Fatal(err)
-	}
 	if err := h.engine.DeleteSteer(s.ID, "q1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range ids {
-		if _, err := h.engine.files.Read(id); err == nil {
-			t.Errorf("file %s is still stored after the second delete", id)
-		}
+	if got := s.Steers(); len(got) != 0 {
+		t.Errorf("queue after the delete = %+v, want it empty", got)
+	}
+	if _, err := h.engine.files.Read(ids[0]); err == nil {
+		t.Error("the first file is still stored")
+	}
+	if _, err := os.Stat(second + ".removing"); err != nil {
+		t.Errorf("the second file was not set aside: %v", err)
+	}
+	if got := h.rec.ofType("error"); len(got) != 1 || !strings.Contains(fmt.Sprint(got[0].Fields["message"]), second+".removing") {
+		t.Errorf("notices = %v, want one naming the file set aside", got)
 	}
 }
