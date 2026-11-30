@@ -760,6 +760,11 @@ export async function pasteFile(name: string, blob: Blob): Promise<string> {
   return (await guard(() => api.pasteFile(name, btoa(binary)))) ?? "";
 }
 
+// Counts the queue snapshots the event stream has delivered. The answer to a
+// send holds the queue as it stood when the server took the message, so it is
+// drawn only when no newer snapshot arrived while it was on its way.
+let queueEvents = 0;
+
 export async function send(text: string, files: string[] = []): Promise<void> {
   const message = text.trim();
   if (!message && files.length === 0) return;
@@ -774,8 +779,9 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // A message typed while the turn runs waits for it, and shows as the queue
   // rather than as a message the model has already been given.
   if (app.status !== "idle") {
+    const seen = queueEvents;
     const queued = await guard(() => api.sendMessage(app.sessionId, message, files));
-    if (queued) app.steers = queued.steers;
+    if (queued && seen === queueEvents) app.steers = queued.steers;
     return;
   }
   const divider = modeChange();
@@ -786,6 +792,7 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // The harness reads the attachments, so a file it refuses refuses the whole
   // message. The bubble comes back off the transcript when that happens.
   const item = app.items[app.items.length - 1];
+  const seen = queueEvents;
   const sent = await guard(() => api.sendMessage(app.sessionId, message, files, app.workMode, app.sessionEffort));
   if (sent === null) {
     app.items = app.items.filter((i) => i.id !== item?.id && i.id !== divider?.id);
@@ -798,7 +805,7 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   // queued one, so the bubble it was drawn as comes back off the transcript.
   if (sent.queued) {
     app.items = app.items.filter((i) => i.id !== item?.id && i.id !== divider?.id);
-    app.steers = sent.steers;
+    if (seen === queueEvents) app.steers = sent.steers;
     return;
   }
   // The harness stored the files and gave each one an id, which is what the
@@ -1588,6 +1595,7 @@ function onEvent(event: HarnessEvent): void {
     app.workMode = event.transcript.mode;
     app.draft = event.transcript.draft;
     app.steers = event.transcript.steers;
+    queueEvents++;
     app.status = event.transcript.status;
     app.waitSince = event.transcript.waitingSince ?? Date.now();
     app.awaitingModel = waiting(event.transcript);
@@ -1598,6 +1606,7 @@ function onEvent(event: HarnessEvent): void {
 
   if (event.type === "queued") {
     app.steers = event.steers;
+    queueEvents++;
     return;
   }
 

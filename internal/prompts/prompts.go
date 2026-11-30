@@ -12,7 +12,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
-//go:embed tool_search.md tool_call.md system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md tool_schedule.md bash_moved.md memory.md tool_remember.md remember_text.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_send_message.md message.md steer.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
+//go:embed tool_search.md tool_call.md system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md tool_schedule.md bash_moved.md memory.md tool_remember.md remember_text.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_subagent_routine.md tool_send_message.md message.md steer.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
 var files embed.FS
 
 // hasTool is the has the prompt templates take: whether the tools a turn sends
@@ -381,6 +381,7 @@ func ToolChangeDirectory() string { return mustRead("tool_change_directory.md") 
 
 func ToolRequestDirectory() string { return mustRead("tool_request_directory.md") }
 func ToolSubagent() string         { return mustRead("tool_subagent.md") }
+func ToolSubagentRoutine() string  { return mustRead("tool_subagent_routine.md") }
 func ToolSendMessage() string      { return mustRead("tool_send_message.md") }
 func ToolExitPlanMode() string     { return mustRead("tool_exit_plan_mode.md") }
 func ToolWritePlan() string        { return mustRead("tool_write_plan.md") }

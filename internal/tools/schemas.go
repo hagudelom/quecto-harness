@@ -17,6 +17,9 @@ var schemas = buildSchemas()
 // Offer says which tools belong in this turn's request, which of them the
 // harness toolset offers at all, and which of those the session's mode lets run.
 type Offer struct {
+	// Routine is a turn a routine runs, whose subagent calls wait and run one
+	// after another.
+	Routine       bool
 	Schedule      bool
 	FixedProject  bool
 	Set           config.Toolset
@@ -52,6 +55,9 @@ var setTools = map[config.Toolset][]string{
 func Schemas(o Offer) []llm.Tool {
 	out := make([]llm.Tool, 0, len(schemas))
 	for _, t := range schemas {
+		if o.Routine && t.Function.Name == "subagent" {
+			t = routineSubagent
+		}
 		if o.Sends(t.Function.Name) {
 			out = append(out, t)
 		}
@@ -498,3 +504,20 @@ func mustSchema(v map[string]any) json.RawMessage {
 	}
 	return b
 }
+
+// routineSubagent is subagent as a routine's turn is offered it. Every call
+// waits, so it takes no wait.
+var routineSubagent = llm.Tool{Type: "function", Function: llm.FunctionSpec{
+	Name:        "subagent",
+	Description: prompts.ToolSubagentRoutine(),
+	Parameters: mustSchema(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"agent": map[string]any{"type": "string", "description": "Required. The name of one of the listed agents, spelled exactly."},
+			"title": map[string]any{"type": "string", "description": "The task in a few words, in sentence case. The run is listed under it."},
+			"task":  map[string]any{"type": "string", "description": "The whole brief. That agent sees none of this conversation."},
+		},
+		"required":             []string{"agent", "title", "task"},
+		"additionalProperties": false,
+	}),
+}}

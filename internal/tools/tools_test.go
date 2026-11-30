@@ -1615,3 +1615,19 @@ func TestReadAttachmentMedia(t *testing.T) {
 		t.Error("a zip was attached")
 	}
 }
+
+// A routine's turn is offered subagent without wait, described as waiting.
+func TestRoutineSubagentWaits(t *testing.T) {
+	for _, tool := range Schemas(Offer{Mode: config.WorkExecute, Agents: true, Routine: true}) {
+		if tool.Function.Name != "subagent" {
+			continue
+		}
+		if strings.Contains(string(tool.Function.Parameters), `"wait"`) ||
+			!strings.Contains(tool.Function.Description, "run one after another") ||
+			strings.Contains(tool.Function.Description, "at the same time") {
+			t.Errorf("routine subagent = %s\n%s", tool.Function.Description, tool.Function.Parameters)
+		}
+		return
+	}
+	t.Fatal("subagent was not offered")
+}
