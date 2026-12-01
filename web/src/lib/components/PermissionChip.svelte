@@ -38,10 +38,13 @@
   }[];
 
   // A routine's conversation runs in its own mode, but never above the global
-  // one, so the chip shows the lower of the two.
+  // one or that of the runs that launched it, so the chip shows the lowest.
   const RANK: Record<PermMode, number> = { ask: 0, allowlist: 1, full: 2 };
-  const global = $derived(app.config?.permissions ?? "ask");
-  const effective = $derived(app.routineMode && RANK[global] < RANK[app.routineMode] ? global : permMode());
+  const effective = $derived.by(() => {
+    if (!app.routineMode) return permMode();
+    const modes = [app.routineMode, app.config?.permissions ?? "ask", app.launcherRoutineMode ?? app.routineMode];
+    return modes.reduce((low, m) => (RANK[m] < RANK[low] ? m : low));
+  });
   const current = $derived(modes.find((m) => m.value === effective) ?? modes[0]);
   const Icon = $derived(current.icon);
 

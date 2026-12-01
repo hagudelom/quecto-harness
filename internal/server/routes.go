@@ -623,7 +623,8 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		"id": doc.ID, "project": doc.Project, "scratch": doc.Scratch, "agent": doc.Agent, "model": doc.Model, "parent": doc.Parent,
 		"launcher_gone": doc.Parent != "" && s.engine.LauncherGone(doc.Parent),
 		"updated":       doc.Updated, "mode": string(doc.Mode), "effort": string(doc.Effort), "routine_mode": string(doc.RoutineMode),
-		"toolset": string(doc.Toolset), "tools": orEmpty(doc.Tools), "plan": doc.Plan, "draft": doc.Draft,
+		"launcher_routine_mode": string(s.engine.LauncherRoutineMode(doc.ID)),
+		"toolset":               string(doc.Toolset), "tools": orEmpty(doc.Tools), "plan": doc.Plan, "draft": doc.Draft,
 		// A subagent run is reachable only from the transcript that launched
 		// it, so a launcher carries the list of what it launched.
 		"children": s.children(doc.ID),

@@ -295,6 +295,7 @@ interface WireSnapshot {
   mode?: string;
   effort?: string;
   routine_mode?: string;
+  launcher_routine_mode?: string;
   toolset?: string;
   tools?: string[];
   draft?: unknown;
@@ -1207,6 +1208,7 @@ function toTranscript(snap: WireSnapshot): Transcript {
     mode: toWorkMode(snap.mode),
     effort: EFFORTS.find((e) => e === snap.effort) ?? "",
     routineMode: (["ask", "allowlist", "full"] as const).find((m) => m === snap.routine_mode),
+    launcherRoutineMode: (["ask", "allowlist", "full"] as const).find((m) => m === snap.launcher_routine_mode),
     toolset: toToolset(snap.toolset),
     tools: snap.tools ?? [],
     draft: toPlan(snap.draft),

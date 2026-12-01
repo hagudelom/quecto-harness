@@ -177,3 +177,33 @@ func TestTheEarlierRoutineMarkIsRead(t *testing.T) {
 		t.Errorf("saved as %s", saved)
 	}
 }
+
+// A run whose launcher is not loaded reads the launcher's mode from disk, so
+// lowering it holds the run whichever one opens first. A chain that comes back
+// to itself holds the run to ask.
+func TestARoutineReadsItsLauncherFromDisk(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeFull })
+	parent := h.session(t)
+	parent.mu.Lock()
+	parent.RoutineMode = config.ModeAsk
+	doc := parent.doc()
+	parent.mu.Unlock()
+	if err := h.engine.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.mu.Lock()
+	delete(h.engine.live, parent.ID)
+	h.engine.mu.Unlock()
+
+	child := newSession("sess_child00000000001", parent.Project, "local", "demo", config.ToolsetFull)
+	child.Parent, child.RoutineMode = parent.ID, config.ModeFull
+	if got := h.engine.toolPolicy(child, config.ModeFull); got != config.ModeAsk {
+		t.Errorf("child of a stored ask routine runs in %q", got)
+	}
+	loop := newSession("sess_loop000000000000", parent.Project, "local", "demo", config.ToolsetFull)
+	loop.Parent, loop.RoutineMode = loop.ID, config.ModeFull
+	if got := h.engine.toolPolicy(loop, config.ModeFull); got != config.ModeAsk {
+		t.Errorf("a run that launched itself runs in %q", got)
+	}
+}

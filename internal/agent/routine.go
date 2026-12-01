@@ -127,25 +127,70 @@ func (e *Engine) toolPolicy(s *Session, fallback config.Mode) config.Mode {
 	return mode
 }
 
-// routineCeiling is the lowest routine mode on a conversation and on the live
-// ones that launched it. Empty when no routine started any of them.
+// routineCeiling is the lowest routine mode on a conversation and on the ones
+// that launched it, read from disk for one not loaded. Empty when no routine
+// started any of them. A launcher that cannot be read, or a chain that comes
+// back to itself, holds the run to ask.
 func (e *Engine) routineCeiling(s *Session) config.Mode {
 	var mode config.Mode
-	for cur := s; cur != nil; {
-		cur.mu.Lock()
-		m, parent := cur.RoutineMode, cur.Parent
-		cur.mu.Unlock()
+	lower := func(m config.Mode) {
 		if m != "" && (mode == "" || modeRank(m) < modeRank(mode)) {
 			mode = m
 		}
-		if parent == "" {
-			break
+	}
+	s.mu.Lock()
+	m, parent := s.RoutineMode, s.Parent
+	s.mu.Unlock()
+	lower(m)
+	seen := map[string]bool{s.ID: true}
+	for parent != "" {
+		if seen[parent] {
+			return config.ModeAsk
 		}
+		seen[parent] = true
 		e.mu.Lock()
-		cur = e.live[parent]
+		up := e.live[parent]
 		e.mu.Unlock()
+		if up != nil {
+			up.mu.Lock()
+			m, parent = up.RoutineMode, up.Parent
+			up.mu.Unlock()
+		} else {
+			doc, err := e.store.Load(parent)
+			if errors.Is(err, store.ErrNotFound) {
+				break
+			}
+			if err != nil {
+				return config.ModeAsk
+			}
+			m, parent = routineMode(doc), doc.Parent
+		}
+		lower(m)
 	}
 	return mode
+}
+
+// LauncherRoutineMode is the lowest routine mode on the runs that launched a
+// conversation, which holds its tools below its own. Empty when none has one.
+func (e *Engine) LauncherRoutineMode(id string) config.Mode {
+	s, err := e.Get(id)
+	if err != nil {
+		return ""
+	}
+	s.mu.Lock()
+	parent := s.Parent
+	s.mu.Unlock()
+	if parent == "" {
+		return ""
+	}
+	up, err := e.Get(parent)
+	if errors.Is(err, ErrNotFound) {
+		return ""
+	}
+	if err != nil {
+		return config.ModeAsk
+	}
+	return e.routineCeiling(up)
 }
 
 // modeRank orders the modes by how much runs without a card.

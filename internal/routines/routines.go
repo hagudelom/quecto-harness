@@ -54,6 +54,10 @@ type Routine struct {
 	Enabled bool        `json:"enabled"`
 	CatchUp bool        `json:"catch_up"`
 	Next    time.Time   `json:"next"`
+	// Due is a start taken off the schedule that has not begun. It is on disk
+	// with the next run, so a harness that stops in between starts it when it
+	// comes back.
+	Due time.Time `json:"due,omitzero"`
 	// Runs is newest first.
 	Runs []Run `json:"runs,omitempty"`
 }
@@ -85,6 +89,9 @@ type Store struct {
 	// last is the conversation each routine last started, kept apart from
 	// the history so a skip cannot push it out and a failed write cannot lose it.
 	last map[string]string
+	// recovered are the starts a stopped harness left due, for the first
+	// pass to take up.
+	recovered []string
 }
 
 // Open reads the file. A missing one is no routines.
@@ -103,6 +110,9 @@ func Open(path string) (*Store, error) {
 	for _, r := range s.list {
 		if i := slices.IndexFunc(r.Runs, func(run Run) bool { return run.Session != "" }); i >= 0 {
 			s.last[r.ID] = r.Runs[i].Session
+		}
+		if !r.Due.IsZero() {
+			s.recovered = append(s.recovered, r.ID)
 		}
 	}
 	return s, nil
@@ -254,12 +264,15 @@ func (s *Store) Save(r Routine) (Routine, error) {
 			return r, ErrNotFound
 		}
 		old := next[i]
-		r.Runs = old.Runs
+		r.Runs, r.Due = old.Runs, old.Due
 		next[i] = r
 		// A pause, a new schedule or time zone, or catch up turned off for a
 		// start that is late drops it. Any other edit applies to it.
 		replan = !r.Enabled || r.Repeat != old.Repeat || r.Time != old.Time || r.Day != old.Day || r.Date != old.Date ||
 			r.Zone != old.Zone || (!r.CatchUp && s.pending[r.ID])
+		if replan {
+			next[i].Due = time.Time{}
+		}
 	}
 	if err := s.write(next); err != nil {
 		return r, err
@@ -314,7 +327,36 @@ func (s *Store) Watch(ctx context.Context, runner Runner) {
 // runDue moves each due routine on before starting it, so a harness that
 // stops in between does not start it twice.
 func (s *Store) runDue(runner Runner) {
-	s.startDue(s.moveOn(), runner)
+	due := s.recover()
+	s.startDue(append(due, s.moveOn()...), runner)
+}
+
+// recover takes up the starts a stopped harness left due. One that is late
+// and does not catch up is recorded as missed instead.
+func (s *Store) recover() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := s.recovered
+	s.recovered = nil
+	now := s.now()
+	var due []string
+	for _, id := range ids {
+		i := s.index(id)
+		if i < 0 || s.list[i].Due.IsZero() {
+			continue
+		}
+		r := s.list[i]
+		behind := now.Sub(r.Due) > late
+		if behind && !r.CatchUp {
+			if err := s.record(i, Run{At: now, Error: "Missed: the harness stopped before it started"}); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			continue
+		}
+		s.pending[id] = behind
+		due = append(due, id)
+	}
+	return due
 }
 
 // moveOn sets the next run of each due routine and returns the ids of the
@@ -346,6 +388,7 @@ func (s *Store) moveOn() []string {
 		if r.CatchUp || now.Sub(r.Next) <= late {
 			due = append(due, r.ID)
 			behind[r.ID] = now.Sub(r.Next) > late
+			next[i].Due = r.Next
 		}
 	}
 	if changed {
@@ -399,10 +442,11 @@ func (s *Store) start(i int, runner Runner) (Run, error) {
 	return run, s.record(i, run)
 }
 
-// record adds a run to the history of the routine at i. The caller holds the
-// lock.
+// record adds a run to the history of the routine at i, which ends any start
+// it had due. The caller holds the lock.
 func (s *Store) record(i int, run Run) error {
 	next := slices.Clone(s.list)
+	next[i].Due = time.Time{}
 	runs := append([]Run{run}, next[i].Runs...)
 	next[i].Runs = runs[:min(len(runs), maxRuns)]
 	return s.write(next)

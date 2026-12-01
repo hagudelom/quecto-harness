@@ -122,6 +122,7 @@ export const app = $state({
   sessionTools: [] as string[],
   /** Set on a conversation a routine started. */
   routineMode: null as PermMode | null,
+  launcherRoutineMode: null as PermMode | null,
   // The thinking level this session uses in place of its agent's, empty for
   // the agent's own. With no session open it rides on the first message.
   sessionEffort: "" as Effort | "",
@@ -475,6 +476,7 @@ function clearSession(): void {
   app.workMode = "execute";
   app.sessionToolset = null;
   app.routineMode = null;
+  app.launcherRoutineMode = null;
   app.sessionEffort = "";
   app.draft = null;
   app.status = "idle";
@@ -542,6 +544,7 @@ export async function selectSession(id: string, onMissing?: () => void, onError?
   app.sessionToolset = t.toolset;
   app.sessionTools = t.tools ?? [];
   app.routineMode = t.routineMode ?? null;
+  app.launcherRoutineMode = t.launcherRoutineMode ?? null;
   app.sessionEffort = t.effort ?? "";
   app.draft = t.draft;
   // A session opened while its turn runs is running, and the snapshot is the
@@ -1255,8 +1258,10 @@ export function toolset(): Toolset {
   return app.sessionToolset ?? app.config?.toolset ?? "full";
 }
 
-/** Whether the toolset in force has the plan tools. */
+/** Whether the toolset in force has the plan tools. A routine's conversation
+    is offered none, since a plan waits on a person to approve it. */
 export function offersPlan(): boolean {
+  if (app.routineMode) return false;
   if (toolset() !== "custom") return toolset() === "full";
   const picked = app.sessionToolset ? app.sessionTools : (app.config?.tools ?? []);
   return picked.includes("write_plan");

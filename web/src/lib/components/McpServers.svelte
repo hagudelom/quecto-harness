@@ -274,6 +274,13 @@
     return (stored?.tools ?? []).map((t) => ({ name: t, description: stored?.descriptions[t] ?? "" }));
   });
 
+  // A server that runs once per project lists its tools for one of them, and
+  // a list that came back empty is not one that was never taken.
+  const listed = $derived.by(() => (probe?.ok && !!probe.tools) || !!stored?.listed);
+  const listedProject = $derived.by(() =>
+    probe?.ok && probe.tools ? (probe.listed_project ?? "") : (stored?.listed_project ?? ""),
+  );
+
   // Includes tools the draft names that the server has not listed.
   const rows = $derived.by(() => {
     const listed = new Set(tools.map((t) => t.name));
@@ -577,7 +584,12 @@
               </span>
             {/if}
           </div>
-          {#if rows.length === 0}
+          {#if listedProject}
+            <p class="break-all text-[12px] text-muted">Listed for {listedProject}</p>
+          {/if}
+          {#if rows.length === 0 && listed}
+            <p class="text-[12px] text-muted">This server lists no tools.</p>
+          {:else if rows.length === 0}
             <p class="text-[12px] text-muted">Press Test, or send a message, to list what this server offers.</p>
           {:else}
             <span class="text-[11.5px] text-muted">

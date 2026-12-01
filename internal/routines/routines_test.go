@@ -289,3 +289,51 @@ func TestANewZoneDropsAPendingStart(t *testing.T) {
 		t.Fatalf("started %d runs on the old zone", f.ran)
 	}
 }
+
+// A start taken off the schedule is on disk with the next run, so a harness
+// that stops before starting it starts it when it comes back. One that is late
+// by then and does not catch up is recorded as missed.
+func TestAStartLeftDueSurvivesARestart(t *testing.T) {
+	for _, catchUp := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "routines.json")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := friday
+		s.now = func() time.Time { return now }
+		r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatDaily, Time: "11:00", Enabled: true, CatchUp: catchUp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = r.Next.Add(time.Minute)
+		if due := s.moveOn(); len(due) != 1 {
+			t.Fatalf("due = %v", due)
+		}
+
+		// The harness stops here. The next one comes back an hour later.
+		again, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		later := now.Add(time.Hour)
+		again.now = func() time.Time { return later }
+		f := &fake{}
+		again.runDue(f)
+		got := again.List()[0]
+		if catchUp {
+			if f.ran != 1 || len(got.Runs) != 1 || got.Runs[0].Error != "" {
+				t.Errorf("catch up: ran %d, runs %+v", f.ran, got.Runs)
+			}
+		} else if f.ran != 0 || len(got.Runs) != 1 || got.Runs[0].Error == "" {
+			t.Errorf("no catch up: ran %d, runs %+v", f.ran, got.Runs)
+		}
+		if !got.Due.IsZero() {
+			t.Errorf("the start is still due: %v", got.Due)
+		}
+		again.runDue(f)
+		if catchUp && f.ran != 1 {
+			t.Errorf("the start ran %d times", f.ran)
+		}
+	}
+}

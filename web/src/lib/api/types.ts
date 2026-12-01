@@ -876,6 +876,9 @@ export interface Transcript {
   /** The permission mode of a conversation a routine started, used in place of
       the global one. */
   routineMode?: PermMode;
+  /** The lowest mode of the routine runs that launched this conversation,
+      which its tools never run above. */
+  launcherRoutineMode?: PermMode;
   /** The toolset the session was created with, which every turn of it is
       offered. */
   toolset: Toolset;
