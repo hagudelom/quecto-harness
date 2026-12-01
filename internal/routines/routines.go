@@ -19,6 +19,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
+	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
 const (
@@ -54,10 +55,13 @@ type Routine struct {
 	Enabled bool        `json:"enabled"`
 	CatchUp bool        `json:"catch_up"`
 	Next    time.Time   `json:"next"`
-	// Due is a start taken off the schedule that has not begun. It is on disk
-	// with the next run, so a harness that stops in between starts it when it
-	// comes back.
-	Due time.Time `json:"due,omitzero"`
+	// Due is a start taken off the schedule and not yet recorded, and
+	// DueSession the conversation it starts. Both are on disk with the next
+	// run, so a harness that stops in between takes the start up when it
+	// comes back, and one that stopped after starting it does not start it
+	// again.
+	Due        time.Time `json:"due,omitzero"`
+	DueSession string    `json:"due_session,omitempty"`
 	// Runs is newest first.
 	Runs []Run `json:"runs,omitempty"`
 }
@@ -69,9 +73,11 @@ type Run struct {
 	Error   string    `json:"error,omitempty"`
 }
 
-// Runner starts a conversation for a routine, and says whether one is busy.
+// Runner starts a conversation for a routine under the id given, and says
+// whether one is busy. A conversation already under that id is not started
+// again.
 type Runner interface {
-	RunPrompt(project, title, prompt string, mode config.Mode) (string, error)
+	RunPromptAs(id, project, title, prompt string, mode config.Mode) (string, error)
 	Running(session string) bool
 }
 
@@ -253,6 +259,7 @@ func (s *Store) Save(r Routine) (Routine, error) {
 	}
 	next := slices.Clone(s.list)
 	replan := false
+	r.Due, r.DueSession = time.Time{}, ""
 	if r.ID == "" {
 		b := make([]byte, 8)
 		rand.Read(b)
@@ -264,14 +271,14 @@ func (s *Store) Save(r Routine) (Routine, error) {
 			return r, ErrNotFound
 		}
 		old := next[i]
-		r.Runs, r.Due = old.Runs, old.Due
+		r.Runs, r.Due, r.DueSession = old.Runs, old.Due, old.DueSession
 		next[i] = r
 		// A pause, a new schedule or time zone, or catch up turned off for a
 		// start that is late drops it. Any other edit applies to it.
 		replan = !r.Enabled || r.Repeat != old.Repeat || r.Time != old.Time || r.Day != old.Day || r.Date != old.Date ||
 			r.Zone != old.Zone || (!r.CatchUp && s.pending[r.ID])
 		if replan {
-			next[i].Due = time.Time{}
+			next[i].Due, next[i].DueSession = time.Time{}, ""
 		}
 	}
 	if err := s.write(next); err != nil {
@@ -307,7 +314,7 @@ func (s *Store) RunNow(id string, runner Runner) (Run, error) {
 	if i < 0 {
 		return Run{}, ErrNotFound
 	}
-	return s.start(i, runner)
+	return s.start(i, runner, false)
 }
 
 // Watch runs what falls due until ctx ends.
@@ -348,7 +355,9 @@ func (s *Store) recover() []string {
 		r := s.list[i]
 		behind := now.Sub(r.Due) > late
 		if behind && !r.CatchUp {
-			if err := s.record(i, Run{At: now, Error: "Missed: the harness stopped before it started"}); err != nil {
+			if err := s.record(i, Run{At: now, Error: "Missed: the harness stopped before it started"}, true); err != nil {
+				// Taken up again on the next pass.
+				s.recovered = append(s.recovered, id)
 				fmt.Fprintln(os.Stderr, err)
 			}
 			continue
@@ -388,7 +397,7 @@ func (s *Store) moveOn() []string {
 		if r.CatchUp || now.Sub(r.Next) <= late {
 			due = append(due, r.ID)
 			behind[r.ID] = now.Sub(r.Next) > late
-			next[i].Due = r.Next
+			next[i].Due, next[i].DueSession = r.Next, store.NewID()
 		}
 	}
 	if changed {
@@ -413,7 +422,7 @@ func (s *Store) startDue(due []string, runner Runner) {
 		_, ok := s.pending[id]
 		if i := s.index(id); i >= 0 && ok {
 			delete(s.pending, id)
-			if _, err := s.start(i, runner); err != nil {
+			if _, err := s.start(i, runner, true); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
 		}
@@ -422,15 +431,21 @@ func (s *Store) startDue(due []string, runner Runner) {
 }
 
 // start runs the routine at i as it stands, unless the conversation it last
-// started is still going. The caller holds the lock through the launch, so an
-// edit lands before or after a run starts and a second start sees the first.
-func (s *Store) start(i int, runner Runner) (Run, error) {
+// started is still going. due says the run is the start taken off the
+// schedule, which it records; one started by hand leaves that start waiting.
+// The caller holds the lock through the launch, so an edit lands before or
+// after a run starts and a second start sees the first.
+func (s *Store) start(i int, runner Runner, due bool) (Run, error) {
 	r := s.list[i]
 	run := Run{At: s.now()}
+	id := store.NewID()
+	if due && r.DueSession != "" {
+		id = r.DueSession
+	}
 	if last := s.last[r.ID]; last != "" && runner.Running(last) {
 		run.Error = "Skipped: the last run is still going"
 	} else {
-		session, err := runner.RunPrompt(r.Project, r.Name, r.Prompt, r.Mode)
+		session, err := runner.RunPromptAs(id, r.Project, r.Name, r.Prompt, r.Mode)
 		run.Session = session
 		if session != "" {
 			s.last[r.ID] = session
@@ -439,14 +454,17 @@ func (s *Store) start(i int, runner Runner) (Run, error) {
 			run.Error = err.Error()
 		}
 	}
-	return run, s.record(i, run)
+	return run, s.record(i, run, due)
 }
 
-// record adds a run to the history of the routine at i, which ends any start
-// it had due. The caller holds the lock.
-func (s *Store) record(i int, run Run) error {
+// record adds a run to the history of the routine at i. due says it is the
+// start that was taken off the schedule, which it ends. The caller holds the
+// lock.
+func (s *Store) record(i int, run Run, due bool) error {
 	next := slices.Clone(s.list)
-	next[i].Due = time.Time{}
+	if due {
+		next[i].Due, next[i].DueSession = time.Time{}, ""
+	}
 	runs := append([]Run{run}, next[i].Runs...)
 	next[i].Runs = runs[:min(len(runs), maxRuns)]
 	return s.write(next)

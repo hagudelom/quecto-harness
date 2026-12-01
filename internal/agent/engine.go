@@ -357,6 +357,11 @@ func (e *Engine) writeSession(s *Session) {
 // created by the message that starts its first turn, and that turn reads the
 // model before it sends anything.
 func (e *Engine) Create(project string) (*Session, error) {
+	return e.createAs(store.NewID(), project)
+}
+
+// createAs is Create with the session's id chosen by the caller.
+func (e *Engine) createAs(id, project string) (*Session, error) {
 	if !e.cfg.HasProject(project) {
 		return nil, ErrNoProject
 	}
@@ -368,7 +373,7 @@ func (e *Engine) Create(project string) (*Session, error) {
 		return nil, err
 	}
 	cfg := e.cfg.Config()
-	s := newSession(store.NewID(), project, a.ID, a.Model, cfg.Toolset)
+	s := newSession(id, project, a.ID, a.Model, cfg.Toolset)
 	if cfg.Toolset == config.ToolsetCustom {
 		s.Tools = slices.Clone(cfg.Tools)
 	}

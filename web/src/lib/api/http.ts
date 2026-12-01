@@ -313,6 +313,7 @@ interface WireSnapshot {
 
 interface WireEvent {
   steers?: WireSteer[];
+  launcher?: string;
   type?: string;
   project?: string;
   seq?: number;
@@ -1354,6 +1355,17 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
           title: ev.title ?? "",
         },
       ];
+
+    case "routine_mode": {
+      const known = ["ask", "allowlist", "full"] as const;
+      return [
+        {
+          type: "routine_mode",
+          mode: known.find((m) => m === ev.mode),
+          launcher: known.find((m) => m === ev.launcher),
+        },
+      ];
+    }
 
     case "plan_draft": {
       const plan = toPlan(ev.plan);

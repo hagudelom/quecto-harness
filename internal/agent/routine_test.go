@@ -207,3 +207,31 @@ func TestARoutineReadsItsLauncherFromDisk(t *testing.T) {
 		t.Errorf("a run that launched itself runs in %q", got)
 	}
 }
+
+// Changing a routine's mode tells it and the live runs under it, so every
+// window draws the limit the backend applies.
+func TestARoutineModeChangeReachesItsRuns(t *testing.T) {
+	h := newHarness(t)
+	parent := h.session(t)
+	parent.mu.Lock()
+	parent.RoutineMode = config.ModeFull
+	parent.mu.Unlock()
+	child := newSession("sess_child00000000002", parent.Project, "local", "demo", config.ToolsetFull)
+	child.Parent, child.RoutineMode = parent.ID, config.ModeFull
+	h.engine.mu.Lock()
+	h.engine.setLive(child)
+	h.engine.mu.Unlock()
+
+	if err := h.engine.SetRoutineMode(parent.ID, config.ModeAsk); err != nil {
+		t.Fatal(err)
+	}
+	got := h.rec.ofType("routine_mode")
+	if len(got) != 2 {
+		t.Fatalf("routine_mode events = %d, want one for each conversation", len(got))
+	}
+	for _, e := range got {
+		if e.Fields["mode"] == "full" && e.Fields["launcher"] != "ask" {
+			t.Errorf("the run was told %v", e.Fields)
+		}
+	}
+}

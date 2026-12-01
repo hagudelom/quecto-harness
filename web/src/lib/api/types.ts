@@ -440,6 +440,9 @@ export type HarnessEvent =
   /** The session's mode changed. kickoff marks the switch an approved plan
       made, which also starts the work. */
   | { type: "mode"; mode: WorkMode; kickoff: boolean; seq: number; title: string }
+  /** The routine modes the session runs under changed: its own and the
+      lowest of the runs that launched it. */
+  | { type: "routine_mode"; mode?: PermMode; launcher?: PermMode }
   /** Plan mode wrote sections of the draft. It carries the whole draft. */
   | { type: "plan_draft"; plan: Plan }
   /** A line the harness writes into the transcript, such as a model change. */

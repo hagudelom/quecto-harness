@@ -1,6 +1,7 @@
 package routines
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -14,12 +15,21 @@ type fake struct {
 	busy  bool
 	names []string
 	modes []config.Mode
+	// started are the conversations begun, which survive a harness restart.
+	started map[string]bool
 }
 
-func (f *fake) RunPrompt(_, name, _ string, mode config.Mode) (string, error) {
+func (f *fake) RunPromptAs(id, _, name, _ string, mode config.Mode) (string, error) {
+	if f.started[id] {
+		return id, nil
+	}
+	if f.started == nil {
+		f.started = map[string]bool{}
+	}
+	f.started[id] = true
 	f.ran++
 	f.names, f.modes = append(f.names, name), append(f.modes, mode)
-	return "s", nil
+	return id, nil
 }
 func (f *fake) Running(string) bool { return f.busy }
 
@@ -335,5 +345,114 @@ func TestAStartLeftDueSurvivesARestart(t *testing.T) {
 		if catchUp && f.ran != 1 {
 			t.Errorf("the start ran %d times", f.ran)
 		}
+	}
+}
+
+// A start that began before the harness stopped, and was not yet recorded, is
+// recorded when the harness comes back rather than started a second time.
+func TestAStartThatBeganIsNotRepeated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routines.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := friday
+	s.now = func() time.Time { return now }
+	r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatOnce, Date: "2026-12-04", Time: "11:00", Enabled: true, CatchUp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = r.Next.Add(time.Minute)
+	if due := s.moveOn(); len(due) != 1 {
+		t.Fatalf("due = %v", due)
+	}
+	// The conversation starts, and the harness stops before recording it.
+	f := &fake{}
+	waiting := s.List()[0]
+	if _, err := f.RunPromptAs(waiting.DueSession, waiting.Project, waiting.Name, waiting.Prompt, waiting.Mode); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.now = func() time.Time { return now }
+	again.runDue(f)
+	got := again.List()[0]
+	if f.ran != 1 || len(got.Runs) != 1 || got.Runs[0].Session != waiting.DueSession {
+		t.Errorf("ran %d, runs %+v, want the one conversation recorded", f.ran, got.Runs)
+	}
+}
+
+// A run started by hand leaves the start the schedule took waiting.
+func TestRunNowLeavesTheDueStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routines.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := friday
+	s.now = func() time.Time { return now }
+	r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatDaily, Time: "11:00", Enabled: true, CatchUp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = r.Next.Add(time.Minute)
+	due := s.moveOn()
+	f := &fake{}
+	if _, err := s.RunNow(r.ID, f); err != nil {
+		t.Fatal(err)
+	}
+	if s.List()[0].Due.IsZero() {
+		t.Fatal("run now ended the start the schedule took")
+	}
+	s.startDue(due, f)
+	if got := s.List()[0]; f.ran != 2 || !got.Due.IsZero() {
+		t.Errorf("ran %d, due %v", f.ran, got.Due)
+	}
+}
+
+// A missed start whose record cannot be written is tried again on the next
+// pass.
+func TestAMissedStartIsRecordedOnceTheFileCanBeWritten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "routines.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := friday
+	s.now = func() time.Time { return now }
+	r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatDaily, Time: "11:00", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = r.Next.Add(time.Minute)
+	s.moveOn()
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Hour)
+	again.now = func() time.Time { return later }
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	f := &fake{}
+	again.runDue(f)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.List()[0]; len(got.Runs) != 0 {
+		t.Fatalf("runs = %+v before the file could be written", got.Runs)
+	}
+	again.runDue(f)
+	if got := again.List()[0]; f.ran != 0 || len(got.Runs) != 1 || got.Runs[0].Error == "" || !got.Due.IsZero() {
+		t.Errorf("ran %d, runs %+v, due %v", f.ran, got.Runs, got.Due)
 	}
 }

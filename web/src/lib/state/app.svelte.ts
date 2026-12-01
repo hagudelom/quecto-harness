@@ -1720,6 +1720,12 @@ function onEvent(event: HarnessEvent): void {
     return;
   }
 
+  if (event.type === "routine_mode") {
+    if (app.routineMode !== null) app.routineMode = event.mode ?? null;
+    app.launcherRoutineMode = event.launcher ?? null;
+    return;
+  }
+
   // An approved plan starts its execution in the same turn, and the message
   // that starts it is drawn as the divider.
   if (event.type === "mode") {

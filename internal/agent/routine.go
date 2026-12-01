@@ -20,7 +20,18 @@ func (e *Engine) SetRoutines(r *routines.Store) { e.routines = r }
 
 // RunPrompt starts a conversation for a routine, which works in mode.
 func (e *Engine) RunPrompt(project, title, prompt string, mode config.Mode) (string, error) {
-	s, err := e.Create(project)
+	return e.RunPromptAs(store.NewID(), project, title, prompt, mode)
+}
+
+// RunPromptAs is RunPrompt under an id chosen ahead. A conversation already
+// under that id was started by an earlier attempt, and is not started again.
+func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode) (string, error) {
+	if _, err := e.Get(id); err == nil {
+		return id, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return "", err
+	}
+	s, err := e.createAs(id, project)
 	if err != nil {
 		return "", err
 	}
@@ -52,7 +63,48 @@ func (e *Engine) SetRoutineMode(id string, mode config.Mode) error {
 	s.RoutineMode = mode
 	s.mu.Unlock()
 	e.save(s)
+	e.publishRoutineModes(s.ID)
 	return nil
+}
+
+// publishRoutineModes tells a conversation and the live runs under it the
+// routine modes they now run under, so every window draws the same limit.
+func (e *Engine) publishRoutineModes(root string) {
+	e.mu.Lock()
+	live := make([]*Session, 0, len(e.live))
+	for _, s := range e.live {
+		live = append(live, s)
+	}
+	e.mu.Unlock()
+	for _, s := range live {
+		if !e.launchedBy(s, root) {
+			continue
+		}
+		s.mu.Lock()
+		own := s.RoutineMode
+		s.mu.Unlock()
+		e.publish(s.ID, ev("routine_mode", map[string]any{
+			"mode": string(own), "launcher": string(e.LauncherRoutineMode(s.ID)),
+		}))
+	}
+}
+
+// launchedBy reports whether s is root or one of the live runs under it.
+func (e *Engine) launchedBy(s *Session, root string) bool {
+	seen := map[string]bool{}
+	for cur := s; cur != nil && !seen[cur.ID]; {
+		if cur.ID == root {
+			return true
+		}
+		seen[cur.ID] = true
+		cur.mu.Lock()
+		parent := cur.Parent
+		cur.mu.Unlock()
+		e.mu.Lock()
+		cur = e.live[parent]
+		e.mu.Unlock()
+	}
+	return false
 }
 
 // Running reports whether a conversation has a turn under way.
