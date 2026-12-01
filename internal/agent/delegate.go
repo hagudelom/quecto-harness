@@ -35,6 +35,8 @@ type brief struct {
 	offer    tools.Offer
 	agents   []prompts.AgentBrief
 	launcher string
+	// caller is the agent the turn runs on, as the offer read it.
+	caller config.Agent
 	// subagentWait is what a call that does not say whether it waits does.
 	subagentWait bool
 	// routine is a turn a routine runs.
@@ -113,12 +115,13 @@ func readRules(project string) (content, name, note string) {
 // outside the lock, like the image bytes a message carries.
 func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) brief {
 	s.mu.Lock()
-	parent, mine, mode, project, set := s.Parent, s.AgentID, s.Mode, s.Project, s.Toolset
+	parent, mine, mode, project, set, custom := s.Parent, s.AgentID, s.Mode, s.Project, s.Toolset, s.Tools
 	scratch, leftIn, carried := s.Scratch, s.LeftIn, s.Carried
+	routine := s.RoutineMode != ""
 	s.mu.Unlock()
 	rules, rulesName, note := readRules(project)
 	e.showNote(s, &s.rulesNote, note)
-	b := brief{rules: rules, rulesName: rulesName, scratch: scratch, subagentWait: cfg.SubagentWait, routine: s.routine != nil}
+	b := brief{rules: rules, rulesName: rulesName, scratch: scratch, subagentWait: cfg.SubagentWait, routine: routine}
 	if scratch {
 		b.recent = e.recentProjects(cfg)
 	}
@@ -128,7 +131,11 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 			b.moved.To = project
 		}
 	}
-	b.offer = tools.Offer{Set: set, Mode: mode, Ask: parent == "", Schedule: parent == "" && s.routine == nil, Message: s.routine == nil, Routine: s.routine != nil, FixedProject: s.routine != nil, Search: cfg.Search.Enabled(), MCPConfigured: cfg.MCPConfigured}
+	// A routine runs with nobody to answer, so it asks nobody, schedules
+	// nothing and keeps to its project.
+	b.offer = tools.Offer{Set: set, Custom: custom, Mode: mode, Ask: parent == "" && !routine,
+		Schedule: parent == "" && !routine, Message: !routine, Routine: routine, FixedProject: routine,
+		Search: cfg.Search.Enabled(), MCPConfigured: cfg.MCPConfigured}
 	if parent != "" {
 		// A subagent hands work to nobody and asks nobody, but it still
 		// searches: research delegated down is what web_search is for.
@@ -136,6 +143,7 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 		return b
 	}
 	me, _ := cfg.AgentByID(mine)
+	b.caller = me
 	// What is named is what the caller may hand work to, so a list that names
 	// nothing offers the tool at all, the way a roster with no enabled agents
 	// did.
@@ -186,7 +194,7 @@ func (e *Engine) planSlots(s *Session) int {
 // out is said once in the transcript, the way a rules file that cannot be read
 // is, and said again only when the reason changes.
 func (e *Engine) mcpTools(ctx context.Context, s *Session, project string, set config.Toolset) []mcp.Offered {
-	if e.mcp == nil || !tools.InSet(set, mcp.WirePrefix) {
+	if e.mcp == nil || !tools.InSet(set, nil, mcp.WirePrefix) {
 		return nil
 	}
 	offered, notes := e.mcp.Tools(ctx, project)
@@ -310,7 +318,7 @@ func (e *Engine) runAgent(ctx context.Context, s *Session, call llm.ToolCall) (t
 	}
 	// A routine holds its project until every child ends, so its calls wait
 	// unless they say otherwise.
-	if waits(call, e.cfg.Config().SubagentWait || s.routine != nil) {
+	if waits(call, e.cfg.Config().SubagentWait || s.inRoutine()) {
 		return e.awaitAgent(ctx, call, e.launch(s, call))
 	}
 	child, target, err := e.startAgent(s, call, nil)
@@ -331,12 +339,40 @@ func (e *Engine) runAgent(ctx context.Context, s *Session, call llm.ToolCall) (t
 	}, nil
 }
 
+// full says an agent has no slot left for another run.
+func full(a config.Agent) error {
+	return fmt.Errorf("subagent: %s runs up to %d at a time and that many are working now: wait for one to finish, or pick another agent",
+		a.Name, a.Concurrency)
+}
+
+// refuse answers a subagent call this turn did not send, from the agent and
+// config that built the offer, so a change since takes effect from the next
+// turn. A call the turn did send returns nil and goes on to the tool.
+func (b brief) refuse(turn config.Config, call llm.ToolCall) error {
+	if call.Function.Name != "subagent" || b.offer.Agents {
+		return nil
+	}
+	if b.launcher != "" {
+		return errors.New("subagent: a subagent hands work to nobody: do the task yourself")
+	}
+	var args struct {
+		Agent string `json:"agent"`
+	}
+	json.Unmarshal([]byte(call.Function.Arguments), &args)
+	target, err := findAgent(turn, b.caller, args.Agent)
+	if err != nil {
+		return err
+	}
+	// handOff left out an agent it found only when it had no slot left.
+	return full(target)
+}
+
 // prelaunch starts every waiting subagent call in the run that begins at i,
 // so calls made together in one reply work at the same time. Each call then
 // waits on its own launch when the loop reaches it.
 func (e *Engine) prelaunch(s *Session, calls []llm.ToolCall, i int) {
 	// A routine joins each child before it releases the project reservation.
-	if s.routine != nil {
+	if s.inRoutine() {
 		return
 	}
 	byDefault := e.cfg.Config().SubagentWait
@@ -383,7 +419,7 @@ func (e *Engine) awaitAgent(ctx context.Context, call llm.ToolCall, l *launch) (
 	case text := <-l.done:
 		return tools.Result{Output: prompts.SubagentResult(l.agent, text), Meta: meta}, nil
 	case <-ctx.Done():
-		if l.child.routine != nil {
+		if l.child.RoutineMode != "" {
 			_, _ = e.Stop(l.child.ID)
 			<-l.done
 		}
@@ -396,7 +432,7 @@ func (e *Engine) awaitAgent(ctx context.Context, call llm.ToolCall, l *launch) (
 // the launcher getting it as a message; it is set before the turn starts, so
 // a turn that ends at once still finds it.
 func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (*Session, config.Agent, error) {
-	if s.routine != nil && (waiter == nil || s.Parent != "") {
+	if s.inRoutine() && (waiter == nil || s.Parent != "") {
 		return nil, config.Agent{}, errors.New("Routine delegation must wait for the child to finish")
 	}
 	var args struct {
@@ -438,25 +474,26 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	// it counts is requests to one model server. This session is one of them,
 	// so an agent that runs one at a time cannot take work from itself.
 	if live := e.busy(target.ID); target.Concurrency > 0 && live >= target.Concurrency {
-		return nil, config.Agent{}, fmt.Errorf("subagent: %s runs up to %d at a time and that many are working now: wait for one to finish, or pick another agent",
-			target.Name, target.Concurrency)
+		return nil, config.Agent{}, full(target)
 	}
 
 	// A subagent keeps its launcher's toolset, so it is never sent a tool the
 	// launcher was not.
 	child := newSession(store.NewID(), project, target.ID, target.Model, s.Toolset)
-	child.Parent = s.ID
-	child.routine = s.routine
+	child.Parent, child.Tools = s.ID, s.Tools
 	// A run in a folder made for its launcher works under the same rules,
 	// and the folder stays its launcher's to remove.
 	child.Scratch = scratch
 	// A subagent works in the mode of the session that launched it, so a
 	// planner's researcher changes no files either.
 	child.Mode = mode
+	s.mu.Lock()
+	child.RoutineMode = s.RoutineMode
+	s.mu.Unlock()
 	child.Title = title
 	child.Named = true
 	child.waiter = waiter
-	if child.routine != nil {
+	if child.RoutineMode != "" {
 		if err := e.store.Save(child.doc()); err != nil {
 			return nil, config.Agent{}, err
 		}
@@ -464,7 +501,7 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	e.mu.Lock()
 	e.setLive(child)
 	e.mu.Unlock()
-	if child.routine == nil {
+	if child.RoutineMode == "" {
 		e.save(child)
 	}
 
@@ -481,7 +518,7 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 // the same path a typed message takes, so it joins a turn that is running and
 // starts one that is not.
 func (e *Engine) sendMessage(s *Session, call llm.ToolCall) (tools.Result, error) {
-	if s.routine != nil {
+	if s.inRoutine() {
 		return tools.Result{}, errors.New("Routine agents return their result to the waiting parent")
 	}
 	var args struct {

@@ -34,7 +34,8 @@ const (
 )
 
 type Server struct {
-	calendar *routines.Manager
+	routines *routines.Store
+
 	cfg      *config.Store
 	store    *store.Sessions
 	files    *store.Files
@@ -54,6 +55,10 @@ type Server struct {
 	mu           sync.Mutex
 	probes       map[string]*probe
 	picked       []string
+
+	// savingMCP holds a save of the MCP servers until the running servers
+	// have it, so two saves reach them in the order they were written.
+	savingMCP sync.Mutex
 }
 
 // probe is what one address last said about itself and what it holds. Keyed by
@@ -106,10 +111,6 @@ func (s *Server) probeFor(a config.Agent) *probe {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	if s.calendar != nil {
-		s.routineRoutes(mux)
-	}
-
 	mux.HandleFunc("GET /api/state", s.getState)
 	mux.HandleFunc("GET /api/storage", s.getStorage)
 	mux.HandleFunc("GET /api/models", s.getModels)
@@ -151,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/sessions/{id}/mode", s.putMode)
 	mux.HandleFunc("PUT /api/sessions/{id}/effort", s.putEffort)
 	mux.HandleFunc("POST /api/sessions/{id}/agent", s.postSessionAgent)
+	mux.HandleFunc("PUT /api/sessions/{id}/permissions", s.putPermissions)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 	mux.HandleFunc("POST /api/sessions/{id}/message", s.postMessage)
 	mux.HandleFunc("POST /api/sessions/{id}/resend", s.postResend)
@@ -170,6 +172,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/questions/{id}", s.postQuestion)
 	mux.HandleFunc("GET /api/tools", s.getTools)
 	mux.HandleFunc("GET /api/memory", s.getMemory)
+	mux.HandleFunc("GET /api/routines", s.getRoutines)
+	mux.HandleFunc("POST /api/routines", s.saveRoutine)
+	mux.HandleFunc("PUT /api/routines/{id}", s.saveRoutine)
+	mux.HandleFunc("DELETE /api/routines/{id}", s.deleteRoutine)
+	mux.HandleFunc("POST /api/routines/{id}/run", s.runRoutine)
 	mux.HandleFunc("PUT /api/memory", s.putMemory)
 	mux.HandleFunc("PUT /api/config", s.putConfig)
 	mux.HandleFunc("PUT /api/search", s.putSearch)

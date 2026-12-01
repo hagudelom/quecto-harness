@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -79,6 +80,34 @@ func TestManagerLazyStartAndCache(t *testing.T) {
 	}
 	if _, err := m.Call(ctx, "/p", "nope", "echo", nil, time.Minute); err == nil {
 		t.Fatal("called a server that is not configured")
+	}
+}
+
+// A disabled tool is listed but not offered.
+func TestManagerDisabledTools(t *testing.T) {
+	s := fakeServer("fake")
+	s.Disabled = []string{"image", "slow"}
+	m := newTestManager(t, s)
+	offered, _ := m.Tools(context.Background(), "")
+	if got := wires(offered); got != "mcp__fake__echo,mcp__fake__noschema" {
+		t.Fatalf("offered = %s", got)
+	}
+	if st := stateOf(m, "fake"); len(st.Tools) != 4 {
+		t.Fatalf("listed = %v", st.Tools)
+	}
+	s.Disabled = nil
+	m.Configure([]Server{s})
+	if st := stateOf(m, "fake"); st.State != StateRunning {
+		t.Fatalf("a changed choice restarted the server: %+v", st)
+	}
+	if offered, _ = m.Tools(context.Background(), ""); len(offered) != 4 {
+		t.Fatalf("offered again = %s", wires(offered))
+	}
+	// A turn that was offered echo before it was switched off cannot call it.
+	s.Disabled = []string{"echo"}
+	m.Configure([]Server{s})
+	if _, err := m.Call(context.Background(), "", "fake", "echo", nil, time.Minute); err == nil || !strings.Contains(err.Error(), "turned off") {
+		t.Fatalf("a switched off tool answered %v", err)
 	}
 }
 
@@ -318,41 +347,6 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition never held")
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// A server offers only its enabled tools when it names them, and never a
-// disabled one; the status still lists every tool it has.
-func TestManagerOffersTheChosenTools(t *testing.T) {
-	only := fakeServer("only")
-	only.EnabledTools = []string{"echo", "slow"}
-	only.DisabledTools = []string{"slow"}
-	none := fakeServer("none")
-	none.EnabledTools = []string{}
-	m := newTestManager(t, only, none)
-	offered, _ := m.Tools(context.Background(), "")
-	if got := wires(offered); got != "mcp__only__echo" {
-		t.Errorf("offered = %s, want only echo", got)
-	}
-	if st := stateOf(m, "only"); len(st.Tools) != 4 {
-		t.Errorf("status tools = %v, want all four", st.Tools)
-	}
-}
-
-// A server whose enabled list is empty offers nothing, so building the offer
-// does not start it.
-func TestManagerDoesNotStartAServerThatOffersNothing(t *testing.T) {
-	none := fakeServer("none")
-	none.EnabledTools = []string{}
-	m := newTestManager(t, none)
-	if offered, notes := m.Tools(context.Background(), ""); len(offered) != 0 || len(notes) != 0 {
-		t.Fatalf("offered = %s, notes = %q", wires(offered), notes)
-	}
-	m.mu.Lock()
-	started := len(m.inst)
-	m.mu.Unlock()
-	if st := stateOf(m, "none"); started != 0 || st.State != StateIdle || st.Running != 0 {
-		t.Errorf("%d instances, status %+v, want nothing started", started, st)
 	}
 }
 
@@ -1211,7 +1205,7 @@ func TestSharedCatalogMigrationUsesTheLatestListing(t *testing.T) {
 func TestIncompleteToolListKeepsTheLastCatalog(t *testing.T) {
 	h, srv := newHTTPFake(t)
 	s := httpServer(srv)
-	s.EnabledTools = []string{"echo"}
+	s.Disabled = []string{"bad_schema", "image", "noschema", "slow"}
 	m := newTestManager(t, s)
 	ctx := context.Background()
 	if got, _ := m.Tools(ctx, ""); wires(got) != "mcp__remote__echo" {
@@ -1285,5 +1279,35 @@ func TestToolVersionSurvivesUnavailableCacheKey(t *testing.T) {
 	srv.Env["MCP_FAKE"] = "replacement"
 	if version(srv) == first {
 		t.Fatal("new destination kept the old version")
+	}
+}
+
+// A tool switched off while its server starts is refused once the server is up.
+func TestManagerRefusesAToolSwitchedOffDuringStart(t *testing.T) {
+	h, srv := newHTTPFake(t)
+	held, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	route := h.fake.emit
+	h.fake.emit = func(m message) {
+		once.Do(func() {
+			close(held)
+			<-gate
+		})
+		route(m)
+	}
+	s := Server{Name: "fake", Enabled: true, Transport: TransportHTTP, URL: srv.URL,
+		Headers: map[string]string{"X-Key": "secret"}}
+	m := newTestManager(t, s)
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Call(context.Background(), "", "fake", "echo", json.RawMessage(`{}`), time.Minute)
+		done <- err
+	}()
+	<-held
+	s.Disabled = []string{"echo"}
+	m.Configure([]Server{s})
+	close(gate)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "turned off") {
+		t.Fatalf("a tool switched off during the start answered %v", err)
 	}
 }

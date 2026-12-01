@@ -26,6 +26,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/mcp"
 	"github.com/jesdga95/quecto-harness/internal/perms"
+	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/search"
 	"github.com/jesdga95/quecto-harness/internal/server"
 	"github.com/jesdga95/quecto-harness/internal/service"
@@ -189,6 +190,14 @@ func serve(argv []string) error {
 	go engine.Sweep(ctx)
 	srv := server.New(cfg, sessions, blobs, pastes, engine, broker, pool, searches, hub, token, listen, version)
 
+	schedule, err := routines.Open(p.Routines)
+	if err != nil {
+		return err
+	}
+	engine.SetRoutines(schedule)
+	srv.SetRoutines(schedule)
+	go schedule.Watch(ctx, engine)
+
 	go srv.Detect(ctx)
 
 	url := "http://" + displayHost(listen) + "/?token=" + token
@@ -202,8 +211,6 @@ func serve(argv []string) error {
 		}
 	}
 
-	stopCalendar := srv.StartRoutines(ctx)
-	defer stopCalendar()
 	httpSrv := &http.Server{Handler: srv.Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
@@ -217,7 +224,6 @@ func serve(argv []string) error {
 	}
 
 	stop()
-	stopCalendar()
 	broker.CancelAll()
 	engine.Wait(3 * time.Second)
 	servers.Close()

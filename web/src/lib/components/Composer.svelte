@@ -18,7 +18,6 @@
   import {
     app,
     decide,
-    answer,
     openPermissions,
     pasteFile,
     blockingPermission,
@@ -31,7 +30,7 @@
     send,
     stop,
     answerNow,
-    toolset,
+    offersPlan,
     cancelSteerEdit,
     saveSteerEdit,
   } from "../state/app.svelte";
@@ -123,7 +122,7 @@
     const el = field;
     if (!el) return;
     const line = parseFloat(getComputedStyle(el).lineHeight) || 20;
-    const pad = el.offsetHeight - el.clientHeight + 8;
+    const pad = el.offsetHeight - el.clientHeight + 12;
     el.style.height = "auto";
     el.style.height = Math.min(el.scrollHeight, Math.round(line * maxLines + pad)) + "px";
   }
@@ -178,17 +177,6 @@
     if (event.key !== "Enter" && event.key !== "Escape") return;
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
     if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (question?.proposal && cards.length === 0) {
-      if (overlayOpen() || !box?.getClientRects().length) return;
-      const target = event.target;
-      if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]")) return;
-      if (event.key === "Enter" && target instanceof Element && target.closest("button, a, summary")) return;
-      if (event.key === "Enter" && question.proposal.schedule.startsWith("@once") &&
-          (question.proposal.expired || Date.parse(question.proposal.next) <= Date.now())) return;
-      event.preventDefault();
-      void answer(question, { options: [event.key === "Enter" ? 0 : 1], text: "" });
-      return;
-    }
     if (cards.length === 0 || overlayOpen() || !dock || dock.getClientRects().length === 0) return;
     const target = event.target;
     if (target instanceof Element && target.closest("input, textarea, select, button, a, [contenteditable]")) {
@@ -215,7 +203,7 @@
   const asking = $derived(pendingQuestion() !== undefined);
   const question = $derived.by(() => {
     const item = pendingQuestion();
-    return item?.kind === "tool" && (item.name === "ask_user_question" || item.proposal) ? item : undefined;
+    return item?.kind === "tool" && item.name === "ask_user_question" ? item : undefined;
   });
   // Quotes left when a question card closes are answered next.
   let questionSession: string | undefined;
@@ -374,10 +362,13 @@
   // Enter sends, Shift and Enter makes a line. While the file list is open,
   // the arrows move through it and Enter or Tab takes the one marked.
   function onkeydown(event: KeyboardEvent) {
+    // A key that confirms a character an input method is composing is the
+    // input method's.
+    if (event.isComposing) return;
     // Shift and Tab moves between planning and carrying out, where the
     // toolset offers the plan tools.
     if (event.key === "Tab" && event.shiftKey) {
-      if (toolset() === "full") {
+      if (offersPlan()) {
         event.preventDefault();
         void setWorkMode(app.workMode === "plan" ? "execute" : "plan");
       }
@@ -429,11 +420,16 @@
 <svelte:window onkeydown={onpagekey} />
 
 <div class="w-full">
-  {#if cards.length > 0}
+  {#if cards.length > 0 || question}
     <div class="perm-dock" bind:this={dock}>
       {#each cards as card, i (card.id)}
         <PermissionCard item={card} keys={i === 0} />
       {/each}
+      {#if question}
+        <div class="card question-card px-4 py-3">
+          <QuestionCard item={question} />
+        </div>
+      {/if}
     </div>
   {/if}
   <QueueCard />
@@ -445,16 +441,13 @@
     <!-- The model's todo list is the top of the same box while it has one. -->
     <PlanPanel />
     {#if app.editing}
-      <div class="edit-badge">
+      <div class="edit-badge px-2.5 pt-1.5">
         <b>Editing queued message</b>
         <button onclick={cancelSteerEdit}><X size={11} />Cancel</button>
       </div>
     {/if}
-    {#if question}
-      <QuestionCard item={question} />
-    {:else}
       {#if files.length > 0}
-        <div class="tiles mb-3">
+        <div class="tiles mb-2 px-2.5 pt-1.5">
           {#each files as path (path)}
             <AttachmentTile
               {path}
@@ -469,7 +462,7 @@
       {/if}
 
       {#if quoted.items.length > 0}
-        <div class="quotes mb-3">
+        <div class="quotes mb-2 px-2.5 pt-1.5">
           {#each quoted.items as q, i (i)}
             <div class="quote">
               <div class="quote-body">
@@ -484,7 +477,7 @@
         </div>
       {/if}
 
-      <div class="relative">
+      <div class="relative px-2.5 pt-1.5">
       {#if mention && hits.length > 0}
         <div
           bind:this={mentionList}
@@ -533,14 +526,14 @@
       ></textarea>
       </div>
 
-      <div class="mt-3 flex items-center gap-1.5">
+      <div class="mt-2.5 flex items-center gap-1.5">
         <AddMenu up onattach={attach} canAttach={!disabled && files.length < maxFiles} />
-        {#if toolset() === "full"}
+        {#if offersPlan()}
           <ModeChip />
         {/if}
         <PermissionChip />
 
-        <div class="ml-auto flex items-center gap-2">
+        <div class="ml-auto flex items-center gap-1.5">
           <AgentChip />
           <!-- Stop keeps its place while a turn runs, and a message typed
                against that turn is sent from the button beside it. -->
@@ -571,6 +564,5 @@
           {/if}
         </div>
       </div>
-    {/if}
   </div>
 </div>

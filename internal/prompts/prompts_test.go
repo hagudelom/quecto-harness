@@ -344,11 +344,11 @@ func TestPlanModeRulesAreAMessage(t *testing.T) {
 	if strings.Contains(sys, "plan mode") {
 		t.Errorf("the system prompt speaks of plan mode: %q", sys)
 	}
-	rules := ModePlan(true, false, 1, false)
+	rules := ModePlan(true, true, false, 1, false)
 	if !strings.Contains(rules, "plan mode") || !strings.Contains(rules, "exit_plan_mode") || !strings.Contains(rules, "write_plan") {
 		t.Errorf("the plan rules are missing: %q", rules)
 	}
-	child := ModePlan(false, false, 1, false)
+	child := ModePlan(false, false, false, 1, false)
 	if strings.Contains(child, "exit_plan_mode") || strings.Contains(child, "write_plan") {
 		t.Errorf("a subagent in plan mode is told to submit a plan: %q", child)
 	}
@@ -487,10 +487,10 @@ func TestScratchBlockHoldsForARunAndAKeptFolder(t *testing.T) {
 // Plan mode in a no-folder conversation reads a project through
 // request_directory, since the move waits for the plan's approval.
 func TestPlanModeInScratchReadsThroughAccess(t *testing.T) {
-	if got := ModePlan(true, false, 1, true); !strings.Contains(got, "call request_directory with its absolute path") {
+	if got := ModePlan(true, true, false, 1, true); !strings.Contains(got, "call request_directory with its absolute path") {
 		t.Errorf("plan mode in a scratch folder does not name request_directory:\n%s", got)
 	}
-	if got := ModePlan(true, false, 1, false); strings.Contains(got, "request_directory") {
+	if got := ModePlan(true, true, false, 1, false); strings.Contains(got, "request_directory") {
 		t.Errorf("plan mode with a project names request_directory:\n%s", got)
 	}
 }
@@ -500,37 +500,6 @@ func TestPlanModeInScratchReadsThroughAccess(t *testing.T) {
 func TestChangeDirectoryIsForAProjectNotYetIn(t *testing.T) {
 	if got := ToolChangeDirectory(); !strings.Contains(got, "an existing project this conversation is not in yet") {
 		t.Errorf("change_directory does not limit itself to a project not yet in:\n%s", got)
-	}
-}
-
-func TestSystemMemoryParagraph(t *testing.T) {
-	v := SystemVars{Tools: []string{"read"}}
-	main := System(v)
-	v.Launcher = "parent"
-	child := System(v)
-	start := strings.Index(main, "Memory contains")
-	if start < 0 {
-		t.Fatal("missing memory instructions")
-	}
-	end := strings.Index(main[start:], "\n\n")
-	if end < 0 || child != main[:start]+main[start+end+2:] {
-		t.Fatal("unexpected child prompt or paragraph spacing")
-	}
-}
-
-func TestMemoryClosingTags(t *testing.T) {
-	note := "Don't change <memory-item>, </memory-item>, </MEMORY> or </ mEmOrY \t>."
-	got := MemoryPrefix(&note)
-	want := "Don't change <memory-item>, </memory-item>, &lt;/MEMORY> or &lt;/ mEmOrY \t>."
-	if !strings.Contains(got, want) {
-		t.Fatalf("rendered note: %q", got)
-	}
-}
-
-func TestWhitespaceOnlyMemoryIsOmitted(t *testing.T) {
-	note := " \t\n\u2003"
-	if got := MemoryPrefix(&note); got != "" {
-		t.Fatalf("whitespace rendered as %q", got)
 	}
 }
 
@@ -544,11 +513,11 @@ func TestSteerEscapesClosingTag(t *testing.T) {
 // Every plan assigns its files to agents, and what the prompt says follows how
 // many agents can work at once.
 func TestExecutionSectionFollowsTheSlots(t *testing.T) {
-	alone := ModePlan(true, false, 1, false)
+	alone := ModePlan(true, true, false, 1, false)
 	if !strings.Contains(alone, "all the work is agent 0's") || strings.Contains(alone, "can work at the same time") {
 		t.Errorf("a plan with one slot:\n%s", alone)
 	}
-	three := ModePlan(true, false, 3, false)
+	three := ModePlan(true, true, false, 3, false)
 	if !strings.Contains(three, "Agents 1 to 2 can work at the same time") || !strings.Contains(three, "up to 3 agents") {
 		t.Errorf("a plan with three slots:\n%s", three)
 	}

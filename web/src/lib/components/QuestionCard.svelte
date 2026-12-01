@@ -5,38 +5,13 @@
   import X from "phosphor-svelte/lib/XIcon";
   import { quoted, removeQuote, takeQuotes } from "../state/quotes.svelte";
   import { withQuotes } from "../quote";
-  import { answer, app, stop } from "../state/app.svelte";
-  import { missedRunLabels, differentZone, onScheduleElapsed, readSchedule, zoneSuffix } from "../routineSchedule";
-  import RoutineFacts from "./RoutineFacts.svelte";
-  import { fileName } from "../format";
-  import { routines, runTime, runTimeTitle } from "../state/routines.svelte";
+  import { answer, app } from "../state/app.svelte";
   import { asked } from "../question";
 
-  // The body of the composer while a call waits on the reader. The field
-  // becomes the typed answer and the transcript keeps only the call's row.
+  // The body of the card a question waits in. The transcript keeps only the
+  // call's row.
   let { item }: { item: Extract<TranscriptItem, { kind: "tool" }> } = $props();
 
-  let expanded = $state(false);
-  const proposal = $derived(item.proposal);
-  let elapsed = $state(false);
-  let replacement = $state("");
-  const askId = $derived(item.askId);
-  $effect(() => {
-    if (askId) replacement = "";
-  });
-  $effect(() => {
-    const pending = proposal;
-    elapsed = !!pending?.expired;
-    if (pending?.schedule.startsWith("@once") && !pending.expired) {
-      return onScheduleElapsed(pending.next, () => elapsed = true);
-    }
-  });
-  const different = $derived(proposal && differentZone(routines.zone, routines.browserZone));
-  const rule = $derived(proposal ? readSchedule(proposal.schedule, proposal.next) : undefined);
-  const foreignRule = $derived(proposal && differentZone(proposal.zone, routines.browserZone));
-  const scheduleLabel = $derived(foreignRule && rule?.frequency ? rule.frequency : rule?.label ?? "");
-  const displayZone = $derived(proposal?.schedule.startsWith("@once") ? routines.browserZone : proposal?.zone);
-  const rawRule = $derived(scheduleLabel === proposal?.schedule);
   const questions = $derived(asked(item.args));
   const many = $derived(questions.length > 1);
   // The question the turn is open on. The backend reveals one at a time, so
@@ -94,40 +69,6 @@
   }
 </script>
 
-{#if proposal}
-  <div class="max-h-[55vh] overflow-y-auto">
-    <div class="mb-2 text-[15px] font-medium">{elapsed ? "The scheduled time has passed." : "Create routine?"}</div>
-    <RoutineFacts>
-      <dt class="text-muted">Name</dt><dd class="break-words">{proposal.name}</dd>
-      <dt class="text-muted">Project</dt><dd class="break-all" title={proposal.project}>{app.projects.find((p) => p.path === proposal.project)?.name ?? fileName(proposal.project)}</dd>
-      <dt class="text-muted">Schedule</dt><dd title={different || foreignRule ? proposal.schedule + " (" + proposal.zone + ")" : proposal.schedule}>{rawRule ? ("Custom cron: " + scheduleLabel) : scheduleLabel}{foreignRule && rule?.frequency ? "" : zoneSuffix(routines.zone, routines.browserZone, proposal.next, displayZone)}</dd>
-      <dt class="text-muted">{elapsed ? "Scheduled for" : "Next run"}</dt><dd title={runTimeTitle(proposal.next)}>{runTime(proposal.next)}</dd>
-      {#if proposal.agent}
-        <dt class="text-muted">Agent</dt><dd>{app.agents.find((a) => a.id === proposal.agent)?.name ?? proposal.agent}</dd>
-      {/if}
-      <dt class="text-muted">Permissions</dt><dd>{proposal.mode === "ask" ? "Ask" : "Allowlist"}</dd>
-      {#if proposal.missed === "skip"}
-        <dt class="text-muted">Missed runs</dt><dd>{missedRunLabels[proposal.missed]}</dd>
-      {/if}
-      <dt class="text-muted">Prompt</dt><dd class="whitespace-pre-wrap break-words">{proposal.prompt.length > 320 && !expanded ? proposal.prompt.slice(0, 320) + "…" : proposal.prompt}</dd>
-    </RoutineFacts>
-    {#if proposal.prompt.length > 320}
-      <button class="chip chip-plain mt-1" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Show full prompt"}</button>
-    {/if}
-  </div>
-  {#if elapsed}
-    <form class="mt-2 flex flex-wrap items-end gap-2" onsubmit={(e) => { e.preventDefault(); if (open && replacement) void answer(item, { options: [2], text: replacement }); }}>
-      <label class="flex flex-col gap-1"><span class="label" title={different ? routines.browserZone : undefined}>New date and time{zoneSuffix(routines.zone, routines.browserZone, replacement || undefined, routines.browserZone)}</span>
-        <input class="input num" type="datetime-local" required bind:value={replacement} />
-      </label>
-      <button class="chip chip-tall" disabled={!open || !replacement}>Choose another time</button>
-    </form>
-  {/if}
-  <div class="mt-3 flex items-center gap-2 border-t border-hair pt-3">
-    <button class="chip chip-brand chip-tall" disabled={!open} onclick={() => answer(item, { options: [elapsed ? 3 : 0], text: "" })}>{elapsed ? "Run now" : "Create routine"}</button>
-    <button class="chip chip-tall" disabled={!open} onclick={() => answer(item, { options: [1], text: "" })}>Cancel</button>
-  </div>
-{:else}
 <div class:opacity-60={!open}>
   {#if many}
     <div class="flex items-center gap-2 text-[12px] text-muted">
@@ -200,10 +141,6 @@
     >
       {many && !last ? "Next" : "Send"}
     </button>
-    <button class="round send is-stop" aria-label="Stop" onclick={() => stop()}>
-      <Square weight="fill" />
-    </button>
   </div>
   </div>
 </div>
-{/if}

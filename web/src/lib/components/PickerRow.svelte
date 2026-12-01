@@ -31,6 +31,6 @@
   </span>
   {@render meta?.()}
   {#if checked}
-    <Check size={14} class="shrink-0 text-accent {hint !== '' ? 'mt-0.5' : ''}" />
+    <Check size={14} class="shrink-0 text-accent" />
   {/if}
 </button>

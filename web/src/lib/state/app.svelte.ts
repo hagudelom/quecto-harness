@@ -1,4 +1,3 @@
-import { refreshRoutines } from "./routines.svelte";
 import { tick } from "svelte";
 import { notice } from "../storage";
 import { COMPOSE_EVENT } from "../keys";
@@ -31,6 +30,9 @@ import type {
   SearchConfig,
   SearchPatch,
   McpServer,
+  Memory,
+  Routine,
+  RoutineDraft,
   McpServerRecord,
   McpProbe,
   SearchProbe,
@@ -90,6 +92,8 @@ export const app = $state({
   // open. Settings opens it, then closes itself.
   mcp: [] as McpServer[],
   mcpOpen: false,
+  routinesOpen: false,
+  routines: [] as Routine[],
   // The Settings pane on screen, empty while Settings is closed, and the pane
   // a dialog Settings opened goes back to.
   settingsAt: "",
@@ -115,6 +119,9 @@ export const app = $state({
   // The toolset the open session was created with. With none open, the
   // configured one is what the next session gets.
   sessionToolset: null as Toolset | null,
+  sessionTools: [] as string[],
+  /** Set on a conversation a routine started. */
+  routineMode: null as PermMode | null,
   // The thinking level this session uses in place of its agent's, empty for
   // the agent's own. With no session open it rides on the first message.
   sessionEffort: "" as Effort | "",
@@ -293,11 +300,44 @@ function placeOf(session: Session): string {
 }
 
 let unwatch: (() => void) | null = null;
+let polling: ReturnType<typeof setInterval> | null = null;
+// Runs already known, so a new one refetches the session list.
+let knownRuns = "";
+
+// The poll is quiet: a failure leaves the list as it was.
+export async function loadRoutines(): Promise<void> {
+  const list = await api.listRoutines().catch(() => null);
+  if (!list) return;
+  app.routines = list;
+  const runs = list.flatMap((r) => r.runs.map((run) => run.session ?? "")).join();
+  if (runs !== knownRuns) {
+    knownRuns = runs;
+    await loadSessions();
+  }
+}
+
+export async function saveRoutine(routine: RoutineDraft): Promise<string | null> {
+  const id = await guard(() => api.saveRoutine(routine));
+  if (id) await loadRoutines();
+  return id;
+}
+
+export async function deleteRoutine(id: string): Promise<void> {
+  await guard(() => api.deleteRoutine(id));
+  await loadRoutines();
+}
+
+export async function runRoutine(id: string): Promise<void> {
+  await guard(() => api.runRoutine(id));
+  await loadRoutines();
+}
 
 export async function init(): Promise<void> {
   if (!(await refreshState())) return;
   await loadSessions();
   unwatch ??= api.watchSessions(onFeed);
+  void loadRoutines();
+  polling ??= setInterval(() => void loadRoutines(), 15_000);
   app.ready = true;
   // The first project is named so the empty screen has one, and its most
   // recent conversation is opened if it has one.
@@ -434,6 +474,7 @@ function clearSession(): void {
   app.editing = "";
   app.workMode = "execute";
   app.sessionToolset = null;
+  app.routineMode = null;
   app.sessionEffort = "";
   app.draft = null;
   app.status = "idle";
@@ -499,6 +540,8 @@ export async function selectSession(id: string, onMissing?: () => void, onError?
   queueEvents++;
   app.workMode = t.mode;
   app.sessionToolset = t.toolset;
+  app.sessionTools = t.tools ?? [];
+  app.routineMode = t.routineMode ?? null;
   app.sessionEffort = t.effort ?? "";
   app.draft = t.draft;
   // A session opened while its turn runs is running, and the snapshot is the
@@ -771,6 +814,14 @@ function sameQueue(session: string, seen: number): boolean {
   return app.sessionId === session && queueEvents === seen;
 }
 
+export function loadMemory(): Promise<Memory | null> {
+  return guard(() => api.getMemory());
+}
+
+export function saveMemory(base: string[], notes: string[], replace = false): Promise<string[] | null> {
+  return guard(() => api.saveMemory(base, notes, replace));
+}
+
 export async function send(text: string, files: string[] = []): Promise<void> {
   const message = text.trim();
   if (!message && files.length === 0) return;
@@ -839,8 +890,8 @@ function modeChange(): TranscriptItem | null {
     Plan mode lives on the plan tools, so a toolset without them keeps the
     session on execute and says so. */
 export async function setWorkMode(mode: WorkMode): Promise<void> {
-  if (mode === "plan" && toolset() !== "full") {
-    toast("Plan mode needs the full toolset", "info");
+  if (mode === "plan" && !offersPlan()) {
+    toast("Plan mode needs the plan tools", "info");
     return;
   }
   const before = app.workMode;
@@ -1195,13 +1246,20 @@ export function samplingIndex(steps: (number | null)[], value: number | null): n
 }
 
 export function permMode(): PermMode {
-  return app.config?.permissions ?? "ask";
+  return app.routineMode ?? app.config?.permissions ?? "ask";
 }
 
 /** The toolset of the open session, or the one a new session is created
     with. */
 export function toolset(): Toolset {
   return app.sessionToolset ?? app.config?.toolset ?? "full";
+}
+
+/** Whether the toolset in force has the plan tools. */
+export function offersPlan(): boolean {
+  if (toolset() !== "custom") return toolset() === "full";
+  const picked = app.sessionToolset ? app.sessionTools : (app.config?.tools ?? []);
+  return picked.includes("write_plan");
 }
 
 /** What the harness pane's debug view draws: every tool, the tools each
@@ -1219,30 +1277,40 @@ export async function loadToolDebug(): Promise<void> {
     sent, and the harness would refuse it, so the reader is pulled back to
     execute wherever the config lands. */
 function syncWorkMode(): void {
-  if (toolset() !== "full" && app.workMode === "plan") app.workMode = "execute";
+  if (!offersPlan() && app.workMode === "plan") app.workMode = "execute";
 }
 
-const FULL_AUTO_WARNING = {
-  title: "Turn on full auto?",
-  body:
-    "Every tool call runs with nothing asked and nothing checked: the allowlist stops " +
-    "applying, and the model can run any shell command as you, anywhere on this machine, " +
-    "including ones that delete files or reach the network. It stays on for every project " +
-    "and every session until you turn it off.",
-  confirmLabel: "Turn on full auto",
-};
+const FULL_AUTO_WARNING =
+  "Every tool call runs with nothing asked and nothing checked: the allowlist stops " +
+  "applying, and the model can run any shell command as you, anywhere on this machine, " +
+  "including ones that delete files or reach the network.";
 
 /** The warning every picker of full auto asks, from the composer chip and the
-    settings dialog alike. Answered no, the choice does not land. */
-export function confirmFullAuto(): Promise<boolean> {
-  return confirm(FULL_AUTO_WARNING);
+    settings dialog alike. scope says how far the choice reaches. Answered no, it
+    does not land. */
+export function confirmFullAuto(
+  scope = "It stays on for every project and every session until you turn it off.",
+): Promise<boolean> {
+  return confirm({
+    title: "Turn on full auto?",
+    body: `${FULL_AUTO_WARNING} ${scope}`,
+    confirmLabel: "Turn on full auto",
+  });
 }
 
 /** Switches the permission policy. Nothing is written and nothing is sent
     until the full auto dialog is answered. */
 export async function setPermMode(mode: PermMode): Promise<void> {
   if (mode === permMode()) return;
-  if (mode === "full" && !(await confirmFullAuto())) return;
+  const own = app.routineMode !== null;
+  const scope = own ? "It applies to this conversation." : undefined;
+  if (mode === "full" && !(await confirmFullAuto(scope))) return;
+  if (own) {
+    const id = app.sessionId;
+    app.routineMode = mode;
+    void guard(() => api.setRoutineMode(id, mode));
+    return;
+  }
   if (app.config) app.config.permissions = mode;
   void guard(() => api.updateConfig({ permissions: mode }));
 }
@@ -1755,7 +1823,6 @@ function onEvent(event: HarnessEvent): void {
   // The event carries an id rather than a name, so the card it filled is what
   // names it. A write or a command can change the working tree.
   if (event.type === "tool_output") {
-    if (typeof event.meta?.routine_id === "string") void refreshRoutines();
     const card = app.items.find((i) => i.id === event.id);
     const touched =
       card?.kind === "tool" && (card.name === "write" || card.name === "edit" || card.name === "bash");

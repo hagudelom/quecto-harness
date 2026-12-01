@@ -187,7 +187,7 @@ export interface Probe {
 export type PermMode = "ask" | "allowlist" | "full";
 
 /** Which tools the harness offers a turn, for every session. */
-export type Toolset = "full" | "minimal";
+export type Toolset = "full" | "minimal" | "readonly" | "custom";
 
 /** One argument a tool takes, as the settings pane lists it. */
 export interface ToolParam {
@@ -200,6 +200,8 @@ export interface ToolParam {
 
 /** One tool with its parameters, as the settings pane lists it. */
 export interface ToolSpec {
+  /** About what the definition adds to a request. */
+  tokens: number;
   name: string;
   description: string;
   params: ToolParam[];
@@ -209,8 +211,10 @@ export interface ToolSpec {
     toolset sends, and the system prompt each one renders. */
 export interface ToolsetDebug {
   tools: ToolSpec[];
-  sent: Record<Toolset, string[]>;
-  prompts: Record<Toolset, string>;
+  sent: Record<Exclude<Toolset, "custom">, string[]>;
+  prompts: Record<Exclude<Toolset, "custom">, string>;
+  /** Groups of tools a toolset takes or leaves together. */
+  linked: string[][];
 }
 
 export interface Config {
@@ -219,6 +223,8 @@ export interface Config {
   agent: string;
   permissions: PermMode;
   toolset: Toolset;
+  /** The person's own pick, read when toolset is custom. */
+  tools: string[];
   compact_at: number;
   /** Tool calls one turn may make. Zero is no limit. */
   max_tool_calls: number;
@@ -297,10 +303,7 @@ export interface McpServer {
   read_only: boolean;
   /** Tools that run without a card in allowlist mode. */
   allow: string[];
-  /** The only tools offered a turn, or null to offer every tool not
-      disabled. */
-  enabled_tools: string[] | null;
-  /** Tools never offered. */
+  /** Tools never offered to the model. */
   disabled_tools: string[];
   /** Why the record cannot run as written, empty when it can. */
   problem: string;
@@ -311,11 +314,13 @@ export interface McpServer {
   /** Whether that list is known, even when it is empty. */
   listed: boolean;
   listed_project: string;
+  /** What each listed tool does, by name. */
+  descriptions: Record<string, string>;
   running: number;
 }
 
 /** The fields of a server the dialog writes. */
-export type McpServerRecord = Omit<McpServer, "problem" | "state" | "error" | "tools" | "listed" | "listed_project" | "running">;
+export type McpServerRecord = Omit<McpServer, "problem" | "state" | "error" | "tools" | "descriptions" | "listed" | "listed_project" | "running">;
 
 /** The answer to the Test button. A failure is reported here rather than
     thrown, so the form can draw it. */
@@ -418,7 +423,7 @@ export type HarnessEvent =
   /** A tool call is waiting on an answer. The row the call drew is the card,
       so this carries the id to answer rather than the question again. index is
       the question's place in a call that asked several. */
-  | { type: "question"; id: string; ask: string; index: number; proposal?: RoutineProposal }
+  | { type: "question"; id: string; ask: string; index: number }
   | {
       type: "usage";
       prompt_tokens: number;
@@ -537,7 +542,6 @@ export type TranscriptItem =
       /** The question a waiting ask_user_question call is on, in a call that
           asked several. */
       askIndex?: number;
-      proposal?: RoutineProposal;
       /** Set on a subagent call: the subagent it started and where that
           subagent has got to. */
       child?: { session: string; agent: string; status: TurnStatus };
@@ -870,9 +874,14 @@ export interface Transcript {
   /** The thinking level the session uses in place of its agent's. Empty is
       the agent's own. */
   effort?: Effort | "";
+  /** The permission mode of a conversation a routine started, used in place of
+      the global one. */
+  routineMode?: PermMode;
   /** The toolset the session was created with, which every turn of it is
       offered. */
   toolset: Toolset;
+  /** The pick of a custom toolset. */
+  tools?: string[];
   /** The plan being written, or the one last approved. */
   draft: Plan | null;
 }
@@ -887,73 +896,53 @@ export type SessionFeed = { state?: TurnStatus; running?: number };
     when whole is set, otherwise one session that changed. */
 export type SessionFeedHandler = (feed: Record<string, SessionFeed>, whole: boolean) => void;
 
-export interface Memory {
-  warning?: string;
-  text: string;
-  revision: string;
-}
-
-export interface RoutineDraft {
-  name: string;
-  schedule: string;
-  project: string;
-  agent?: string;
-  prompt: string;
-  mode: "ask" | "allowlist";
-  missed: "run_once" | "skip";
-  enabled: boolean;
-}
-
-export interface Routine extends RoutineDraft {
-  timeZone?: string;
-  consumed?: boolean;
-  id: string;
-  next?: string;
-}
-
-export type RoutineProposal = RoutineDraft & { next: string; zone: string; label?: string; expired?: boolean };
-
 export interface RoutineRun {
-  id: string;
-  dismissOnRead?: boolean;
-  routineId: string;
-  name: string;
-  project: string;
-  sessionId?: string;
-  sessionDeleted?: boolean;
-  scheduledAt: string;
-  firstScheduledAt?: string;
-  skippedCount?: number;
-  blockingRun?: string;
-  startedAt: string;
-  finishedAt?: string;
-  trigger: "manual" | "scheduled" | "recovered";
-  status: "running" | "waiting_permission" | "waiting_answer" | "completed" | "failed" | "stopped" | "interrupted" | "skipped";
-  detail?: string;
-  category?: string;
-  revision: number;
-  seen: number;
+  at: string;
+  session?: string;
+  error?: string;
+  /** "waiting" or "running" while the run's turn is, empty after. */
+  state: string;
 }
 
-export interface RoutineInbox {
-  today?: string;
-  routines: Routine[];
+export interface Routine {
+  id: string;
+  name: string;
+  project: string;
+  prompt: string;
+  repeat: "daily" | "weekdays" | "weekly" | "once";
+  time: string;
+  /** For weekly, 0 being Sunday. */
+  day: number;
+  /** For once, as YYYY-MM-DD. */
+  date: string;
+  /** The IANA time zone time is read in. Without one it is the server's. */
+  zone?: string;
+  mode: PermMode;
+  enabled: boolean;
+  catch_up: boolean;
+  next: string;
   runs: RoutineRun[];
-  zone: string;
-  unread: number;
-  error?: string;
+}
+
+/** The fields the dialog writes. An empty id is a new routine. */
+export type RoutineDraft = Omit<Routine, "next" | "runs">;
+
+export interface Memory {
+  notes: string[];
+  /** Why memory.md could not be read. The notes are then empty. */
+  problem?: string;
 }
 
 export interface HarnessApi {
-  previewRoutine(schedule: string, id?: string, timeZone?: string): Promise<{ next?: string; zone: string }>;
-  routineInbox(): Promise<RoutineInbox>;
-  createRoutine(draft: RoutineDraft & { runNow?: boolean }): Promise<Routine>;
-  updateRoutine(id: string, patch: Partial<RoutineDraft> & { runNow?: boolean }): Promise<Routine>;
+  listRoutines(): Promise<Routine[]>;
+  /** Answers the routine's id. */
+  saveRoutine(routine: RoutineDraft): Promise<string>;
   deleteRoutine(id: string): Promise<void>;
-  runRoutine(id: string, key: string): Promise<RoutineRun>;
-  readRoutineRun(id: string, revision: number): Promise<void>;
+  runRoutine(id: string): Promise<void>;
   getMemory(): Promise<Memory>;
-  replaceMemory(memory: Memory): Promise<Memory>;
+  /** Replaces the notes. base is the list that was edited, and replace writes
+      over a file that could not be read. */
+  saveMemory(base: string[], notes: string[], replace?: boolean): Promise<string[]>;
   getState(): Promise<State>;
   trashFailures(): Promise<TrashFailure[]>;
   /** What the active agent's address holds. */
@@ -1049,6 +1038,8 @@ export interface HarnessApi {
   /** Gives one conversation an agent of its own, which it keeps across a change
       of the agent answering now. */
   setSessionAgent(id: string, agent: string): Promise<void>;
+  /** Changes the mode of a conversation a routine started. */
+  setRoutineMode(id: string, mode: PermMode): Promise<void>;
   /** Runs the last message again, with text in place of the words it was sent
       with. The reply to it is discarded. */
   resend(id: string, seq: number, text?: string): Promise<void>;

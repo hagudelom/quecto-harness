@@ -29,6 +29,9 @@
   // Only an enabled agent can be picked, so the menu holds those.
   const choices = $derived(app.agents.filter((a) => a.enabled));
   const effort = $derived(effectiveEffort());
+  // The word on the chip. Auto shows none.
+  const SHORT: Record<string, string> = { off: "Off", low: "Low", medium: "Med", high: "High", xhigh: "Max" };
+  const short = $derived(effort ? (SHORT[effort] ?? "") : "");
   const overridden = $derived(app.sessionEffort !== "" && !!current?.enabled);
   const onDefault = $derived(current?.id === app.config?.agent);
   const endpoint = $derived(current && JSON.stringify([current.id, current.url, current.protocol, current.key]));
@@ -72,20 +75,30 @@
   }
 </script>
 
+{#snippet back()}
+  <button class="popover-item text-ink-2" onclick={() => (view = "menu")}>
+    <CaretLeft />
+    <span class="flex-1">{view === "agents" ? "Agent" : "Effort for this session"}</span>
+  </button>
+  <div class="popover-sep"></div>
+{/snippet}
+
 <div class="relative">
   <button
     class="chip chip-bare"
     aria-haspopup="menu"
     aria-expanded={open}
-    title={current ? `${current.name} · ${current.model}` : undefined}
+    title={current ? `${current.name} · ${current.model}${effort ? ` · Effort: ${effortLabel(effort)}` : ""}` : undefined}
     onclick={toggle}
   >
     {#if current}
-      <Robot class={problem ? "text-crit" : app.status === "loading" ? "text-warn" : ""} />
-      <span class="chip-agent-name max-w-[190px] truncate">{current.name}{current.enabled ? "" : " · Disabled"}</span>
-      {#if effort}
-        <span class="chip-effort {overridden ? 'text-mode' : 'text-muted'}">{effortLabel(effort)}</span>
-      {/if}
+      <Robot class={problem ? "text-crit" : app.status === "loading" ? "text-warn" : "chip-quiet"} />
+      <span class="flex items-baseline gap-1.5">
+        <span class="chip-agent-name max-w-[190px] truncate">{current.name}{current.enabled ? "" : " · Disabled"}</span>
+        {#if short}
+          <span class="chip-effort font-normal {overridden ? 'text-mode' : 'text-muted'}">{short}</span>
+        {/if}
+      </span>
     {:else}
       <Robot class={app.agents.length > 0 ? "text-crit" : ""} />
       <span>{app.opened?.agent ? "Agent unavailable" : app.agents.length > 0 ? "No agent is enabled" : "Add an agent"}</span>
@@ -94,7 +107,7 @@
   </button>
 
   {#if open}
-    <Popover onclose={() => (open = false)} align="right" up width={250}>
+    <Popover onclose={() => (open = false)} align="right" up width={250} header={view === "menu" ? undefined : back}>
       {#if view === "menu"}
         {#if problem}
           <p class="px-[9px] py-1.5 text-[12px] text-crit">{problem}</p>
@@ -121,11 +134,6 @@
           <Sliders />
         </button>
       {:else}
-        <button class="popover-item text-ink-2" onclick={() => (view = "menu")}>
-          <CaretLeft />
-          <span class="flex-1">{view === "agents" ? "Agent" : "Effort for this session"}</span>
-        </button>
-        <div class="popover-sep"></div>
         {#if view === "agents"}
           <div class="popover-head">{app.sessionId ? "This conversation" : "New conversations"}</div>
           {#each choices as agent (agent.id)}

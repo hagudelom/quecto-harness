@@ -120,9 +120,11 @@ func New(cfg *config.Store, emit func(string, Request)) *Broker {
 }
 
 // Evaluate applies the static policy. Outside reports whether the call's path
-// lands outside the project. Saving a personal note requires a decision in every mode.
+// lands outside the project.
 func (b *Broker) Evaluate(project, tool, command, path string, outside bool, mode config.Mode) Action {
-	if tool == "remember" {
+	// A note reaches every new conversation and a routine runs with nobody
+	// there, so both are shown to the user in every mode.
+	if tool == "remember" || tool == "schedule" {
 		return ActionPrompt
 	}
 	if mode == config.ModeFull {
@@ -139,9 +141,6 @@ func (b *Broker) Evaluate(project, tool, command, path string, outside bool, mod
 		if outside {
 			return ActionPrompt
 		}
-		return ActionAllow
-	case "schedule":
-		// Creating a routine waits for a separate confirmation in every mode.
 		return ActionAllow
 	case "tool_search", "processes", "todo_write", "write_plan", "ask_user_question", "exit_plan_mode", "subagent", "send_message":
 		// processes lists the session's own

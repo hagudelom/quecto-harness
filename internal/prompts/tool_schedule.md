@@ -1,1 +1,8 @@
-Propose a routine when the user asks to schedule work in this conversation’s project. Give its name, the complete prompt to run, and a schedule in the user’s local time. For a single date use @once YYYY-MM-DDTHH:MM. For recurring work use five cron fields, @hourly, @daily or @every followed by a duration in whole minutes. Set mode to ask or allowlist. Set missed to run_once to catch up once or skip to skip missed runs. The default is run_once. Set agent to an enabled agent ID to choose who runs it. Omit it to use the active agent. The user confirms each creation.
+Schedule a prompt to run in this project as a new conversation. The user confirms it.
+
+prompt: the full task, since a run sees none of this conversation.
+repeat: daily, weekdays, weekly or once. time: HH:MM, local, 24 hour.
+day: weekday name, for weekly. date: YYYY-MM-DD, for once.
+mode: ask (default), allowlist or full. catch_up: run if missed, default true.
+
+Use only when the user asks to schedule work.

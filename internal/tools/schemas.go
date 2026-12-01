@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
@@ -19,35 +20,71 @@ var schemas = buildSchemas()
 type Offer struct {
 	// Routine is a turn a routine runs, whose subagent calls wait and run one
 	// after another.
-	Routine       bool
+	Routine      bool
+	FixedProject bool
+	Set          config.Toolset
+	// Custom names the tools of a custom set.
+	Custom  []string
+	Mode    config.WorkMode
+	Ask     bool
+	Agents  bool
+	Message bool
+	Search  bool
+	// Schedule offers the schedule tool.
 	Schedule      bool
-	FixedProject  bool
-	Set           config.Toolset
-	Mode          config.WorkMode
-	Ask           bool
-	Agents        bool
-	Message       bool
-	Search        bool
 	MCPConfigured bool
 }
 
 // modeTools lists the tools that may run in each work mode.
 var modeTools = map[config.WorkMode][]string{
-	config.WorkPlan: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "remember", "ask_user_question",
-		"subagent", "send_message", "write_plan", "exit_plan_mode", "bash", "processes",
-		"request_directory"},
-	config.WorkExecute: {"schedule", "tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit",
-		"remember", "todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
+	config.WorkPlan: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "ask_user_question",
+		"subagent", "send_message", "write_plan", "exit_plan_mode", "bash", "processes", "request_directory"},
+	config.WorkExecute: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit",
+		"remember", "schedule", "todo_write", "ask_user_question", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
 }
 
 // setTools is the fixed list each harness toolset offers. A set outside it is
 // a call that is answered rather than run, whatever the mode.
 var setTools = map[config.Toolset][]string{
-	config.ToolsetFull: {"schedule", "tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
+	config.ToolsetFull: {"tool_search", "tool_call", "read", "read_image", "grep", "web_search", "write", "edit", "remember", "schedule", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash", "processes",
 		"change_directory", "request_directory"},
-	config.ToolsetMinimal: {"read", "write", "edit", "bash", "processes"},
+	config.ToolsetMinimal:  {"read", "write", "edit", "bash", "processes"},
+	config.ToolsetReadOnly: {"read", "read_image", "grep", "web_search", "ask_user_question"},
+}
+
+// linked are tools that only work together.
+var linked = [][]string{{"bash", "processes"}, {"write_plan", "exit_plan_mode"}, {"subagent", "send_message"},
+	{"tool_search", "tool_call"}, {"change_directory", "request_directory"}}
+
+// Linked lists the groups of tools a toolset takes or leaves together.
+func Linked() [][]string { return linked }
+
+// Pick orders a custom selection as the tools are sent, adds the partners of
+// linked ones and reports the first name that is not a tool.
+func Pick(names []string) ([]string, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		if !Known(n) {
+			return nil, fmt.Errorf("No tool is named %q", n)
+		}
+		want[n] = true
+	}
+	for _, group := range linked {
+		if slices.ContainsFunc(group, func(n string) bool { return want[n] }) {
+			for _, n := range group {
+				want[n] = true
+			}
+		}
+	}
+	out := []string{}
+	for _, t := range schemas {
+		if want[t.Function.Name] {
+			out = append(out, t.Function.Name)
+		}
+	}
+	return out, nil
 }
 
 // Schemas returns the tool definitions in the order the model sees them,
@@ -108,29 +145,27 @@ func (o Offer) InMode(name string) bool {
 }
 
 // InSet reports whether a toolset offers a tool at all, whatever the mode. A
-// set that withholds a tool keeps it out of the request. An empty set stands
-// at full, since a caller that leaves it unset gets the harness's default
-// rather than a turn that quietly drops every tool.
-func InSet(set config.Toolset, name string) bool {
+// set that withholds a tool keeps it out of the request. custom is read for the
+// custom set only. An empty set stands at full, since a caller that leaves it
+// unset gets the harness's default.
+func InSet(set config.Toolset, custom []string, name string) bool {
 	if set == "" {
 		set = config.ToolsetFull
 	}
-	if mcp.IsWire(name) {
-		return set == config.ToolsetFull
+	if mcp.IsWire(name) || slices.Contains(catalogTools, name) {
+		return set == config.ToolsetFull || set == config.ToolsetCustom
 	}
-	for _, n := range setTools[set] {
-		if n == name {
-			return true
-		}
+	if set == config.ToolsetCustom {
+		return slices.Contains(custom, name)
 	}
-	return false
+	return slices.Contains(setTools[set], name)
 }
 
 func (o Offer) InSet(name string) bool {
 	if o.FixedProject && (name == "change_directory" || name == "request_directory") {
 		return false
 	}
-	return InSet(o.Set, name) && (name != "remember" || o.Ask) && (o.MCPConfigured || !slices.Contains(catalogTools, name))
+	return InSet(o.Set, o.Custom, name) && (o.MCPConfigured || !slices.Contains(catalogTools, name))
 }
 
 // Sends reports whether the tool is included in this turn's request.
@@ -139,9 +174,7 @@ func (o Offer) Sends(name string) bool {
 		return false
 	}
 	switch name {
-	case "schedule":
-		return o.Schedule && o.Mode == config.WorkExecute
-	case "ask_user_question", "write_plan", "exit_plan_mode", "change_directory":
+	case "remember", "ask_user_question", "write_plan", "exit_plan_mode", "change_directory":
 		// change_directory moves the conversation a person started, which a
 		// run they launched may not do.
 		return o.Ask
@@ -151,6 +184,8 @@ func (o Offer) Sends(name string) bool {
 		return o.Message
 	case "web_search":
 		return o.Search
+	case "schedule":
+		return o.Schedule
 	}
 	return true
 }
@@ -254,8 +289,32 @@ func buildSchemas() []llm.Tool {
 			Name:        "remember",
 			Description: prompts.ToolRemember(),
 			Parameters: mustSchema(map[string]any{
-				"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "description": prompts.RememberText()}},
-				"required": []string{"text"}, "additionalProperties": false,
+				"type": "object",
+				"properties": map[string]any{
+					"note":   map[string]any{"type": "string", "description": "The note, on one line."},
+					"forget": map[string]any{"type": "boolean"},
+				},
+				"required":             []string{"note"},
+				"additionalProperties": false,
+			}),
+		}},
+		{Type: "function", Function: llm.FunctionSpec{
+			Name:        "schedule",
+			Description: prompts.ToolSchedule(),
+			Parameters: mustSchema(map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":     map[string]any{"type": "string"},
+					"prompt":   map[string]any{"type": "string"},
+					"repeat":   map[string]any{"type": "string", "enum": []string{"daily", "weekdays", "weekly", "once"}},
+					"time":     map[string]any{"type": "string"},
+					"day":      map[string]any{"type": "string"},
+					"date":     map[string]any{"type": "string"},
+					"mode":     map[string]any{"type": "string", "enum": []string{"ask", "allowlist", "full"}},
+					"catch_up": map[string]any{"type": "boolean"},
+				},
+				"required":             []string{"name", "prompt", "repeat", "time"},
+				"additionalProperties": false,
 			}),
 		}},
 		{Type: "function", Function: llm.FunctionSpec{
@@ -442,23 +501,6 @@ func buildSchemas() []llm.Tool {
 			}),
 		}},
 		{Type: "function", Function: llm.FunctionSpec{
-			Name:        "schedule",
-			Description: prompts.ToolSchedule(),
-			Parameters: mustSchema(map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name":     map[string]string{"type": "string"},
-					"prompt":   map[string]string{"type": "string"},
-					"schedule": map[string]string{"type": "string"},
-					"mode":     map[string]any{"type": "string", "enum": []string{"ask", "allowlist"}},
-					"missed":   map[string]any{"type": "string", "enum": []string{"run_once", "skip"}},
-					"agent":    map[string]string{"type": "string"},
-				},
-				"required":             []string{"name", "prompt", "schedule", "mode"},
-				"additionalProperties": false,
-			}),
-		}},
-		{Type: "function", Function: llm.FunctionSpec{
 			Name: "tool_search", Description: prompts.ToolSearch(),
 			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
 		}},
@@ -521,3 +563,21 @@ var routineSubagent = llm.Tool{Type: "function", Function: llm.FunctionSpec{
 		"additionalProperties": false,
 	}),
 }}
+
+// RememberArgs is what a remember call says.
+type RememberArgs struct {
+	Note   string `json:"note"`
+	Forget bool   `json:"forget"`
+}
+
+// ScheduleArgs is the routine a schedule call proposes.
+type ScheduleArgs struct {
+	Name    string `json:"name"`
+	Prompt  string `json:"prompt"`
+	Repeat  string `json:"repeat"`
+	Time    string `json:"time"`
+	Day     string `json:"day"`
+	Date    string `json:"date"`
+	Mode    string `json:"mode"`
+	CatchUp *bool  `json:"catch_up"`
+}

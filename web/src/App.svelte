@@ -1,6 +1,4 @@
 <script lang="ts">
-  import RoutineInbox from "./lib/components/RoutineInbox.svelte";
-  import { routines, watchRoutines } from "./lib/state/routines.svelte";
   import Hero from "./lib/components/Hero.svelte";
   import Onboarding from "./lib/components/Onboarding.svelte";
   import SessionView from "./lib/components/SessionView.svelte";
@@ -8,13 +6,14 @@
   import Settings from "./lib/components/Settings.svelte";
   import Agents from "./lib/components/Agents.svelte";
   import McpServers from "./lib/components/McpServers.svelte";
+  import Routines from "./lib/components/Routines.svelte";
   import Backdrop from "./lib/components/Backdrop.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import Toasts from "./lib/components/Toasts.svelte";
   import PlusCircle from "phosphor-svelte/lib/PlusCircleIcon";
   import SidebarSimple from "phosphor-svelte/lib/SidebarSimpleIcon";
   import { app, init, loadGit, newSession } from "./lib/state/app.svelte";
-  import { isNewSessionKey, isSearchKey, SEARCH_EVENT } from "./lib/keys";
+  import { isNewSessionKey, isRoutinesKey, isSearchKey, SEARCH_EVENT } from "./lib/keys";
   import { overlayOpen } from "./lib/overlay";
   import { tick } from "svelte";
 
@@ -24,9 +23,6 @@
   const setup = $derived(app.agents.length === 0);
 
   void init();
-  $effect(() => {
-    if (app.ready) return watchRoutines();
-  });
 
   // Work done in an editor or a terminal while the tab was away shows when it
   // comes back.
@@ -85,6 +81,10 @@
     if (isNewSessionKey(event)) {
       event.preventDefault();
       void newSession();
+    } else if (isRoutinesKey(event)) {
+      event.preventDefault();
+      drawer = false;
+      app.routinesOpen = true;
     } else if (isSearchKey(event)) {
       event.preventDefault();
       if (away) openSidebar();
@@ -138,8 +138,14 @@
     </div>
   {/if}
 
+  {#if app.settingsAt}
+    <Settings start={app.settingsAt} onclose={() => (app.settingsAt = "")} />
+  {/if}
   {#if app.agentsOpen}
     <Agents onclose={closeAgents} onback={app.backToSettings ? backToSettings(closeAgents) : undefined} />
+  {/if}
+  {#if app.routinesOpen}
+    <Routines onclose={() => (app.routinesOpen = false)} />
   {/if}
   {#if app.mcpOpen}
     <McpServers onclose={closeMcp} onback={app.backToSettings ? backToSettings(closeMcp) : undefined} />
@@ -150,12 +156,7 @@
   </div>
 {/if}
 
-{#if routines.inboxOpen}
-  <RoutineInbox />
-{/if}
-{#if app.settingsAt}
-  <Settings start={app.settingsAt} onclose={() => (app.settingsAt = "")} />
-{/if}
+<!-- Sits over the page rather than in it, so a failure moves nothing. -->
 
 <ConfirmDialog />
 <Toasts />

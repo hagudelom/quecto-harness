@@ -1,7 +1,6 @@
 <script lang="ts">
   import ChatCircle from "phosphor-svelte/lib/ChatCircleIcon";
   import Clock from "phosphor-svelte/lib/ClockIcon";
-  import { openInbox, openRoutineRun, routines, runLabels } from "../state/routines.svelte";
   import Folder from "phosphor-svelte/lib/FolderIcon";
   import FolderOpen from "phosphor-svelte/lib/FolderOpenIcon";
   import PlusCircle from "phosphor-svelte/lib/PlusCircleIcon";
@@ -218,6 +217,8 @@
       (p) => p.name.toLowerCase().includes(q) || sessions(p.path).length > 0,
     );
   }
+
+  const waitingRuns = $derived(app.routines.flatMap((r) => r.runs).filter((r) => r.state === "waiting").length);
 </script>
 
 {#snippet tree(path: string)}
@@ -238,7 +239,6 @@
           aria-label="Session name"
         />
       {:else}
-        {@const routine = routines.runs.find((r) => r.sessionId === session.id)}
         {@const held = needsYou(session.id)}
         {@const back = hasBackground(session.id)}
         {@const idle = !held && !isWorking(session.id)}
@@ -251,7 +251,7 @@
             ondragstart={(e) => startDrag(e, { kind: "session", id: session.id, project: path })}
             ondragend={endDrag}
             class:is-active={session.id === app.sessionId}
-            onclick={() => routine ? openRoutineRun(routine) : selectSession(session.id)}
+            onclick={() => selectSession(session.id)}
           >
             {#if held}
               <span class="needs-you" role="status" aria-label="Waiting on you"></span>
@@ -259,18 +259,13 @@
               <span class="background" role="status" aria-label="Running in the background"></span>
             {:else if isWorking(session.id)}
               <span class="working" role="status" aria-label="Working"></span>
-            {:else if routine && routine.revision > routine.seen}
-              <span class="finished" role="status" aria-label="Unread run"></span>
             {:else if turnFinished(session.id)}
               <span class="finished" role="status" aria-label="Turn finished"></span>
             {/if}
             <span class="min-w-0 flex-1">
               <span class="block truncate">{session.title}</span>
-              {#if routine?.status.startsWith("waiting_")}
-                <span class="block text-[11px] text-warn">{runLabels[routine.status]}</span>
-              {/if}
             </span>
-            {#if held && !routine}
+            {#if held}
               <span class="side-meta text-[11px] text-warn">Pending</span>
             {:else if back}
               <span class="side-meta text-[11px] text-tools">Background</span>
@@ -342,9 +337,10 @@
           <MagnifyingGlass /> Search
           <span class="side-kbd">{keys.search}</span>
         </button>
-        <button class="side-act" onclick={() => { openInbox(); onclose?.(); }}>
+        <button class="side-act" onclick={() => { app.routinesOpen = true; onclose?.(); }}>
           <Clock /> Routines
-          {#if routines.unread}<span class="ml-auto rounded-md bg-accent-bg px-2 text-[12px] font-medium text-accent" aria-label={`${routines.unread} unread runs`}>{routines.unread}</span>{/if}
+          {#if waitingRuns}<span class="ml-auto text-[12px] text-muted">{waitingRuns} waiting</span>{/if}
+          <span class="side-kbd {waitingRuns ? '!ml-0' : ''}">{keys.routines}</span>
         </button>
       {/if}
     </div>

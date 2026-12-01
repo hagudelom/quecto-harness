@@ -103,6 +103,10 @@ export function stepName(item: TranscriptItem): string {
       return "Write";
     case "edit":
       return "Edit";
+    case "remember":
+      return "Memory";
+    case "schedule":
+      return "Routine";
     case "todo_write":
       return "Plan";
     case "schedule":
@@ -168,6 +172,10 @@ export function stepDesc(item: TranscriptItem, live: boolean, planTitle: string)
       return stringArg(item, "text");
     case "request_directory":
       return stringArg(item, "path") || "Chosen by you";
+    case "remember":
+      return (item.args.forget === true ? "Forget: " : "") + stringArg(item, "note");
+    case "schedule":
+      return stringArg(item, "name");
     default:
       return stringArg(item, "path") || describeCommand(stringArg(item, "command"));
   }

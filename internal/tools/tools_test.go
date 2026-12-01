@@ -563,8 +563,8 @@ func TestLooksBinary(t *testing.T) {
 }
 
 func TestSchemasMatchTheDescriptions(t *testing.T) {
-	s := Schemas(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true, MCPConfigured: true})
-	names := []string{"read", "read_image", "grep", "web_search", "write", "edit", "remember", "todo_write",
+	s := Schemas(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true, Schedule: true, MCPConfigured: true})
+	names := []string{"read", "read_image", "grep", "web_search", "write", "edit", "remember", "schedule", "todo_write",
 		"ask_user_question", "write_plan", "exit_plan_mode", "subagent", "send_message", "bash",
 		"change_directory", "request_directory", "processes", "tool_search", "tool_call"}
 	if len(s) != len(names) {
@@ -1267,6 +1267,7 @@ func TestSchemasFollowTheOffer(t *testing.T) {
 		"subagent":          {Mode: config.WorkExecute, Agents: true},
 		"send_message":      {Mode: config.WorkExecute, Message: true},
 		"web_search":        {Mode: config.WorkExecute, Search: true},
+		"schedule":          {Mode: config.WorkExecute, Schedule: true},
 	}
 
 	none := names(Offer{Mode: config.WorkExecute})
@@ -1278,7 +1279,7 @@ func TestSchemasFollowTheOffer(t *testing.T) {
 			t.Errorf("an empty offer left out %s, which every session has", want)
 		}
 	}
-	// Asking a person also sends the plan tools and remember, since each puts a
+	// Asking a person also sends remember and the plan tools, since each puts a
 	// card to one, and change_directory, which moves the conversation that
 	// person started.
 	for name, only := range optional {
@@ -1295,7 +1296,7 @@ func TestSchemasFollowTheOffer(t *testing.T) {
 		}
 	}
 
-	all := names(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true})
+	all := names(Offer{Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true, Schedule: true})
 	if len(all) != len(base)+len(optional)+4 {
 		t.Errorf("every offer sent %v", all)
 	}
@@ -1320,9 +1321,10 @@ func TestScheduleRequiresAnInteractiveExecuteOffer(t *testing.T) {
 	if !offer.Sends("schedule") || !offer.InMode("schedule") {
 		t.Fatal("execute cannot propose a routine")
 	}
+	// Every mode sends the same tools, and plan mode does not run this one.
 	offer.Mode = config.WorkPlan
-	if offer.Sends("schedule") || offer.InMode("schedule") {
-		t.Fatal("plan offered schedule")
+	if !offer.Sends("schedule") || offer.InMode("schedule") {
+		t.Fatal("plan runs schedule, or its request differs from execute's")
 	}
 	offer.Mode, offer.Schedule = config.WorkExecute, false
 	if offer.Sends("schedule") {
@@ -1369,7 +1371,7 @@ func TestTheToolsetWithholdsItsTools(t *testing.T) {
 	if !slices.Equal(names(minimal), want) {
 		t.Errorf("minimal sent %v, want %v", names(minimal), want)
 	}
-	for _, withheld := range []string{"grep", "web_search", "todo_write", "ask_user_question", "subagent"} {
+	for _, withheld := range []string{"grep", "web_search", "remember", "todo_write", "ask_user_question", "subagent"} {
 		if minimal.InSet(withheld) {
 			t.Errorf("%s escaped the minimal toolset", withheld)
 		}
@@ -1381,10 +1383,10 @@ func TestTheToolsetWithholdsItsTools(t *testing.T) {
 	if full.InMode("write_plan") || !full.InSet("read") {
 		t.Errorf("full offer: write_plan in mode %v, read in set %v", full.InMode("write_plan"), full.InSet("read"))
 	}
-	if !InSet(config.ToolsetFull, "send_message") {
+	if !InSet(config.ToolsetFull, nil, "send_message") {
 		t.Error("InSet answered against the wrong list")
 	}
-	if !InSet("", "grep") {
+	if !InSet("", nil, "grep") {
 		t.Error("an empty set withheld the full toolset")
 	}
 }
@@ -1630,4 +1632,20 @@ func TestRoutineSubagentWaits(t *testing.T) {
 		return
 	}
 	t.Fatal("subagent was not offered")
+}
+
+// A custom toolset offers what was picked, with the partners of linked tools,
+// in the order tools are sent.
+func TestPick(t *testing.T) {
+	got, err := Pick([]string{"bash", "read"})
+	if err != nil || !slices.Equal(got, []string{"read", "bash", "processes"}) {
+		t.Fatalf("Pick = %v, %v", got, err)
+	}
+	o := Offer{Set: config.ToolsetCustom, Custom: got, Mode: config.WorkExecute}
+	if !slices.Equal(Names(o), got) || o.InSet("write") {
+		t.Errorf("offer sends %v", Names(o))
+	}
+	if _, err := Pick([]string{"teleport"}); err == nil {
+		t.Error("an unknown tool was accepted")
+	}
 }

@@ -5,14 +5,13 @@ package prompts
 
 import (
 	"embed"
-	"regexp"
 	"strings"
 	"text/template"
 
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
-//go:embed tool_search.md tool_call.md system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md tool_schedule.md bash_moved.md memory.md tool_remember.md remember_text.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_subagent_routine.md tool_send_message.md message.md steer.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
+//go:embed tool_search.md tool_call.md system.md system_execute.md mode_plan.md mode_execute.md plan.md plan_approved.md plan_carried.md tool_write_plan.md tool_exit_plan_mode.md tool_read.md tool_read_image.md tool_grep.md tool_web_search.md tool_write.md tool_edit.md tool_bash.md tool_processes.md bash_moved.md tool_remember.md tool_schedule.md tool_todo_write.md tool_ask_user_question.md tool_subagent.md tool_subagent_routine.md tool_send_message.md message.md steer.md compact.md compaction.md title.md attachment.md not_sent.md denial.md budget_spent.md repeat.md todo_note.md not_run.md outcome_unknown.md plan_continue.md subagent_result.md commit_message.md tool_change_directory.md tool_request_directory.md directory_granted.md
 var files embed.FS
 
 // hasTool is the has the prompt templates take: whether the tools a turn sends
@@ -28,8 +27,6 @@ var hasTool = template.FuncMap{"has": func(tool string, list []string) bool {
 }}
 
 var (
-	memoryClose    = regexp.MustCompile(`(?i)<(\s*/\s*memory\s*>)`)
-	memoryTmpl     = template.Must(template.New("memory").Parse(mustRead("memory.md")))
 	systemTmpl     = template.Must(template.New("system").Funcs(hasTool).Parse(mustRead("system.md")))
 	bodyTmpl       = template.Must(template.New("execute").Funcs(hasTool).Parse(mustRead("system_execute.md")))
 	modePlanTmpl   = template.Must(template.New("mode_plan").Parse(mustRead("mode_plan.md")))
@@ -107,6 +104,8 @@ type SystemVars struct {
 	Routine      bool
 	Launcher     string
 	Instructions string
+	// Memory is the notes the session holds.
+	Memory []string
 	// Rules is the project's rules file as the harness read it this turn, and
 	// RulesName the file's name as it stands on disk, which the label names.
 	// Empty Rules omits the section, which is the prompt before the file was
@@ -218,15 +217,17 @@ func PlanCarried(plan string) string {
 	return strings.TrimRight(b.String(), " \t\r\n")
 }
 
-// ModePlan renders the first plan message's rules for the available tools,
-// the number of agents the plan may use at once and the conversation's
-// working folder.
-func ModePlan(canAsk, canSearch bool, slots int, scratch bool) string {
+// ModePlan is plan mode's rules, carried in the first message sent in it.
+// canAsk says the session answers to a person, so it writes a plan; question
+// and canSearch say whether ask_user_question and web_search are sent. slots
+// is how many agents the plan may use at once, the planner being agent 0, and
+// scratch says the conversation has no project folder of its own.
+func ModePlan(canAsk, question, canSearch bool, slots int, scratch bool) string {
 	var b strings.Builder
 	v := struct {
-		CanAsk, CanSearch, Scratch bool
-		Slots, Last                int
-	}{canAsk, canSearch, scratch, slots, slots - 1}
+		CanAsk, Question, CanSearch, Scratch bool
+		Slots, Last                          int
+	}{canAsk, question, canSearch, scratch, slots, slots - 1}
 	if err := modePlanTmpl.Execute(&b, v); err != nil {
 		panic("prompts: render mode_plan.md: " + err.Error())
 	}
@@ -350,17 +351,6 @@ func NotSent(name, reason string) string {
 	return b.String()
 }
 
-func MemoryPrefix(text *string) string {
-	if text == nil || strings.TrimSpace(*text) == "" {
-		return ""
-	}
-	var b strings.Builder
-	if err := memoryTmpl.Execute(&b, memoryClose.ReplaceAllString(*text, "&lt;${1}")); err != nil {
-		panic(err)
-	}
-	return b.String() + "\n\n"
-}
-
 func ToolSearch() string          { return mustRead("tool_search.md") }
 func ToolCall() string            { return mustRead("tool_call.md") }
 func ToolRead() string            { return mustRead("tool_read.md") }
@@ -370,10 +360,9 @@ func ToolWebSearch() string       { return mustRead("tool_web_search.md") }
 func ToolWrite() string           { return mustRead("tool_write.md") }
 func ToolEdit() string            { return mustRead("tool_edit.md") }
 func ToolBash() string            { return mustRead("tool_bash.md") }
-func ToolSchedule() string        { return mustRead("tool_schedule.md") }
 func ToolProcesses() string       { return mustRead("tool_processes.md") }
-func RememberText() string        { return mustRead("remember_text.md") }
 func ToolRemember() string        { return mustRead("tool_remember.md") }
+func ToolSchedule() string        { return mustRead("tool_schedule.md") }
 func ToolTodoWrite() string       { return mustRead("tool_todo_write.md") }
 func ToolAskUserQuestion() string { return mustRead("tool_ask_user_question.md") }
 

@@ -78,11 +78,10 @@ func TestCatalogRequestHistory(t *testing.T) {
 			if err := h.cfg.Remember(preference); err != nil {
 				t.Fatal(err)
 			}
-			memory, note := h.engine.readSessionMemory()
-			if note != "" {
-				t.Fatal(note)
-			}
-			appendEntry(store.Entry{Kind: "user", Content: "Hello", Memory: memory})
+			s.mu.Lock()
+			h.engine.loadMemory(s)
+			s.mu.Unlock()
+			appendEntry(store.Entry{Kind: "user", Content: "Hello"})
 			emptyCfg := h.cfg.Config()
 			empty := send(emptyCfg)
 			demo := mcpFake("demo")
@@ -135,7 +134,7 @@ func TestCatalogRequestHistory(t *testing.T) {
 				}
 			}
 			prefix(baseline, added)
-			if !bytes.Contains(baseline.Messages[len(baseline.Messages)-1], []byte(preference)) {
+			if !bytes.Contains(system(baseline), []byte(preference)) {
 				t.Fatal("opening request lacks the saved memory")
 			}
 			tail := func(c capture) string {
@@ -225,14 +224,14 @@ func TestCatalogRequestHistory(t *testing.T) {
 			configure(demo)
 			enabled := next("Continue with echo.")
 			prefix(unchanged, enabled)
-			demo.EnabledTools = []string{}
+			demo.Disabled = []string{"echo"}
 			configure(demo)
 			filtered := next("Check the filter.")
 			prefix(enabled, filtered)
 			if !strings.Contains(tail(filtered), "removed") {
 				t.Fatal(tail(filtered))
 			}
-			demo.EnabledTools = nil
+			demo.Disabled = nil
 			configure(demo)
 			unfiltered := next("Check echo.")
 			prefix(filtered, unfiltered)

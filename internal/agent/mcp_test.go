@@ -249,11 +249,11 @@ func TestMCPNothingConfiguredChangesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "05f90a976e3dc4246cfee3757fef4040446d75dec638afff49de490050bfb56d" {
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "3651b7f11627c270352c8592aa2774dc203ffddb43d978eda5a51f62cc5200af" {
 			t.Errorf("%s mcp.json: native tool definitions changed: %s", state, got)
 		}
 		system := rendered.systemMessage(h.agent, "linux", "2026-01-01", b)
-		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(system.Content))); got != "fac7458c815e223a5e53072d16e91cc36aed968218574890842f2dbdf62a90e0" {
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(system.Content))); got != "44e959723dc4d37d3d95a327cc0bbd4de7819ee66359b7d756389997066bfb0b" {
 			t.Errorf("%s mcp.json: system prompt changed: %s", state, got)
 		}
 	}
@@ -314,7 +314,7 @@ func TestCatalogRevokedDuringApproval(t *testing.T) {
 			case "disabled":
 				srv.Enabled = false
 			case "tool":
-				srv.EnabledTools = []string{}
+				srv.Disabled = []string{"echo"}
 			case "destination":
 				srv.Env["OTHER"] = "1"
 			}

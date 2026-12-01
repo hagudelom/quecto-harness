@@ -228,8 +228,7 @@ func (m *Manager) Tools(ctx context.Context, project string) ([]Offered, []strin
 	m.mu.Lock()
 	var usable []Server
 	for _, n := range m.order {
-		// A server with an empty enabled list offers nothing and is not started.
-		if s := m.servers[n]; s.Usable() && (s.EnabledTools == nil || len(s.EnabledTools) > 0) {
+		if s := m.servers[n]; s.Usable() {
 			usable = append(usable, s)
 		}
 	}
@@ -710,12 +709,12 @@ func (m *Manager) CallOffered(ctx context.Context, project string, offered Offer
 }
 
 func (m *Manager) call(ctx context.Context, project, server, tool string, args json.RawMessage, fallback time.Duration, expected *Offered, allowed func() bool) (Rendered, error) {
-	s, ok := m.Server(server)
-	if !ok || !s.Usable() {
+	s, err := m.callable(server, tool)
+	if err != nil {
 		if expected != nil {
 			return Rendered{}, ErrToolChanged
 		}
-		return Rendered{}, fmt.Errorf("MCP server %s is not configured or is turned off", server)
+		return Rendered{}, err
 	}
 	// Resolve the approved destination before starting a replacement process.
 	if expected != nil && (!s.Offers(tool) || m.targetVersion(s, project) != expected.target) {
@@ -731,6 +730,13 @@ func (m *Manager) call(ctx context.Context, project, server, tool string, args j
 	client, err := in.ensure(ctx, m)
 	if err != nil {
 		return Rendered{}, fmt.Errorf("MCP server %s is %w: %s", server, ErrNotRunning, err)
+	}
+	// A save can land while the server starts, so the choice is read again.
+	if s, err = m.callable(server, tool); err != nil {
+		if expected != nil {
+			return Rendered{}, ErrToolChanged
+		}
+		return Rendered{}, err
 	}
 	timeout := s.Timeout
 	if timeout <= 0 {
@@ -820,6 +826,20 @@ func (m *Manager) matchesLocked(k instKey, s Server, expected Offered, target st
 		}
 	}
 	return found
+}
+
+// callable reads a server's current record and refuses a tool it no longer
+// offers. A turn keeps the tools it was offered, so one switched off since is
+// refused here.
+func (m *Manager) callable(server, tool string) (Server, error) {
+	s, ok := m.Server(server)
+	if !ok || !s.Usable() {
+		return s, fmt.Errorf("MCP server %s is not configured or is turned off", server)
+	}
+	if !s.Offers(tool) {
+		return s, fmt.Errorf("MCP tool %s on %s is turned off", tool, server)
+	}
+	return s, nil
 }
 
 // ensure returns a running client, starting one when there is none. A start
@@ -1048,6 +1068,8 @@ type ServerStatus struct {
 	// Listed is true once the server's tools are known, even when there are none.
 	Listed  bool   `json:"listed"`
 	Project string `json:"project,omitempty"`
+	// Descriptions maps each listed tool to what the server says it does.
+	Descriptions map[string]string
 }
 
 // Status reports every configured server. A server running in several
@@ -1077,7 +1099,7 @@ func (m *Manager) Status(projects ...string) []ServerStatus {
 
 	out := make([]ServerStatus, 0, len(order))
 	for _, n := range order {
-		st := ServerStatus{Name: n, State: StateIdle, Tools: []string{}}
+		st := ServerStatus{Name: n, State: StateIdle, Tools: []string{}, Descriptions: map[string]string{}}
 		view, listed := known[n]
 		if server, ok := missing[n]; ok {
 			view, listed = m.lastCatalog(server, projects)
@@ -1085,6 +1107,7 @@ func (m *Manager) Status(projects ...string) []ServerStatus {
 		st.Listed, st.Project = listed, view.Project
 		for _, t := range view.Tools {
 			st.Tools = append(st.Tools, t.Name)
+			st.Descriptions[t.Name] = describe(t)
 		}
 		sort.Strings(st.Tools)
 		for _, in := range byServer[n] {

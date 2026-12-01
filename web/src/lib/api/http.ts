@@ -1,9 +1,4 @@
 import type {
-  Routine,
-  RoutineDraft,
-  RoutineProposal,
-  RoutineInbox,
-  RoutineRun,
   Agent,
   AgentPatch,
   UnreadableSession,
@@ -15,7 +10,6 @@ import type {
   AttachedKind,
   Breakdown,
   Config,
-  Memory,
   Effort,
   Git,
   GitActionBody,
@@ -44,6 +38,9 @@ import type {
   SearchPatch,
   SearchProbe,
   McpServer,
+  Memory,
+  Routine,
+  RoutineDraft,
   McpServerRecord,
   McpProbe,
   ServerMode,
@@ -119,6 +116,7 @@ interface WireConfig {
   agent?: string;
   permissions?: string;
   toolset?: string;
+  tools?: string[];
   compact_at?: number;
   max_tool_calls?: number;
   subagent_wait?: boolean;
@@ -290,7 +288,7 @@ interface WireSnapshot {
   entries?: WireEntry[];
   todos?: { text?: string; status?: string }[] | null;
   pending?: WirePermission[];
-  question?: { id?: string; call_id?: string; index?: number; proposal?: RoutineProposal } | null;
+  question?: { id?: string; call_id?: string; index?: number } | null;
   state?: string;
   parent?: string;
   launcher_gone?: boolean;
@@ -298,7 +296,9 @@ interface WireSnapshot {
   steers?: WireSteer[] | null;
   mode?: string;
   effort?: string;
+  routine_mode?: string;
   toolset?: string;
+  tools?: string[];
   draft?: unknown;
   last_seq?: number;
   reply?: {
@@ -314,7 +314,6 @@ interface WireSnapshot {
 
 interface WireEvent {
   steers?: WireSteer[];
-  proposal?: RoutineProposal;
   type?: string;
   project?: string;
   seq?: number;
@@ -431,7 +430,7 @@ const STATUSES: ModelStatus[] = [
 const EFFORTS: Effort[] = ["auto", "off", "low", "medium", "high", "xhigh"];
 const PROTOCOLS: Protocol[] = ["llamacpp", "basalt", "chat", "responses"];
 const PERM_MODES: PermMode[] = ["ask", "allowlist", "full"];
-const TOOLSETS: Toolset[] = ["full", "minimal"];
+const TOOLSETS: Toolset[] = ["full", "minimal", "readonly", "custom"];
 
 /** The harness reports where a context number came from. These are the ones
     the server stated; anything else was worked out from its launch arguments. */
@@ -892,6 +891,7 @@ function toConfig(c: WireConfig): Config {
     agent: c.agent ?? "",
     permissions: toPermMode(c.permissions),
     toolset: toToolset(c.toolset),
+    tools: c.tools ?? [],
     compact_at: c.compact_at ?? 0.8,
     max_tool_calls: c.max_tool_calls ?? 50,
     subagent_wait: c.subagent_wait ?? false,
@@ -932,12 +932,14 @@ interface WireTool {
   name?: string;
   description?: string;
   params?: WireToolParam[];
+  tokens?: number;
 }
 
 interface WireToolsetDebug {
   tools?: WireTool[];
   sent?: Record<string, string[]>;
   prompts?: Record<string, string>;
+  linked?: string[][];
 }
 
 function toToolsetDebug(w: WireToolsetDebug): ToolsetDebug {
@@ -945,6 +947,7 @@ function toToolsetDebug(w: WireToolsetDebug): ToolsetDebug {
     tools: (w.tools ?? []).map((t) => ({
       name: t.name ?? "",
       description: t.description ?? "",
+      tokens: t.tokens ?? 0,
       params: (t.params ?? []).map((p) => ({
         name: p.name ?? "",
         type: p.type ?? "",
@@ -953,8 +956,9 @@ function toToolsetDebug(w: WireToolsetDebug): ToolsetDebug {
         minimum: p.minimum,
       })),
     })),
-    sent: { full: w.sent?.full ?? [], minimal: w.sent?.minimal ?? [] },
-    prompts: { full: w.prompts?.full ?? "", minimal: w.prompts?.minimal ?? "" },
+    sent: { full: w.sent?.full ?? [], minimal: w.sent?.minimal ?? [], readonly: w.sent?.readonly ?? [] },
+    prompts: { full: w.prompts?.full ?? "", minimal: w.prompts?.minimal ?? "", readonly: w.prompts?.readonly ?? "" },
+    linked: w.linked ?? [],
   };
 }
 
@@ -1147,7 +1151,6 @@ function toTranscript(snap: WireSnapshot): Transcript {
       );
     if (row?.kind === "tool") {
       row.askId = asked.id;
-      row.proposal = asked.proposal;
       if (asked.index !== undefined) row.askIndex = asked.index;
     }
   }
@@ -1211,7 +1214,9 @@ function toTranscript(snap: WireSnapshot): Transcript {
     waitingSince: Number.isFinite(sent) && sent > 0 ? sent : undefined,
     mode: toWorkMode(snap.mode),
     effort: EFFORTS.find((e) => e === snap.effort) ?? "",
+    routineMode: (["ask", "allowlist", "full"] as const).find((m) => m === snap.routine_mode),
     toolset: toToolset(snap.toolset),
+    tools: snap.tools ?? [],
     draft: toPlan(snap.draft),
   };
 }
@@ -1490,7 +1495,7 @@ function mapEvent(ev: WireEvent, calls: Map<number, OpenCall>): HarnessEvent[] {
       ];
 
     case "question":
-      return [{ type: "question", id: ev.id ?? "", ask: ev.ask ?? "", index: ev.index ?? 0, proposal: ev.proposal }];
+      return [{ type: "question", id: ev.id ?? "", ask: ev.ask ?? "", index: ev.index ?? 0 }];
 
     case "usage": {
       const prompt = ev.prompt_tokens ?? 0;
@@ -1593,38 +1598,6 @@ async function created(body: Record<string, unknown>): Promise<Session> {
 }
 
 class HttpApi implements HarnessApi {
-  previewRoutine(schedule: string, id?: string, timeZone?: string): Promise<{ next: string; zone: string }> {
-    const query = new URLSearchParams({ schedule });
-    if (id) query.set("id", id);
-    if (timeZone) query.set("timeZone", timeZone);
-    return call(`/routines/preview?${query}`);
-  }
-
-  routineInbox(): Promise<RoutineInbox> {
-    return call("/routines");
-  }
-
-  createRoutine(draft: RoutineDraft & { runNow?: boolean }): Promise<Routine> {
-    return call("/routines", "POST", { ...draft, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-  }
-
-  updateRoutine(id: string, patch: Partial<RoutineDraft> & { runNow?: boolean }): Promise<Routine> {
-    const timeZone = patch.schedule !== undefined || patch.enabled ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
-    return call(`/routines/${encodeURIComponent(id)}`, "PATCH", { ...patch, timeZone });
-  }
-
-  deleteRoutine(id: string): Promise<void> {
-    return call(`/routines/${encodeURIComponent(id)}`, "DELETE");
-  }
-
-  runRoutine(id: string, key: string): Promise<RoutineRun> {
-    return call(`/routines/${encodeURIComponent(id)}/runs`, "POST", undefined, { "Idempotency-Key": key });
-  }
-
-  readRoutineRun(id: string, revision: number): Promise<void> {
-    return call(`/routine-runs/${encodeURIComponent(id)}/read`, "PUT", { revision });
-  }
-
   async trashFailures(): Promise<TrashFailure[]> {
     const result = await call<{ trash_failures?: unknown }>("/storage");
     return retainedFolders(result.trash_failures);
@@ -1919,6 +1892,10 @@ class HttpApi implements HarnessApi {
     return retainedFolders([result])[0] ?? null;
   }
 
+  async setRoutineMode(id: string, mode: PermMode): Promise<void> {
+    await call<unknown>(`/sessions/${encodeURIComponent(id)}/permissions`, "PUT", { permissions: mode });
+  }
+
   async setEffort(id: string, effort: Effort | ""): Promise<void> {
     await call<unknown>(`/sessions/${encodeURIComponent(id)}/effort`, "PUT", { effort });
   }
@@ -2001,14 +1978,6 @@ class HttpApi implements HarnessApi {
     await call(`/questions/${encodeURIComponent(questionId)}`, "POST", { ...answer, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   }
 
-  getMemory(): Promise<Memory> {
-    return call("/memory");
-  }
-
-  replaceMemory(memory: Memory): Promise<Memory> {
-    return call("/memory", "PUT", memory);
-  }
-
   async updateConfig(patch: Partial<Config>): Promise<Config> {
     const { projects: _drop, ...body } = patch;
     const wire = await call<WireConfig>("/config", "PUT", body);
@@ -2023,6 +1992,33 @@ class HttpApi implements HarnessApi {
   async updateSearch(patch: SearchPatch): Promise<SearchConfig> {
     const wire = await call<{ search?: WireSearch }>("/search", "PUT", patch);
     return toSearch(wire.search ?? {});
+  }
+
+  async listRoutines(): Promise<Routine[]> {
+    const wire = await call<{ routines?: Partial<Routine>[] }>("/routines");
+    return (wire.routines ?? []).map(toRoutine);
+  }
+
+  async saveRoutine({ id, ...routine }: RoutineDraft): Promise<string> {
+    const path = id ? `/routines/${encodeURIComponent(id)}` : "/routines";
+    return (await call<{ id?: string }>(path, id ? "PUT" : "POST", routine)).id ?? "";
+  }
+
+  async deleteRoutine(id: string): Promise<void> {
+    await call(`/routines/${encodeURIComponent(id)}`, "DELETE");
+  }
+
+  async runRoutine(id: string): Promise<void> {
+    await call(`/routines/${encodeURIComponent(id)}/run`, "POST", {});
+  }
+
+  async getMemory(): Promise<Memory> {
+    const got = await call<{ notes?: string[]; problem?: string }>("/memory");
+    return { notes: got.notes ?? [], problem: got.problem };
+  }
+
+  async saveMemory(base: string[], notes: string[], replace = false): Promise<string[]> {
+    return (await call<{ notes?: string[] }>("/memory", "PUT", { base, notes, replace })).notes ?? [];
   }
 
   async listMcp(): Promise<McpServer[]> {
@@ -2274,6 +2270,26 @@ class HttpApi implements HarnessApi {
 
 export const httpApi: HarnessApi = new HttpApi();
 
+/** Reads one routine, every field optional on the wire. */
+function toRoutine(w: Partial<Routine>): Routine {
+  return {
+    id: w.id ?? "",
+    name: w.name ?? "",
+    project: w.project ?? "",
+    prompt: w.prompt ?? "",
+    repeat: w.repeat ?? "daily",
+    time: w.time ?? "",
+    day: w.day ?? 0,
+    date: w.date ?? "",
+    zone: w.zone,
+    mode: w.mode ?? "ask",
+    enabled: w.enabled ?? false,
+    catch_up: w.catch_up ?? false,
+    next: w.next ?? "",
+    runs: w.runs ?? [],
+  };
+}
+
 /** Reads one MCP server, every field optional on the wire. */
 function toMcp(w: Partial<McpServer>): McpServer {
   return {
@@ -2289,14 +2305,14 @@ function toMcp(w: Partial<McpServer>): McpServer {
     timeout_s: w.timeout_s ?? 0,
     read_only: w.read_only ?? false,
     allow: w.allow ?? [],
-    enabled_tools: Array.isArray(w.enabled_tools) ? w.enabled_tools : null,
-    disabled_tools: Array.isArray(w.disabled_tools) ? w.disabled_tools : [],
+    disabled_tools: w.disabled_tools ?? [],
     problem: w.problem ?? "",
     state: w.state ?? "idle",
     error: w.error ?? "",
     tools: w.tools ?? [],
     listed: w.listed ?? Boolean(w.tools?.length),
     listed_project: w.listed_project ?? "",
+    descriptions: w.descriptions ?? {},
     running: w.running ?? 0,
   };
 }

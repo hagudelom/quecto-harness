@@ -63,6 +63,8 @@ var (
 
 // Engine owns every live session and dispatches turns.
 type Engine struct {
+	routines *routines.Store
+
 	cfg      *config.Store
 	store    *store.Sessions
 	files    *store.Files
@@ -70,7 +72,6 @@ type Engine struct {
 	searches Searches
 	perms    *perms.Broker
 	asks     *asker
-	calendar *routines.Manager
 	hub      Publisher
 	procs    *Registry
 	// mcp runs the configured MCP servers. Nil offers no MCP tools.
@@ -366,7 +367,11 @@ func (e *Engine) Create(project string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := newSession(store.NewID(), project, a.ID, a.Model, e.cfg.Config().Toolset)
+	cfg := e.cfg.Config()
+	s := newSession(store.NewID(), project, a.ID, a.Model, cfg.Toolset)
+	if cfg.Toolset == config.ToolsetCustom {
+		s.Tools = slices.Clone(cfg.Tools)
+	}
 	e.mu.Lock()
 	e.setLive(s)
 	e.mu.Unlock()
@@ -651,12 +656,9 @@ func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message
 		return Sent{}, err
 	}
 	s.beginTurn(a, note)
-	var memory *string
-	var warning string
-	if s.Parent == "" && s.lastUserEntry() < 0 {
-		memory, warning = e.readSessionMemory()
+	if len(s.Entries) == 0 {
+		e.loadMemory(s)
 	}
-	first := len(s.Entries)
 	// The turn answers every message it starts with. The first is the turn's
 	// start, and the ones after it are marked joined so they stay with it.
 	var entries []store.Entry
@@ -677,10 +679,6 @@ func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message
 	if message != nil {
 		add(*message)
 	}
-	// The memory copy goes with the first message of the conversation.
-	if memory != nil {
-		s.Entries[first].Memory, entries[0].Memory = memory, memory
-	}
 	s.state = StatePreflight
 	ctx, cancel := context.WithCancel(e.ctx)
 	s.cancel = cancel
@@ -690,9 +688,6 @@ func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message
 	s.mu.Unlock()
 
 	e.save(s)
-	if warning != "" {
-		e.showNote(s, &s.memoryNote, warning)
-	}
 	if changed {
 		e.publish(s.ID, ev("resync", nil))
 	}
@@ -1041,7 +1036,7 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 	s.rewindTo(i)
 	s.beginTurn(a, note)
 	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: content, TimeZone: previous.TimeZone,
-		Memory: previous.Memory, Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true})
+		Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true})
 	// A session takes its name from its opening message, so a rewritten one
 	// renames it unless the name was typed.
 	if s.firstTurn() {
@@ -1125,14 +1120,11 @@ func (e *Engine) Stop(id string) (State, error) {
 	s.mu.Lock()
 	cancel := s.cancel
 	state := s.state
-	if s.routineTurn && e.ctx.Err() == nil {
-		s.routineStopped = true
-	}
 	s.mu.Unlock()
 	if state == StateIdle || cancel == nil {
 		return StateIdle, nil
 	}
-	if state == StateCompacting && s.routine == nil {
+	if state == StateCompacting && !s.inRoutine() {
 		return state, ErrCompacting
 	}
 	cancel()
@@ -1817,11 +1809,6 @@ func (e *Engine) fail(s *Session, err error, clock turnClock) {
 	if kind == "" {
 		kind = "internal"
 	}
-	s.mu.Lock()
-	if s.routineTurn {
-		s.routineDetail, s.routineCategory = err.Error(), kind
-	}
-	s.mu.Unlock()
 	e.setState(s, StateFailed)
 	e.publish(s.ID, ev("error", map[string]any{"kind": kind, "message": err.Error()}))
 	e.endTurn(s, StateIdle, "error", 0, clock)
@@ -1906,9 +1893,7 @@ func (e *Engine) finish(s *Session, next State, finishReason string, iterations 
 	// before a new message can start another.
 	e.applyMove(s)
 	// The terminal marker and transcript reach disk before the root is released.
-	if !e.finishRoutine(s, finishReason) {
-		e.save(s)
-	}
+	e.save(s)
 	s.mu.Lock()
 	s.state = next
 	s.turnAgent = nil
@@ -1943,6 +1928,7 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 	}
 	clock.agent, clock.model = a.Name, a.Model
 	cfg := e.cfg.Config()
+	cfg.Mode = e.toolPolicy(s, cfg.Mode)
 	// The agent, the settings and the capabilities are read once and hold for
 	// the whole turn, and so does the backend they resolve to. All of them
 	// decide how the template renders the prompt, so a change that lands
@@ -1969,7 +1955,7 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 	runner.Folders = slices.Clone(s.Folders)
 	s.mu.Unlock()
 	runner.HideState(e.cfg.Paths())
-	runner.ProjectWritesOnly = s.routine != nil
+	runner.ProjectWritesOnly = s.inRoutine()
 	runner.FenceOff(e.Fence(s))
 	runner.Seen = s.seen
 	runner.SpillTo(e.store.SpillDir(s.ID))
@@ -2188,14 +2174,16 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 				continue
 			}
 			calls++
-			// A tool the mode does not run or the toolset does not offer is
-			// answered here; a tool withheld from this session alone reaches
-			// its own tool, which says why it is not taken.
+			// A tool the mode does not run or this turn did not send is
+			// answered here, so a subagent or a routine cannot call what its
+			// request left out.
 			var rejected store.Entry
 			var concrete resolvedCall
 			var record *store.PermissionRecord
-			if tools.Known(call.Function.Name) && (!b.offer.InMode(call.Function.Name) || !b.offer.InSet(call.Function.Name)) {
+			if tools.Known(call.Function.Name) && (!b.offer.InMode(call.Function.Name) || withheld(b.offer, call.Function.Name)) {
 				rejected = e.unavailable(s, call, b.offer)
+			} else if err := b.refuse(cfg, call); err != nil {
+				rejected = e.appendTool(s, call, nil, failedTool(err))
 			} else {
 				var err error
 				concrete, err = e.resolveCall(ctx, s, b.offer.Mode, call)
@@ -2224,11 +2212,13 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 			if decision.Kind != perms.DecideDeny {
 				e.publishStarted(s, runner, call, i)
 				e.markStarted(s, call)
-				if call.Function.Name == "subagent" {
+				// Calls this turn did not send run one at a time, so each
+				// passes the check above.
+				if call.Function.Name == "subagent" && b.offer.Agents {
 					e.prelaunch(s, res.ToolCalls, i)
 				}
 			}
-			if s.routine != nil && record.Decision == "auto" && !e.autoAllow(s, runner, e.toolPolicy(s, cfg.Mode), concrete.offered, record) {
+			if s.inRoutine() && record.Decision == "auto" && !e.autoAllow(s, runner, e.toolPolicy(s, cfg.Mode), concrete.offered, record) {
 				decision, stopped = e.decide(ctx, s, cfg, a, runner, concrete, record)
 				if stopped {
 					e.stopWith(s, call, record, clock)
@@ -2778,9 +2768,15 @@ type readCall struct {
 	record *store.PermissionRecord
 }
 
+// withheld reports whether this turn's request left a tool out. subagent is
+// left to its own tool, which says why no agent can take the work.
+func withheld(o tools.Offer, name string) bool {
+	return !o.InSet(name) || (name != "subagent" && !o.Sends(name))
+}
+
 // readRun binds each consecutive read to its own definition and permission.
 func (e *Engine) readRun(ctx context.Context, s *Session, cfg config.Config, offer tools.Offer, runner *tools.Runner, calls []llm.ToolCall) []readCall {
-	if s.routine != nil {
+	if s.inRoutine() {
 		return nil
 	}
 	if len(calls) < 2 {
@@ -2789,7 +2785,7 @@ func (e *Engine) readRun(ctx context.Context, s *Session, cfg config.Config, off
 	var batch []readCall
 	for _, call := range calls {
 		name := call.Function.Name
-		if (!readTools[name] && name != "tool_call") || !offer.InMode(name) || !offer.InSet(name) {
+		if (!readTools[name] && name != "tool_call") || !offer.InMode(name) || withheld(offer, name) {
 			break
 		}
 		target, err := e.resolveCall(ctx, s, offer.Mode, call)
@@ -2875,15 +2871,28 @@ func (e *Engine) runTool(ctx context.Context, s *Session, runner *tools.Runner, 
 		case "processes":
 			res, err = e.listProcesses(s)
 		case "remember":
-			var note rememberArgs
-			if err = tools.DecodeArgs("remember", args, &note); err == nil {
-				err = e.cfg.Remember(note.Text)
-				res.Output = "Saved for new conversations and the next compaction."
+			var a tools.RememberArgs
+			if err = tools.DecodeArgs("remember", args, &a); err == nil {
+				if a.Forget {
+					// This conversation still lists the note in its prompt, which is
+					// left as it is, so the result says to stop applying it.
+					err = e.cfg.Forget(a.Note)
+					res.Output = "removed: stop applying this note, in this conversation too"
+				} else {
+					err = e.cfg.Remember(a.Note)
+					res.Output = "saved for new conversations"
+				}
+			}
+		case "schedule":
+			var a tools.ScheduleArgs
+			if err = tools.DecodeArgs("schedule", args, &a); err == nil {
+				var r routines.Routine
+				if r, err = scheduled(a); err == nil {
+					res.Output, err = e.createRoutine(s, r)
+				}
 			}
 		case "todo_write":
 			res, err = e.writeTodos(s, args)
-		case "schedule":
-			res, err = e.proposeRoutine(ctx, s, call)
 		case "ask_user_question":
 			res, err = e.askQuestion(ctx, s, call)
 		case "subagent":
@@ -2973,7 +2982,7 @@ func (e *Engine) runBash(ctx context.Context, s *Session, runner *tools.Runner, 
 	if err := tools.DecodeArgs("bash", raw, &args); err != nil {
 		return tools.Result{}, err
 	}
-	if args.Background && s.routine != nil {
+	if args.Background && s.inRoutine() {
 		return tools.Result{}, errors.New("Routine commands must finish in the foreground")
 	}
 	if !args.Background {
@@ -3025,7 +3034,7 @@ func (e *Engine) watchBash(ctx context.Context, s *Session, runner *tools.Runner
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	var after <-chan time.Time
-	if wait := runner.BackgroundAfter; s.routine == nil && wait > 0 && wait < timeout {
+	if wait := runner.BackgroundAfter; !s.inRoutine() && wait > 0 && wait < timeout {
 		t := time.NewTimer(wait)
 		defer t.Stop()
 		after = t.C
@@ -3079,7 +3088,7 @@ func (e *Engine) ShellAction(id, callID, action string) error {
 		return err
 	}
 	s.mu.Lock()
-	if s.routine != nil && action == shellBackground {
+	if s.RoutineMode != "" && action == shellBackground {
 		s.mu.Unlock()
 		return errors.New("Routine commands must finish in the foreground")
 	}
@@ -3200,9 +3209,19 @@ func permissionRecord(call llm.ToolCall) (*store.PermissionRecord, error) {
 		err = tools.DecodeArgs(name, raw, &args)
 		r.Command = args.Query
 	case "remember":
-		var args rememberArgs
+		var args tools.RememberArgs
 		err = tools.DecodeArgs(name, raw, &args)
-		r.Command = strings.TrimSpace(args.Text)
+		r.Command = args.Note
+		if args.Forget {
+			r.Command = "Forget: " + args.Note
+		}
+	case "schedule":
+		var args tools.ScheduleArgs
+		if err = tools.DecodeArgs(name, raw, &args); err == nil {
+			var routine routines.Routine
+			routine, err = scheduled(args)
+			r.Command = proposal(routine)
+		}
 	default:
 		if mcp.IsWire(name) {
 			r.Command = string(raw)
@@ -3212,14 +3231,6 @@ func permissionRecord(call llm.ToolCall) (*store.PermissionRecord, error) {
 		return nil, err
 	}
 	return r, nil
-}
-
-func (e *Engine) readSessionMemory() (*string, string) {
-	m, err := e.cfg.Memory()
-	if err != nil {
-		return new(string), "Memory could not be loaded. " + err.Error()
-	}
-	return &m.Text, ""
 }
 
 // compact replaces the in-context set with one summary of everything but the
@@ -3276,10 +3287,14 @@ func (e *Engine) compact(ctx context.Context, s *Session, back Backend, a config
 		return errors.New("The model returned an empty summary: try again or start a new session")
 	}
 
-	var memory *string
-	var warning string
+	// The notes are read again, as a new conversation reads them, and held
+	// only once the compacted session is saved.
+	var notes []string
+	fresh := false
 	if s.Parent == "" {
-		memory, warning = e.readSessionMemory()
+		if n, err := e.cfg.Memory(); err == nil {
+			notes, fresh = n, true
+		}
 	}
 	s.mu.Lock()
 	e.waitSavedLocked(s)
@@ -3291,16 +3306,11 @@ func (e *Engine) compact(ctx context.Context, s *Session, back Backend, a config
 		s.mu.Unlock()
 		return err
 	}
-	if warning != "" {
-		memory = nil
-		for _, entry := range s.Entries {
-			if entry.InContext && entry.Memory != nil {
-				memory = entry.Memory
-			}
-		}
-	}
 	// Build the replacement on a copy so a failed write leaves the active context intact.
 	doc := s.doc()
+	if fresh {
+		doc.Memory = notes
+	}
 	next := Session{Entries: doc.Entries, ContextBase: s.ContextBase, turnSeq: s.turnSeq, usageSince: s.usageSince}
 	// The kept messages are found again by sequence number, since the turn
 	// may have appended since the request was made.
@@ -3330,7 +3340,7 @@ func (e *Engine) compact(ctx context.Context, s *Session, back Backend, a config
 	if request := recentRequest(s.Entries, tailSeq, kept, mode == config.WorkExecute && carry != ""); request != "" {
 		meta["last_user"] = request
 	}
-	entry := next.appendEntry(store.Entry{Memory: memory, Kind: "compaction", Role: "user",
+	entry := next.appendEntry(store.Entry{Kind: "compaction", Role: "user",
 		Content: summary, InContext: true, Visible: true, Meta: meta, Usage: rec})
 	after := next.computeFill()
 	meta["after"] = after
@@ -3340,9 +3350,9 @@ func (e *Engine) compact(ctx context.Context, s *Session, back Backend, a config
 		return err
 	}
 	s.Entries, s.Updated, s.turnSeq, s.Compactions = doc.Entries, doc.Updated, next.turnSeq, doc.Compactions
+	s.Memory = doc.Memory
 	s.mu.Unlock()
 
-	e.showNote(s, &s.memoryNote, warning)
 	// The stream numbers its events as seq, so the entry's number is entry.
 	e.publish(s.ID, ev("compacted", map[string]any{"before": before, "after": after, "summary": summary, "entry": entry.Seq}))
 	return nil
@@ -3364,6 +3374,17 @@ func recentRequest(entries []store.Entry, tailSeq int, kept, planCarried bool) s
 		}
 	}
 	return strings.Join(messages, "\n\n")
+}
+
+// loadMemory gives a conversation the saved notes. A subagent gets none, and
+// notes that cannot be read leave what is held. The caller holds the lock.
+func (e *Engine) loadMemory(s *Session) {
+	if s.Parent != "" {
+		return
+	}
+	if notes, err := e.cfg.Memory(); err == nil {
+		s.Memory = notes
+	}
 }
 
 // answerTarget is the request an answer-now names and the server it went to.

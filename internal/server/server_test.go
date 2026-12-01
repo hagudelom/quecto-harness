@@ -1763,7 +1763,7 @@ func TestTheToolsDebugView(t *testing.T) {
 		t.Errorf("the minimal prompt names a tool it does not send: %q", p)
 	}
 	p, _ = prompts["full"].(string)
-	if !strings.Contains(p, "Tools: read, read_image, grep, web_search, write, edit, remember, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, bash, change_directory, request_directory, processes, schedule.") {
+	if !strings.Contains(p, "Tools: read, read_image, grep, web_search, write, edit, remember, schedule, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, bash, change_directory, request_directory, processes.") {
 		t.Errorf("the full prompt does not name every tool: %q", p)
 	}
 	if strings.Contains(p, "not in that list") {
@@ -1774,7 +1774,7 @@ func TestTheToolsDebugView(t *testing.T) {
 	}
 	configured := decode(t, f.do(t, "GET", "/api/tools", nil))
 	prompts = configured["prompts"].(map[string]any)
-	if full := prompts["full"].(string); !strings.Contains(full, "processes, schedule, tool_search, tool_call.") || strings.Contains(full, "not in that list") {
+	if full := prompts["full"].(string); !strings.Contains(full, "processes, tool_search, tool_call.") || strings.Contains(full, "not in that list") {
 		t.Errorf("full prompt with a disabled server: %q", full)
 	}
 	if prompts["minimal"] != body["prompts"].(map[string]any)["minimal"] {
@@ -3961,40 +3961,6 @@ func TestRunSnapshotNamesOnlyAnAvailableLauncher(t *testing.T) {
 	}
 }
 
-// The settings dialog saves and reads back which tools a server offers.
-func TestTheMCPToolChoiceIsSaved(t *testing.T) {
-	f := newFixture(t)
-	body := map[string]any{"servers": []map[string]any{{
-		"name": "notes", "transport": "http", "url": "http://127.0.0.1:1/mcp",
-		"enabled_tools": []string{}, "disabled_tools": []string{"write"},
-	}, {
-		"name": "wiki", "transport": "http", "url": "http://127.0.0.1:1/wiki",
-	}}}
-	if w := f.do(t, "PUT", "/api/mcp", body); w.Code != http.StatusOK {
-		t.Fatalf("save = %d %s", w.Code, w.Body.String())
-	}
-	got := decode(t, f.do(t, "GET", "/api/mcp", nil))
-	servers, _ := got["servers"].([]any)
-	if len(servers) != 2 {
-		t.Fatalf("servers = %v", got)
-	}
-	byName := map[string]map[string]any{}
-	for _, s := range servers {
-		srv, _ := s.(map[string]any)
-		name, _ := srv["name"].(string)
-		byName[name] = srv
-	}
-	notes := byName["notes"]
-	enabled, isList := notes["enabled_tools"].([]any)
-	disabled, _ := notes["disabled_tools"].([]any)
-	if !isList || len(enabled) != 0 || len(disabled) != 1 || disabled[0] != "write" {
-		t.Errorf("notes: enabled = %v, disabled = %v", notes["enabled_tools"], notes["disabled_tools"])
-	}
-	if v, ok := byName["wiki"]["enabled_tools"]; !ok || v != nil {
-		t.Errorf("wiki: enabled = %v, want null", v)
-	}
-}
-
 func TestGetSessionTellsMissingFromUnreadable(t *testing.T) {
 	f := newFixture(t)
 	if w := f.do(t, "GET", "/api/sessions/sess_aaaaaaaaaaaaaaaa", nil); w.Code != http.StatusNotFound {
@@ -4006,5 +3972,38 @@ func TestGetSessionTellsMissingFromUnreadable(t *testing.T) {
 	}
 	if w := f.do(t, "GET", "/api/sessions/sess_cccccccccccccccc", nil); w.Code != http.StatusInternalServerError {
 		t.Fatalf("unreadable session: %d %s", w.Code, w.Body)
+	}
+}
+
+// Settings is told why memory.md cannot be read, and may write over it.
+func TestMemoryThatCannotBeRead(t *testing.T) {
+	f := newFixture(t)
+	path := f.cfg.Paths().Memory
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", config.MaxMemoryBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := f.do(t, "GET", "/api/memory", nil)
+	if got := decode(t, w); w.Code != http.StatusOK || got["problem"] == nil {
+		t.Fatalf("GET = %d %v", w.Code, got)
+	}
+	if w := f.do(t, "PUT", "/api/memory", map[string]any{"base": []string{}, "notes": []string{"one"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("an ordinary save answered %d", w.Code)
+	}
+	put := map[string]any{"notes": []string{"one"}, "replace": true}
+	if w := f.do(t, "PUT", "/api/memory", put); w.Code != http.StatusOK {
+		t.Fatalf("replace answered %d: %s", w.Code, w.Body)
+	}
+	if w := f.do(t, "PUT", "/api/memory", put); w.Code != http.StatusConflict {
+		t.Fatalf("a second replace answered %d", w.Code)
+	}
+	// A directory is not offered for replacing, since that would lose it.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, "GET", "/api/memory", nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("GET on a directory answered %d", w.Code)
 	}
 }

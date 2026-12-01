@@ -165,10 +165,9 @@ func TestAPlanIsRevisedThenApprovedAndCarriedOut(t *testing.T) {
 	if h.replay.Count() != 7 {
 		t.Fatalf("requests = %d, want four plan requests, one execute and two rounds sent back", h.replay.Count())
 	}
-	// Approving the plan adds schedule to the tool list for execution.
+	// Approving the plan changes neither the tools sent nor the system message.
 	exec := h.replay.Body(4)
-	if !slices.Equal(sentTools(exec), append(slices.Clone(got), "schedule")) ||
-		strings.Replace(systemOf(exec), ", schedule.", ".", 1) != systemOf(body) {
+	if !slices.Equal(sentTools(exec), got) || systemOf(exec) != systemOf(body) {
 		t.Errorf("execute request sent %v and a different system message", sentTools(exec))
 	}
 	users := usersOf(exec)

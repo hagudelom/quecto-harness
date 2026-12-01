@@ -27,10 +27,8 @@ type mcpServerJSON struct {
 	TimeoutS  int               `json:"timeout_s"`
 	ReadOnly  bool              `json:"read_only"`
 	Allow     []string          `json:"allow"`
-	// EnabledTools is null when every tool is offered but those disabled.
-	EnabledTools  []string `json:"enabled_tools"`
-	DisabledTools []string `json:"disabled_tools"`
-	Problem       string   `json:"problem"`
+	Disabled  []string          `json:"disabled_tools"`
+	Problem   string            `json:"problem"`
 
 	State   string   `json:"state"`
 	Error   string   `json:"error"`
@@ -38,6 +36,8 @@ type mcpServerJSON struct {
 	Running int      `json:"running"`
 	Listed  bool     `json:"listed"`
 	Project string   `json:"listed_project,omitempty"`
+
+	Descriptions map[string]string `json:"descriptions"`
 }
 
 func toMCPServerJSON(srv config.MCPServer, st mcp.ServerStatus) mcpServerJSON {
@@ -45,13 +45,13 @@ func toMCPServerJSON(srv config.MCPServer, st mcp.ServerStatus) mcpServerJSON {
 		Name: srv.Name, Enabled: srv.Enabled, Transport: string(srv.Transport),
 		Command: srv.Command, Args: orEmpty(srv.Args), Env: orEmptyMap(srv.Env), Cwd: srv.Cwd,
 		URL: srv.URL, Headers: orEmptyMap(srv.Headers), TimeoutS: int(srv.Timeout / time.Second),
-		ReadOnly: srv.ReadOnly, Allow: orEmpty(srv.Allow), Problem: srv.Problem,
-		EnabledTools: srv.EnabledTools, DisabledTools: orEmpty(srv.DisabledTools),
-		State: string(mcp.StateIdle), Tools: []string{},
+		ReadOnly: srv.ReadOnly, Allow: orEmpty(srv.Allow), Disabled: orEmpty(srv.Disabled), Problem: srv.Problem,
+		State: string(mcp.StateIdle), Tools: []string{}, Descriptions: map[string]string{},
 	}
 	if st.Name != "" {
 		out.State, out.Tools, out.Running = string(st.State), st.Tools, st.Running
 		out.Listed, out.Project = st.Listed, st.Project
+		out.Descriptions = orEmptyMap(st.Descriptions)
 		if st.Error != "" {
 			out.Error = "The last start failed: " + st.Error
 		}
@@ -97,9 +97,7 @@ type mcpServerBody struct {
 	TimeoutS  int               `json:"timeout_s"`
 	ReadOnly  bool              `json:"read_only"`
 	Allow     []string          `json:"allow"`
-	// EnabledTools absent or null offers every tool not disabled.
-	EnabledTools  []string `json:"enabled_tools"`
-	DisabledTools []string `json:"disabled_tools"`
+	Disabled  []string          `json:"disabled_tools"`
 }
 
 var mcpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -121,7 +119,7 @@ func (b mcpServerBody) record() (config.MCPServer, error) {
 		Command:   strings.TrimSpace(b.Command), Args: b.Args, Env: cleanMap(b.Env),
 		Cwd: strings.TrimSpace(b.Cwd), URL: strings.TrimSpace(b.URL), Headers: cleanMap(b.Headers),
 		Timeout: time.Duration(b.TimeoutS) * time.Second, ReadOnly: b.ReadOnly, Allow: b.Allow,
-		EnabledTools: b.EnabledTools, DisabledTools: b.DisabledTools,
+		Disabled: b.Disabled,
 	}
 	if len(srv.Args) == 0 {
 		srv.Args = nil
@@ -163,13 +161,15 @@ func (s *Server) putMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		records = append(records, srv)
 	}
+	s.savingMCP.Lock()
 	saved, err := s.cfg.SetMCP(records)
+	if m := s.engine.MCP(); err == nil && m != nil {
+		m.Configure(saved)
+	}
+	s.savingMCP.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if m := s.engine.MCP(); m != nil {
-		m.Configure(saved)
 	}
 	s.writeMCP(w, http.StatusOK)
 }

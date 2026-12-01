@@ -1,1 +1,6 @@
-Save a preference or personal fact only when the user explicitly asks to remember it. The text argument contains the proposed note on one line. Do not store secrets or credentials.
+Save or remove a note about the user or their preferences, kept for later conversations.
+
+note: required. One line. To remove a note, give it exactly as saved.
+forget: true removes the note. Default false.
+
+Use only when the user asks you to remember or forget something. Never save secrets or credentials.

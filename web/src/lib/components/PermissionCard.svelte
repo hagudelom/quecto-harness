@@ -64,13 +64,16 @@
     }
   });
 
+  const forgets = $derived(item.command.startsWith("Forget: "));
+
   function cardTitle(tool: string, agent: string): string {
     const parts = mcpOf(tool);
     if (parts) {
       const action = `use ${parts.tool} on ${parts.server}`;
       return agent ? `${agent} wants to ${action}` : `Wants to ${action}`;
     }
-    if (tool === "remember") return "Save this note to memory?";
+    if (tool === "remember") return forgets ? "Remove this note from memory?" : "Save this note to memory?";
+    if (tool === "schedule") return "Create this routine?";
     if (tool === "change_directory") {
       return agent ? `${agent} wants to move this conversation to a folder` : "Wants to move this conversation to a folder";
     }
@@ -113,14 +116,14 @@
 
   {#if picking}
     <p class="mx-4 mt-1.5 text-[13px] text-muted">This conversation can then read and write in it.</p>
-    <div class="flex flex-wrap items-center gap-2 px-4 py-3">
+    <div class="field-row flex-wrap px-4 py-3">
       <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => void pick()}>Choose folder</button>
       <input
-        class="input input-tall !w-[220px] !rounded-full"
+        class="input !w-[220px] !flex-none"
         placeholder="Or type a full path"
         aria-label="Folder path"
         bind:value={typed}
-        onkeydown={(e) => e.key === "Enter" && useTyped()}
+        onkeydown={(e) => e.key === "Enter" && !e.isComposing && useTyped()}
       />
       <button class="chip chip-tall" disabled={sent || !typed.trim()} onclick={useTyped}>Use path</button>
       <button
@@ -133,9 +136,9 @@
     </div>
   {:else}
     <pre class="mono-block mx-4 mt-2.5">{shown}</pre>
-    <div class="flex flex-wrap items-center gap-2 px-4 py-3">
+    <div class="field-row flex-wrap px-4 py-3">
       <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => send({ decision: "once" })}>
-        {item.tool === "change_directory" ? "Move" : "Allow once"}
+        {item.tool === "remember" ? (forgets ? "Remove note" : "Save note") : item.tool === "schedule" ? "Create routine" : item.tool === "change_directory" ? "Move" : "Allow once"}
       </button>
       {#if canAlways}
         <button
@@ -145,7 +148,7 @@
         >
           Allow always
         </button>
-        <input class="input input-tall !w-[180px] !rounded-full" bind:value={prefix} aria-label="Allowed prefix" />
+        <input class="input !w-[180px] !flex-none" bind:value={prefix} aria-label="Allowed prefix" />
       {:else if mcp}
         <button class="chip chip-tall" disabled={sent} onclick={() => send({ decision: "always", prefix: "" })}>
           Allow always
@@ -162,9 +165,9 @@
   {/if}
 
   {#if asking}
-    <div class="flex items-center gap-2 px-4 pb-3">
+    <div class="field-row px-4 pb-3">
       <input
-        class="input input-tall !rounded-full"
+        class="input"
         placeholder="Reason, optional"
         bind:value={reason}
         onkeydown={(e) => e.key === "Enter" && send({ decision: "deny", reason: reason.trim() })}

@@ -1,18 +1,13 @@
-import { randomID } from "../id";
 import type {
-  Routine,
-  RoutineDraft,
-  RoutineInbox,
-  RoutineRun,
   Agent,
   Effort,
+  PermMode,
   AgentPatch,
   DeletionPreview,
   TrashFailure,
   Answer,
   Attached,
   Config,
-  Memory,
   EventHandler,
   DiffKind,
   Git,
@@ -38,6 +33,8 @@ import type {
   SearchPatch,
   SearchProbe,
   McpServer,
+  Routine,
+  RoutineDraft,
   McpServerRecord,
   McpProbe,
   Sent,
@@ -52,8 +49,8 @@ import type {
   ToolsetDebug,
   Usage,
   WorkMode,
+  Memory,
 } from "./types";
-import { ApiError } from "./http";
 import { applyEvent, joinSteers, nextId, outcomeLabel, pushUser } from "../transcript";
 import { answerText, type Asked } from "../question";
 
@@ -70,6 +67,7 @@ const MOCK_COMPACT_FLOOR = 1000;
 const MOCK_TOOL_SPECS: ToolSpec[] = [
   {
     name: "read",
+    tokens: 200,
     description: "Read a text file in the project; returns numbered lines.",
     params: [
       { name: "path", type: "string", description: "Path relative to the project root.", required: true },
@@ -79,6 +77,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "grep",
+    tokens: 200,
     description: "Find files by name and lines by content.",
     params: [
       { name: "text", type: "string", description: "Text to look for inside files.", required: false },
@@ -89,6 +88,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "web_search",
+    tokens: 200,
     description: "Search the web; each result carries the part of its page that answers the query.",
     params: [
       { name: "query", type: "string", description: "What to search for.", required: true },
@@ -97,6 +97,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "write",
+    tokens: 200,
     description: "Write content to a file, creating or replacing it.",
     params: [
       { name: "path", type: "string", description: "Path relative to the project root.", required: true },
@@ -105,6 +106,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "edit",
+    tokens: 200,
     description: "Replace one exact run of text in a file.",
     params: [
       { name: "path", type: "string", description: "Path relative to the project root.", required: true },
@@ -114,16 +116,19 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "remember",
+    tokens: 60,
     description: "Save a preference when explicitly requested.",
     params: [{ name: "text", type: "string", description: "One note.", required: true }],
   },
   {
     name: "todo_write",
+    tokens: 200,
     description: "Keep a short plan for the work in hand.",
     params: [{ name: "todos", type: "array", description: "The whole plan, in order.", required: true }],
   },
   {
     name: "ask_user_question",
+    tokens: 200,
     description: "Ask the user one or more questions and wait for the answers.",
     params: [
       { name: "questions", type: "array", description: "One question, or several together.", required: true },
@@ -131,15 +136,17 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "write_plan",
+    tokens: 200,
     description: "Write sections of a plan draft.",
     params: [
       { name: "title", type: "string", description: "The change, in a few words.", required: false },
       { name: "steps", type: "array", description: "The work in order.", required: false },
     ],
   },
-  { name: "exit_plan_mode", description: "Put the plan draft to the user for approval.", params: [] },
+  { name: "exit_plan_mode", tokens: 200, description: "Put the plan draft to the user for approval.", params: [] },
   {
     name: "subagent",
+    tokens: 200,
     description: "Delegate a task to an agent and wait for its result.",
     params: [
       { name: "agent", type: "string", description: "The name of the agent to run.", required: true },
@@ -149,6 +156,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "send_message",
+    tokens: 200,
     description: "Send one message to the agent at the other end of a call.",
     params: [
       { name: "to", type: "string", description: "The handle, or parent.", required: true },
@@ -157,6 +165,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "bash",
+    tokens: 200,
     description: "Run a shell command in the project root.",
     params: [
       { name: "command", type: "string", description: "The command line to run.", required: true },
@@ -166,6 +175,7 @@ const MOCK_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "processes",
+    tokens: 200,
     description: "List the commands running in the background for this session.",
     params: [],
   },
@@ -176,11 +186,14 @@ const MOCK_TOOLSET_DEBUG: ToolsetDebug = {
   sent: {
     full: MOCK_TOOL_SPECS.map((t) => t.name),
     minimal: ["read", "write", "edit", "bash", "processes"],
+    readonly: ["read", "read_image", "grep", "web_search", "ask_user_question"],
   },
+  linked: [["bash", "processes"], ["write_plan", "exit_plan_mode"], ["subagent", "send_message"]],
   prompts: {
+    readonly: "",
     full:
       "You are a coding agent working in /Users/jay/Projects/Personal/quecto-harness on darwin.\n" +
-      "Tools: read, grep, web_search, write, edit, remember, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, bash, processes.\n\n" +
+      "Tools: read, grep, web_search, write, edit, remember, schedule, todo_write, ask_user_question, write_plan, exit_plan_mode, subagent, send_message, bash, processes.\n\n" +
       "Use the grep tool, not a shell command, to locate files and lines.\n" +
       "Use the read tool, not cat, head or sed, to read a file.\n" +
       "Check the exit code of every bash result, and look into a failure before moving on.",
@@ -661,62 +674,13 @@ function baseName(path: string): string {
 // The whole harness backend, faked in memory. Turns follow a fixed script and
 // every delay is a timer, so the flow can be clicked through end to end.
 export class MockApi implements HarnessApi {
-  private routines: Routine[] = [];
-  private routineRuns = new Map<string, RoutineRun>();
-
-  async previewRoutine(): Promise<{ zone: string }> {
-    return { zone: "UTC" };
-  }
-
-  async routineInbox(): Promise<RoutineInbox> {
-    const runs = Array.from(this.routineRuns.values()).reverse();
-    return { routines: this.routines.slice(), runs, zone: "UTC", unread: runs.filter((r) => r.seen < r.revision).length };
-  }
-
-  async createRoutine(draft: RoutineDraft): Promise<Routine> {
-    const routine = { ...draft, id: randomID() };
-    this.routines.push(routine);
-    return routine;
-  }
-
-  async updateRoutine(id: string, patch: Partial<RoutineDraft>): Promise<Routine> {
-    const routine = this.routines.find((r) => r.id === id);
-    if (!routine) throw new Error("Routine not found.");
-    return Object.assign(routine, patch);
-  }
-
-  async deleteRoutine(id: string): Promise<void> {
-    this.routines = this.routines.filter((r) => r.id !== id);
-    for (const [key, run] of this.routineRuns) {
-      if (run.routineId === id && run.finishedAt) this.routineRuns.delete(key);
-    }
-  }
-
-  async runRoutine(id: string, key: string): Promise<RoutineRun> {
-    const existing = this.routineRuns.get(key);
-    if (existing) return existing;
-    const routine = this.routines.find((r) => r.id === id);
-    if (!routine) throw new Error("Routine not found.");
-    const now = new Date().toISOString();
-    const run: RoutineRun = {
-      id: randomID(), routineId: id, name: routine.name, project: routine.project,
-      scheduledAt: now, startedAt: now, finishedAt: now, trigger: "manual", status: "skipped",
-      detail: "Starting a turn requires a running harness.", revision: 1, seen: 0,
-    };
-    this.routineRuns.set(key, run);
-    return run;
-  }
-
-  async readRoutineRun(id: string, revision: number): Promise<void> {
-    const run = Array.from(this.routineRuns.values()).find((r) => r.id === id);
-    if (run) run.seen = Math.max(run.seen, Math.min(run.revision, revision));
-  }
 
   private config: Config = {
     listen: "127.0.0.1:7331",
     agent: "agt_local",
     permissions: "ask",
     toolset: "full",
+    tools: [],
     compact_at: 0.8,
     max_tool_calls: 50,
     subagent_wait: false,
@@ -746,8 +710,13 @@ export class MockApi implements HarnessApi {
       timeout_s: 300,
       read_only: false,
       allow: ["get_objects_summary"],
-      enabled_tools: null,
-      disabled_tools: [],
+      disabled_tools: ["search_api_docs"],
+      descriptions: {
+        execute_blender_code: "Run Python with full bpy access in the live Blender session.",
+        get_objects_summary: "The collection hierarchy and its objects.",
+        get_screenshot_of_window_as_image: "A screenshot of the Blender window.",
+        search_api_docs: "Full-text search over the bundled API reference.",
+      },
       problem: "",
       state: "running",
       error: "",
@@ -769,8 +738,8 @@ export class MockApi implements HarnessApi {
       timeout_s: 0,
       read_only: true,
       allow: [],
-      enabled_tools: null,
       disabled_tools: [],
+      descriptions: {},
       problem: "",
       state: "failed",
       error: "The last start failed: reach http://127.0.0.1:3845/mcp: connection refused",
@@ -1058,6 +1027,12 @@ export class MockApi implements HarnessApi {
     await this.tick();
     const t = this.transcripts.get(id);
     if (t) t.effort = effort;
+  }
+
+  async setRoutineMode(id: string, mode: PermMode): Promise<void> {
+    await this.tick();
+    const t = this.transcripts.get(id);
+    if (t) t.routineMode = mode;
   }
 
   async setMode(id: string, mode: WorkMode): Promise<void> {
@@ -1414,19 +1389,6 @@ export class MockApi implements HarnessApi {
     return { ...session };
   }
 
-  private memory: Memory = { text: "", revision: "0" };
-
-  async getMemory(): Promise<Memory> {
-    return { ...this.memory };
-  }
-
-  async replaceMemory(memory: Memory): Promise<Memory> {
-    if (memory.revision !== this.memory.revision) {
-      throw new ApiError("Memory changed since you opened it. Reload before saving.", 409);
-    }
-    this.memory = { text: memory.text, revision: String(Number(this.memory.revision) + 1) };
-    return { ...this.memory };
-  }
 
   async updateConfig(patch: Partial<Config>): Promise<Config> {
     await this.tick(160);
@@ -1438,7 +1400,8 @@ export class MockApi implements HarnessApi {
     await this.tick(160);
     return {
       tools: MOCK_TOOLSET_DEBUG.tools.map((t) => ({ ...t, params: t.params.map((p) => ({ ...p })) })),
-      sent: { full: MOCK_TOOLSET_DEBUG.sent.full.slice(), minimal: MOCK_TOOLSET_DEBUG.sent.minimal.slice() },
+      sent: structuredClone(MOCK_TOOLSET_DEBUG.sent),
+      linked: structuredClone(MOCK_TOOLSET_DEBUG.linked),
       prompts: { ...MOCK_TOOLSET_DEBUG.prompts },
     };
   }
@@ -1467,6 +1430,51 @@ export class MockApi implements HarnessApi {
     return this.mcp.map((s) => structuredClone(s));
   }
 
+  private routines: Routine[] = [
+    {
+      id: "r1", name: "Dependency check", project: "/Users/jay/Projects/Personal/quecto-harness",
+      prompt: "List outdated Go and npm dependencies. Change nothing.", repeat: "weekly", time: "09:00",
+      day: 1, date: "", mode: "ask", enabled: true, catch_up: true, next: "2026-12-07T09:00:00",
+      runs: [{ at: "2026-11-30T09:00:00", session: "s1", state: "waiting" }],
+    },
+  ];
+
+  async listRoutines(): Promise<Routine[]> {
+    await this.tick();
+    return structuredClone(this.routines);
+  }
+
+  async saveRoutine(draft: RoutineDraft): Promise<string> {
+    await this.tick();
+    const id = draft.id || `r${this.routines.length + 1}`;
+    const was = this.routines.find((r) => r.id === id);
+    const next = { ...draft, id, next: was?.next ?? "", runs: was?.runs ?? [] };
+    this.routines = was ? this.routines.map((r) => (r.id === id ? next : r)) : [...this.routines, next];
+    return id;
+  }
+
+  async deleteRoutine(id: string): Promise<void> {
+    await this.tick();
+    this.routines = this.routines.filter((r) => r.id !== id);
+  }
+
+  async runRoutine(_id: string): Promise<void> {
+    await this.tick();
+  }
+
+  private memory = ["Prefers short replies without preamble.", "Never commit without being asked."];
+
+  async getMemory(): Promise<Memory> {
+    await this.tick();
+    return { notes: [...this.memory] };
+  }
+
+  async saveMemory(_base: string[], notes: string[]): Promise<string[]> {
+    await this.tick();
+    this.memory = notes.map((n) => n.trim()).filter(Boolean);
+    return [...this.memory];
+  }
+
   async saveMcp(servers: McpServerRecord[]): Promise<McpServer[]> {
     await this.tick(160);
     const names = new Set<string>();
@@ -1493,6 +1501,7 @@ export class MockApi implements HarnessApi {
         tools: was?.tools ?? [],
         listed: was?.listed ?? false,
         listed_project: was?.listed_project ?? "",
+        descriptions: was?.descriptions ?? {},
         running: was?.running ?? 0,
       };
     });

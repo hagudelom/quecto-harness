@@ -38,16 +38,7 @@ const (
 // Session is one conversation with one model in one project. It is the
 // in-memory authority; store holds the same data on disk.
 type Session struct {
-	// The origin is immutable. Only the process that admitted the original
-	// turn records its result, even if the conversation continues later.
-	routine         *store.Routine
-	routineTurn     bool
-	routineStopped  bool
-	routineResult   string
-	routineDetail   string
-	routineFinished time.Time
-	routineCategory string
-	mu              sync.Mutex
+	mu sync.Mutex
 
 	ID      string
 	Project string
@@ -65,6 +56,8 @@ type Session struct {
 	Effort config.Effort
 	// Toolset is fixed at creation and never written after.
 	Toolset config.Toolset
+	// Tools is the pick of a custom toolset, fixed with it.
+	Tools []string
 	// Plan is the last plan the user approved, which execute mode carries in
 	// its system prompt.
 	Plan *store.Plan
@@ -82,6 +75,11 @@ type Session struct {
 	ContextBase *store.ContextBase
 	Compactions int
 	Todos       []store.Todo
+	// RoutineMode is the permission mode of a conversation a routine started,
+	// used in place of the global one.
+	RoutineMode config.Mode
+	// Memory is held rather than read each turn, so the prompt prefix stands.
+	Memory []string
 
 	// The folder fields below are the document's. Project changes only under
 	// the lock, when a move is applied.
@@ -129,8 +127,7 @@ type Session struct {
 	// rulesNote is the last warning that the project's rules are not in the
 	// prompt, so a file that is still too large is not named again on every
 	// turn. It is not in the document: a restart re-warns once.
-	rulesNote  string
-	memoryNote string
+	rulesNote string
 	// mcpNote is the last report of MCP servers left out of a turn, kept so
 	// the same report is not written twice.
 	mcpNote string
@@ -232,8 +229,8 @@ func newSession(id, project, agentID, model string, set config.Toolset) *Session
 
 func fromDoc(d *store.Session) *Session {
 	return &Session{
-		routine: d.Routine, ID: d.ID, Project: d.Project, AgentID: d.Agent, Parent: d.Parent, Model: d.Model,
-		Mode: d.Mode, Effort: d.Effort, Toolset: d.Toolset, Plan: d.Plan, Draft: d.Draft,
+		ID: d.ID, Project: d.Project, AgentID: d.Agent, Parent: d.Parent, Model: d.Model,
+		Mode: d.Mode, Effort: d.Effort, Toolset: d.Toolset, Tools: d.Tools, Plan: d.Plan, Draft: d.Draft,
 		Created: d.Created, Updated: d.Updated, Title: d.Title, Named: d.Named,
 		Entries:      append([]store.Entry(nil), d.Entries...),
 		NCtx:         d.NCtx,
@@ -242,6 +239,8 @@ func fromDoc(d *store.Session) *Session {
 		usageSince:   d.UsageSince,
 		Compactions:  d.Compactions,
 		Todos:        append([]store.Todo(nil), d.Todos...),
+		Memory:       d.Memory,
+		RoutineMode:  d.RoutineMode,
 		Scratch:      d.Scratch,
 		Folders:      slices.Clone(d.Folders),
 		ScratchID:    d.ScratchID,
@@ -289,14 +288,16 @@ func (s *Session) doc() *store.Session {
 		entries[i] = e
 	}
 	return &store.Session{
-		Routine: s.routineSnapshot(), ID: s.ID, Project: s.Project, Agent: s.AgentID, Parent: s.Parent,
-		Model: s.Model, Mode: s.Mode, Effort: s.Effort, Toolset: s.Toolset, Plan: copyPlan(s.Plan), Draft: copyPlan(s.Draft), Title: s.Title, Named: s.Named,
+		ID: s.ID, Project: s.Project, Agent: s.AgentID, Parent: s.Parent,
+		Model: s.Model, Mode: s.Mode, Effort: s.Effort, Toolset: s.Toolset, Tools: s.Tools, Plan: copyPlan(s.Plan), Draft: copyPlan(s.Draft), Title: s.Title, Named: s.Named,
 		Created: s.Created, Updated: s.Updated,
 		NCtx: s.NCtx, NCtxSource: s.NCtxSource,
 		Compactions: s.Compactions, ContextBase: s.ContextBase, UsageSince: s.usageSince,
-		Todos:   append([]store.Todo(nil), s.Todos...),
-		Entries: entries,
-		Scratch: s.Scratch, ScratchID: s.ScratchID, Folders: slices.Clone(s.Folders), Pending: s.Pending, PendingGrant: s.PendingGrant,
+		Todos:       append([]store.Todo(nil), s.Todos...),
+		Memory:      s.Memory,
+		RoutineMode: s.RoutineMode,
+		Entries:     entries,
+		Scratch:     s.Scratch, ScratchID: s.ScratchID, Folders: slices.Clone(s.Folders), Pending: s.Pending, PendingGrant: s.PendingGrant,
 		LeftIn: s.LeftIn, LeftInID: s.LeftInID, CarryTo: s.CarryTo, CarryToID: s.CarryToID, CarryFiles: s.CarryFiles, Carried: s.Carried,
 	}
 }
@@ -740,10 +741,11 @@ func (s *Session) systemMessage(a config.Agent, osName, date string, b brief) ll
 	names := tools.Names(b.offer)
 	content := prompts.System(prompts.SystemVars{
 		Project: s.Project, OS: osName, Date: date,
-		CanAsk: b.offer.Ask, CanMessage: b.offer.Message, CanSearch: b.offer.Search,
+		CanAsk: b.offer.Ask, CanMessage: b.offer.Message, CanSearch: b.offer.Sends("web_search"),
 		Agents: b.agents, SubagentWait: b.subagentWait, Routine: b.routine, Launcher: b.launcher,
 		Rules: b.rules, RulesName: b.rulesName,
 		Instructions: a.Instructions,
+		Memory:       s.Memory,
 		Tools:        names,
 		NotAllTools:  len(names) < b.offer.AllCount(),
 		Scratch:      b.scratch,
@@ -790,7 +792,7 @@ func (s *Session) contextMessagesUntil(a config.Agent, osName, date string, b br
 		}
 		content := prompts.Compaction(prompts.CompactionVars{
 			Summary: e.Content, Todos: todos, Carry: carry, LastUser: last, Kept: kept})
-		msgs = append(msgs, llm.Message{Role: "user", Content: prompts.MemoryPrefix(e.Memory) + joinMessages(catalogText(e), content)})
+		msgs = append(msgs, llm.Message{Role: "user", Content: joinMessages(catalogText(e), content)})
 	}
 	for i := 0; i < end; i++ {
 		e := s.Entries[i]
@@ -878,7 +880,8 @@ func entryMode(e store.Entry) config.WorkMode {
 // modeRules is what the first message sent in a mode carries in front of it.
 func modeRules(m config.WorkMode, b brief) string {
 	if m == config.WorkPlan {
-		return prompts.ModePlan(b.offer.Ask, b.offer.Search, b.slots(), b.scratch && b.offer.Sends("request_directory"))
+		return prompts.ModePlan(b.offer.Ask, b.offer.Sends("ask_user_question"), b.offer.Sends("web_search"), b.slots(),
+			b.scratch && b.offer.Sends("request_directory"))
 	}
 	return prompts.ModeExecute()
 }
@@ -917,7 +920,7 @@ func userMessage(e store.Entry, images map[string]llm.Part, rules string, featur
 	if rules != "" {
 		text = rules + "\n\n" + text
 	}
-	text = prompts.MemoryPrefix(e.Memory) + joinMessages(catalogText(e), text)
+	text = joinMessages(catalogText(e), text)
 	return withAttachments(text, e.Attachments, images, features)
 }
 
@@ -1118,7 +1121,7 @@ func (s *Session) estimateChars(from int) int {
 		if i <= from || !e.InContext {
 			continue
 		}
-		total += entryChars(e) + len(prompts.MemoryPrefix(e.Memory))
+		total += entryChars(e)
 	}
 	return total
 }
@@ -1197,4 +1200,12 @@ func (s *Session) calendarZone() string {
 		}
 	}
 	return ""
+}
+
+// inRoutine reports whether a routine started this conversation or the one
+// that launched it. Nobody is there to answer such a turn.
+func (s *Session) inRoutine() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.RoutineMode != ""
 }

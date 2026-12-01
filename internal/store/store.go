@@ -87,8 +87,6 @@ type Entry struct {
 
 	Content   string `json:"content,omitempty"`
 	Reasoning string `json:"reasoning,omitempty"`
-	// Memory is the snapshot taken with the opening message or this summary.
-	Memory *string `json:"memory,omitempty"`
 
 	ToolCalls  []llm.ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
@@ -235,9 +233,8 @@ type Plan struct {
 // Session is the on-disk document. The system prompt is not in it: it is
 // regenerated on every request, so editing the prompt reaches old sessions.
 type Session struct {
-	Routine *Routine `json:"routine,omitempty"`
-	ID      string   `json:"id"`
-	Project string   `json:"project"`
+	ID      string `json:"id"`
+	Project string `json:"project"`
 	// Agent is the agent this session last ran under. It is the only record of
 	// that after a restart, which is what tells a reloaded session it moved.
 	Agent string `json:"agent"`
@@ -270,7 +267,13 @@ type Session struct {
 	ContextBase *ContextBase `json:"context_base,omitempty"`
 	UsageSince  int          `json:"usage_since,omitempty"`
 	Todos       []Todo       `json:"todos,omitempty"`
-	Entries     []Entry      `json:"entries"`
+	// Tools is the pick of a session with a custom toolset.
+	Tools []string `json:"tools,omitempty"`
+	// RoutineMode is the permission mode of a conversation a routine started.
+	RoutineMode config.Mode `json:"routine_mode,omitempty"`
+	// Memory is the notes this conversation was started or compacted with.
+	Memory  []string `json:"memory,omitempty"`
+	Entries []Entry  `json:"entries"`
 
 	// Scratch is set while Project is a folder the harness made for a
 	// conversation started without one. Such a folder is not in the project
@@ -357,7 +360,6 @@ type ContextBase struct {
 
 // Summary is what the sidebar needs, cheap enough to keep for every session.
 type Summary struct {
-	Routine    *Routine `json:"routine,omitempty"`
 	unreadable bool
 	checked    os.FileInfo
 	ID         string    `json:"id"`
@@ -1432,11 +1434,7 @@ func summarise(sess *Session, size int64) Summary {
 			messages++
 		}
 	}
-	var routine *Routine
-	if sess.Parent == "" {
-		routine = sess.Routine
-	}
-	return Summary{Routine: routine,
+	return Summary{
 		ID:       sess.ID,
 		Project:  sess.Project,
 		Agent:    sess.Agent,

@@ -18,7 +18,6 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/prompts"
-	"github.com/jesdga95/quecto-harness/internal/routines"
 	"github.com/jesdga95/quecto-harness/internal/store"
 	"github.com/jesdga95/quecto-harness/internal/tools"
 )
@@ -56,23 +55,24 @@ func (p *patch[T]) UnmarshalJSON(b []byte) error {
 }
 
 type configJSON struct {
-	Agent            string  `json:"agent"`
-	Permissions      string  `json:"permissions"`
-	Toolset          string  `json:"toolset"`
-	CompactAt        float64 `json:"compact_at"`
-	Shell            string  `json:"shell"`
-	CommandTimeoutS  int     `json:"command_timeout_s"`
-	BackgroundAfterS int     `json:"background_after_s"`
-	OutputLimitBytes int     `json:"output_limit_bytes"`
-	MaxToolCalls     int     `json:"max_tool_calls"`
-	SubagentWait     bool    `json:"subagent_wait"`
-	Listen           string  `json:"listen"`
-	Note             string  `json:"note,omitempty"`
+	Agent            string   `json:"agent"`
+	Permissions      string   `json:"permissions"`
+	Toolset          string   `json:"toolset"`
+	Tools            []string `json:"tools"`
+	CompactAt        float64  `json:"compact_at"`
+	Shell            string   `json:"shell"`
+	CommandTimeoutS  int      `json:"command_timeout_s"`
+	BackgroundAfterS int      `json:"background_after_s"`
+	OutputLimitBytes int      `json:"output_limit_bytes"`
+	MaxToolCalls     int      `json:"max_tool_calls"`
+	SubagentWait     bool     `json:"subagent_wait"`
+	Listen           string   `json:"listen"`
+	Note             string   `json:"note,omitempty"`
 }
 
 func toConfigJSON(c config.Config) configJSON {
 	return configJSON{
-		Agent: c.AgentID, Permissions: string(c.Mode), Toolset: string(c.Toolset), CompactAt: c.CompactAt,
+		Agent: c.AgentID, Permissions: string(c.Mode), Toolset: string(c.Toolset), Tools: orEmpty(c.Tools), CompactAt: c.CompactAt,
 		Shell: c.Shell, CommandTimeoutS: int(c.CommandTimeout / time.Second),
 		BackgroundAfterS: int(c.BackgroundAfter / time.Second),
 		OutputLimitBytes: c.OutputLimitBytes, MaxToolCalls: c.MaxToolCalls, SubagentWait: c.SubagentWait, Listen: c.Listen,
@@ -622,7 +622,8 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{
 		"id": doc.ID, "project": doc.Project, "scratch": doc.Scratch, "agent": doc.Agent, "model": doc.Model, "parent": doc.Parent,
 		"launcher_gone": doc.Parent != "" && s.engine.LauncherGone(doc.Parent),
-		"updated":       doc.Updated, "mode": string(doc.Mode), "effort": string(doc.Effort), "toolset": string(doc.Toolset), "plan": doc.Plan, "draft": doc.Draft,
+		"updated":       doc.Updated, "mode": string(doc.Mode), "effort": string(doc.Effort), "routine_mode": string(doc.RoutineMode),
+		"toolset": string(doc.Toolset), "tools": orEmpty(doc.Tools), "plan": doc.Plan, "draft": doc.Draft,
 		// A subagent run is reachable only from the transcript that launched
 		// it, so a launcher carries the list of what it launched.
 		"children": s.children(doc.ID),
@@ -645,9 +646,6 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts := sess.Breakdown(); parts != nil {
 		body["breakdown"] = parts
-	}
-	if doc.Routine != nil {
-		body["routine"] = doc.Routine
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -950,14 +948,30 @@ func (s *Server) putEffort(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "effort": body.Effort})
 }
 
-// deleteSession removes a session. A body carries kept, deferred and
-// carry_token from the preview the person saw, and the delete answers 409
-// when any of them changed.
+// removeSession removes a session. A preview carries kept, deferred and
+// carry_token from what the person saw, and the delete answers 409 when any
+// of them changed.
 func (s *Server) removeSession(id string, preview *agent.DeletionPreview) (*store.TrashFailure, error) {
-	if err := s.preserveRoutineResult(id); err != nil {
-		return nil, err
-	}
 	return s.engine.DeleteWithResult(id, preview)
+}
+
+// putPermissions changes the mode of a conversation a routine started.
+func (s *Server) putPermissions(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Permissions string `json:"permissions"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := s.engine.SetRoutineMode(sess.ID, config.Mode(body.Permissions)); err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": sess.ID, "permissions": body.Permissions})
 }
 
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
@@ -1038,7 +1052,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.TimeZone != "" {
-		if _, err := routines.LoadZone(body.TimeZone); err != nil {
+		if _, err := time.LoadLocation(body.TimeZone); err != nil {
 			writeError(w, http.StatusBadRequest, "Unknown calendar time zone")
 			return
 		}
@@ -1311,9 +1325,8 @@ func (s *Server) postPermission(w http.ResponseWriter, r *http.Request) {
 func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		TimeZone string `json:"timeZone"`
-		Options  []int  `json:"options"`
-		Text     string `json:"text"`
+		Options []int  `json:"options"`
+		Text    string `json:"text"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -1322,30 +1335,6 @@ func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 	if !open {
 		writeError(w, http.StatusNotFound, agent.ErrNoSuchQuestion.Error())
 		return
-	}
-	if q.Proposal != nil {
-		if len(body.Options) != 1 {
-			writeError(w, http.StatusBadRequest, "Choose a routine action")
-			return
-		}
-		if body.TimeZone == "" {
-			body.TimeZone = q.Proposal.TimeZone
-		}
-		if body.TimeZone != "" {
-			if _, err := routines.LoadZone(body.TimeZone); err != nil {
-				writeError(w, http.StatusBadRequest, "Unknown calendar time zone")
-				return
-			}
-		}
-		if len(q.Options) > 2 && body.Options[0] == 2 {
-			if _, _, err := s.calendar.PreviewInZone("", "@once "+body.Text, body.TimeZone); err != nil {
-				routineError(w, err)
-				return
-			}
-		} else if body.Text != "" {
-			writeError(w, http.StatusBadRequest, "Choose a routine action")
-			return
-		}
 	}
 	for _, i := range body.Options {
 		if i < 0 || i >= len(q.Options) {
@@ -1361,7 +1350,7 @@ func (s *Server) postQuestion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, agent.ErrNoAnswer.Error())
 		return
 	}
-	if err := s.engine.Answer(id, agent.Answer{Options: body.Options, Text: body.Text, TimeZone: body.TimeZone}); err != nil {
+	if err := s.engine.Answer(id, agent.Answer{Options: body.Options, Text: body.Text}); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -1380,11 +1369,11 @@ func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
 	}
 	day := time.Now().Format("2006-01-02")
 	offer := func(set config.Toolset) tools.Offer {
-		return tools.Offer{Set: set, Mode: config.WorkExecute, Schedule: true, Ask: true, Agents: true, Message: true, Search: true, MCPConfigured: cfg.MCPConfigured}
+		return tools.Offer{Set: set, Mode: config.WorkExecute, Ask: true, Agents: true, Message: true, Search: true, Schedule: true, MCPConfigured: cfg.MCPConfigured}
 	}
 	sent := map[string][]string{}
 	rendered := map[string]string{}
-	for _, set := range []config.Toolset{config.ToolsetFull, config.ToolsetMinimal} {
+	for _, set := range []config.Toolset{config.ToolsetFull, config.ToolsetMinimal, config.ToolsetReadOnly} {
 		o := offer(set)
 		names := tools.Names(o)
 		sent[string(set)] = names
@@ -1403,10 +1392,12 @@ func (s *Server) getTools(w http.ResponseWriter, r *http.Request) {
 		Tools   []tools.ToolDebug   `json:"tools"`
 		Sent    map[string][]string `json:"sent"`
 		Prompts map[string]string   `json:"prompts"`
+		Linked  [][]string          `json:"linked"`
 	}{
 		Tools:   tools.DebugTools(offer(config.ToolsetFull)),
 		Sent:    sent,
 		Prompts: rendered,
+		Linked:  tools.Linked(),
 	})
 }
 
@@ -1414,6 +1405,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Permissions      *string  `json:"permissions"`
 		Toolset          *string  `json:"toolset"`
+		Tools            []string `json:"tools"`
 		CompactAt        *float64 `json:"compact_at"`
 		Shell            *string  `json:"shell"`
 		CommandTimeoutS  *int     `json:"command_timeout_s"`
@@ -1443,12 +1435,28 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := s.cfg.Config()
+	var picked []string
+	if body.Tools != nil {
+		var err error
+		if picked, err = tools.Pick(body.Tools); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if body.Toolset != nil && config.Toolset(*body.Toolset) == config.ToolsetCustom &&
+		len(picked) == 0 && (body.Tools != nil || len(before.Tools) == 0) {
+		writeError(w, http.StatusBadRequest, "Turn on at least one tool")
+		return
+	}
 	cfg, err := s.cfg.Update(func(c *config.Config) {
 		if body.Permissions != nil {
 			c.Mode = config.Mode(*body.Permissions)
 		}
 		if body.Toolset != nil {
 			c.Toolset = config.Toolset(*body.Toolset)
+		}
+		if len(picked) > 0 {
+			c.Tools = picked
 		}
 		if body.CompactAt != nil {
 			c.CompactAt = *body.CompactAt

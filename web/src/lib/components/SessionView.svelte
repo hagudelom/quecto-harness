@@ -1,6 +1,5 @@
 <script lang="ts">
   import ArrowUUpLeft from "phosphor-svelte/lib/ArrowUUpLeftIcon";
-  import { routines, runLabels } from "../state/routines.svelte";
   import Composer from "./Composer.svelte";
   import PanelButton from "./PanelButton.svelte";
   import SidePanel from "./SidePanel.svelte";
@@ -9,7 +8,6 @@
   import { shortPath } from "../format";
   import { arriveComposer } from "../firstsend";
 
-  const routine = $derived(routines.runs.find((r) => r.sessionId === app.sessionId));
   const session = $derived(activeSession());
   const launcher = $derived(app.opened && app.opened.id === app.sessionId && !app.opened.launcherGone ? app.opened.parent : "");
   const showPanel = $derived(app.panel);
@@ -39,9 +37,7 @@
     {/if}
     <div class="flex min-w-0 items-baseline gap-3">
       <h1 class="max-w-[420px] truncate text-[15px] font-medium">{session?.title ?? "Session"}</h1>
-      {#if routine}
-        <span class="truncate text-[12px] text-muted" class:text-warn={routine.status.startsWith("waiting_")}>Routine · {runLabels[routine.status]}</span>
-      {:else if session?.routineMode && !session.parent}
+      {#if session?.routineMode && !session.parent}
         <span class="truncate text-[12px] text-muted">Routine</span>
       {:else if launcher}
         <span class="shrink-0 text-[12.5px] text-muted">Working for another agent</span>

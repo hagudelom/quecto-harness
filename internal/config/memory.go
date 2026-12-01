@@ -1,155 +1,149 @@
 package config
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
-	"syscall"
-	"unicode"
+	"sync"
 	"unicode/utf8"
 )
 
-const memoryLimit = 4096
+// MaxMemoryBytes bounds memory.md, which is sent with every prompt.
+const MaxMemoryBytes = 4096
 
-var (
-	ErrMemoryChanged = errors.New("Memory changed since you opened it. Reload before saving.")
-	ErrMemorySize    = errors.New("Memory exceeds 4096 bytes.")
-)
+// ErrMemoryChanged refuses a save made against notes that are no longer held.
+var ErrMemoryChanged = errors.New("Memory changed since it was opened: reopen Settings and try again")
 
-type Memory struct {
-	Text     string `json:"text"`
-	Revision string `json:"revision"`
-	Warning  string `json:"warning,omitempty"`
+// ErrMemoryNotFile is a memory.md that is not a regular file. Saving cannot
+// replace it without losing what it holds.
+var ErrMemoryNotFile = errors.New("is not a regular file")
+
+// memoryMu orders every read and write of memory.md.
+var memoryMu sync.Mutex
+
+// Memory returns the saved notes, one per line of memory.md.
+func (s *Store) Memory() ([]string, error) {
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	return s.readMemory()
 }
 
-func memoryValue(text string) Memory {
-	return Memory{Text: text, Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
-}
-
-func (s *Store) Memory() (Memory, error) {
-	return s.readMemory(false)
-}
-
-// EditableMemory returns the readable part and a revision for repairing a damaged file.
-func (s *Store) EditableMemory() (Memory, error) { return s.readMemory(true) }
-
-func (s *Store) readMemory(edit bool) (Memory, error) {
-	f, err := os.OpenFile(s.paths.Memory, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return memoryValue(""), nil
+// Remember appends one note. A note already saved is not repeated.
+func (s *Store) Remember(note string) error {
+	note = strings.TrimSpace(note)
+	if note == "" || strings.ContainsAny(note, "\r\n") {
+		return errors.New("A note is one line of text")
 	}
-	if errors.Is(err, syscall.ELOOP) {
-		if !edit {
-			return Memory{}, errors.New("Memory is a symbolic link.")
-		}
-		target, err := os.Readlink(s.paths.Memory)
-		if err != nil {
-			return Memory{}, fmt.Errorf("Read memory link: %w", err)
-		}
-		return Memory{Revision: "link-" + memoryValue(target).Revision, Warning: "Memory is a symbolic link. Save in Settings to replace the link."}, nil
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	notes, err := s.readMemory()
+	if err != nil || slices.Contains(notes, note) {
+		return err
 	}
+	return s.writeMemory(append(notes, note))
+}
+
+// Forget removes one note, given as it is saved.
+func (s *Store) Forget(note string) error {
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	notes, err := s.readMemory()
 	if err != nil {
-		return Memory{}, fmt.Errorf("Read memory: %w", err)
+		return err
+	}
+	i := slices.Index(notes, strings.TrimSpace(note))
+	if i < 0 {
+		return errors.New("No saved note reads that: give it exactly as saved")
+	}
+	return s.writeMemory(slices.Delete(notes, i, i+1))
+}
+
+// SetMemory replaces the notes, provided they still read as base.
+func (s *Store) SetMemory(base, notes []string) ([]string, error) {
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	held, err := s.readMemory()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(held, noteLines(strings.Join(base, "\n"))) {
+		return nil, ErrMemoryChanged
+	}
+	if err := s.writeMemory(noteLines(strings.Join(notes, "\n"))); err != nil {
+		return nil, err
+	}
+	return s.readMemory()
+}
+
+// ReplaceMemory writes notes over a memory.md that cannot be read. One that
+// reads again by now is not replaced.
+func (s *Store) ReplaceMemory(notes []string) ([]string, error) {
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
+	if _, err := s.readMemory(); err == nil {
+		return nil, ErrMemoryChanged
+	} else if errors.Is(err, ErrMemoryNotFile) {
+		return nil, err
+	}
+	if err := s.writeMemory(noteLines(strings.Join(notes, "\n"))); err != nil {
+		return nil, err
+	}
+	return s.readMemory()
+}
+
+// readMemory reads no more of memory.md than the limit allows. Anything but a
+// regular file is refused before it is opened, since opening a pipe waits for
+// a writer.
+func (s *Store) readMemory() ([]string, error) {
+	notFile := fmt.Errorf("%s %w: move it aside, then open Settings again", s.paths.Memory, ErrMemoryNotFile)
+	info, err := os.Stat(s.paths.Memory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, notFile
+	}
+	f, err := os.Open(s.paths.Memory)
+	if err != nil {
+		return nil, fmt.Errorf("Read %s: %w", s.paths.Memory, err)
 	}
 	defer f.Close()
-	info, err := f.Stat()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, notFile
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxMemoryBytes+1))
 	if err != nil {
-		return Memory{}, fmt.Errorf("Read memory: %w", err)
+		return nil, fmt.Errorf("Read %s: %w", s.paths.Memory, err)
 	}
-	if !info.Mode().IsRegular() {
-		return Memory{}, errors.New("Memory must be a regular file.")
+	if len(raw) > MaxMemoryBytes {
+		return nil, fmt.Errorf("%s is over %d bytes: shorten it", s.paths.Memory, MaxMemoryBytes)
 	}
-	// CRLF can take two bytes per stored newline. The editor bounds the
-	// preview and hashes the remainder to detect edits outside that preview.
-	const preview = 2 * memoryLimit
-	hash := sha256.New()
-	b, err := io.ReadAll(io.TeeReader(io.LimitReader(f, preview+1), hash))
-	if err != nil {
-		return Memory{}, fmt.Errorf("Read memory: %w", err)
+	if !utf8.Valid(raw) {
+		return nil, fmt.Errorf("%s is not UTF-8 text", s.paths.Memory)
 	}
-	var m Memory
-	if len(b) > preview {
-		if !edit {
-			return Memory{}, ErrMemorySize
-		}
-		if _, err := io.Copy(hash, f); err != nil {
-			return Memory{}, fmt.Errorf("Read memory: %w", err)
-		}
-		m.Warning = ErrMemorySize.Error() + " Only the beginning is shown. Save to replace the entire file."
-		b = b[:preview]
-	}
-	m.Revision = fmt.Sprintf("%x", hash.Sum(nil))
-	m.Text = strings.ReplaceAll(string(b), "\r\n", "\n")
-	if m.Warning == "" && len(m.Text) > memoryLimit {
-		if !edit {
-			return Memory{}, ErrMemorySize
-		}
-		m.Warning = ErrMemorySize.Error() + " Shorten it in Settings."
-	}
-	if !utf8.ValidString(m.Text) {
-		if !edit {
-			return Memory{}, errors.New("Memory contains invalid UTF-8.")
-		}
-		m.Text = strings.ToValidUTF8(m.Text, "�")
-		if m.Warning == "" {
-			m.Warning = "Memory contains invalid UTF-8. Save in Settings to repair the text."
-		}
-	}
-	m.Text = endLine(m.Text)
-	return m, nil
+	return noteLines(string(raw)), nil
 }
 
-func (s *Store) ReplaceMemory(text, revision string) (Memory, error) {
-	return s.writeMemory(text, &revision)
+func (s *Store) writeMemory(notes []string) error {
+	var data string
+	if len(notes) > 0 {
+		data = strings.Join(notes, "\n") + "\n"
+	}
+	if len(data) > MaxMemoryBytes {
+		return fmt.Errorf("Memory is full at %d bytes: delete a note first", MaxMemoryBytes)
+	}
+	return WriteAtomic(s.paths.Memory, []byte(data), 0o600)
 }
 
-func (s *Store) Remember(text string) error {
-	if strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
-		return errors.New("Remove control and formatting characters from the note.")
+func noteLines(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			out = append(out, line)
+		}
 	}
-	if strings.TrimSpace(text) == "" || strings.ContainsAny(text, "\u2028\u2029") {
-		return errors.New("Provide one nonempty line to remember.")
-	}
-	_, err := s.writeMemory(strings.TrimSpace(text), nil)
-	return err
-}
-
-// The directory lock serialises read-modify-write across processes. The
-// memory file itself changes inode at each atomic replacement.
-func (s *Store) writeMemory(text string, revision *string) (Memory, error) {
-	dir, err := os.Open(s.paths.Home)
-	if err != nil {
-		return Memory{}, fmt.Errorf("Open state directory: %w", err)
-	}
-	defer dir.Close()
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
-		return Memory{}, fmt.Errorf("Lock memory: %w", err)
-	}
-	current, err := s.readMemory(revision != nil)
-	if err != nil {
-		return Memory{}, err
-	}
-	if revision == nil {
-		text = current.Text + text
-	} else if current.Revision != *revision {
-		return Memory{}, ErrMemoryChanged
-	}
-	text = endLine(strings.ReplaceAll(text, "\r\n", "\n"))
-	if len(text) > memoryLimit {
-		return Memory{}, ErrMemorySize
-	}
-	if err := WriteAtomic(s.paths.Memory, []byte(text), 0o600); err != nil {
-		return Memory{}, err
-	}
-	return memoryValue(text), nil
-}
-
-func endLine(text string) string {
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		return text + "\n"
-	}
-	return text
+	return out
 }

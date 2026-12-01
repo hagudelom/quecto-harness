@@ -40,7 +40,7 @@ func (e *Engine) SetMode(id string, mode config.WorkMode) error {
 		return err
 	}
 	// Plan mode lives on the plan tools, which the toolset may withhold.
-	if mode == config.WorkPlan && !tools.InSet(s.Toolset, "write_plan") {
+	if mode == config.WorkPlan && !tools.InSet(s.Toolset, s.Tools, "write_plan") {
 		return fmt.Errorf("Plan mode is not available: the toolset is %s, which does not offer the plan tools", s.Toolset)
 	}
 	s.mu.Lock()
@@ -329,14 +329,13 @@ func (e *Engine) unavailable(s *Session, call llm.ToolCall, offer tools.Offer) s
 	name := call.Function.Name
 	content := fmt.Sprintf("%s is not available in %s mode", name, offer.Mode)
 	if offer.InMode(name) && !offer.InSet(name) {
-		if tools.InSet(offer.Set, name) {
+		if tools.InSet(offer.Set, offer.Custom, name) {
 			content = fmt.Sprintf("%s is not available: no MCP servers were configured for this turn", name)
 		} else {
 			content = fmt.Sprintf("%s is not available: the toolset is %s", name, offer.Set)
 		}
-	}
-	if name == "remember" && !offer.Ask {
-		content = "remember is available only in a conversation with the user"
+	} else if offer.InMode(name) {
+		content = fmt.Sprintf("%s is not available in this conversation", name)
 	}
 	s.mu.Lock()
 	entry := s.appendEntry(store.Entry{Kind: "tool", Role: "tool",
