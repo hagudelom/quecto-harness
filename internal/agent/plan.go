@@ -43,6 +43,11 @@ func (e *Engine) SetMode(id string, mode config.WorkMode) error {
 	if mode == config.WorkPlan && !tools.InSet(s.Toolset, s.Tools, "write_plan") {
 		return fmt.Errorf("Plan mode is not available: the toolset is %s, which does not offer the plan tools", s.Toolset)
 	}
+	// A routine's conversation is offered no plan tools, since a plan waits
+	// on a person to approve it.
+	if mode == config.WorkPlan && s.inRoutine() {
+		return errors.New("Plan mode is not available in a conversation a routine started")
+	}
 	s.mu.Lock()
 	changed := s.Mode != mode
 	if changed {

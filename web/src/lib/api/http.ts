@@ -199,7 +199,6 @@ interface WireState {
 }
 
 interface WireSummary {
-  routine?: { mode?: string };
   id?: string;
   project?: string;
   model?: string;
@@ -274,7 +273,6 @@ type WireSent =
   | { queued: false; seq: number; attachments?: WireAttachment[] };
 
 interface WireSnapshot {
-  routine?: { mode?: string };
   id?: string;
   project?: string;
   scratch?: boolean;
@@ -531,13 +529,8 @@ function toStatus(value: string | undefined): TurnStatus {
   return TURN_STATES[value ?? ""] ?? "idle";
 }
 
-function toRoutineMode(value?: string): Session["routineMode"] {
-  return value === "ask" || value === "allowlist" ? value : undefined;
-}
-
 function toSession(s: WireSummary): Session {
   return {
-    routineMode: toRoutineMode(s.routine?.mode),
     id: s.id ?? "",
     project: s.project ?? "",
     model: s.model ?? "",
@@ -1160,7 +1153,6 @@ function toTranscript(snap: WireSnapshot): Transcript {
   const id = snap.id ?? "";
   const known = summaries.get(id);
   const session: Session = {
-    routineMode: toRoutineMode(snap.routine?.mode) ?? known?.routineMode,
     id,
     project: snap.project ?? known?.project ?? "",
     model: snap.model ?? known?.model ?? "",

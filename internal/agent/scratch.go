@@ -76,7 +76,11 @@ func (e *Engine) CreateScratch() (*Session, error) {
 		}
 		return fmt.Errorf("Create the conversation: %w. Its folder was moved to %s", cause, trash)
 	}
-	s := newSession(store.NewID(), dir, a.ID, a.Model, e.cfg.Config().Toolset)
+	cfg := e.cfg.Config()
+	s := newSession(store.NewID(), dir, a.ID, a.Model, cfg.Toolset)
+	if cfg.Toolset == config.ToolsetCustom {
+		s.Tools = slices.Clone(cfg.Tools)
+	}
 	s.Scratch, s.ScratchID, s.scratchInfo = true, store.FileID(info), info
 	// The owner is on record before the session, so no folder a session
 	// names lacks one.

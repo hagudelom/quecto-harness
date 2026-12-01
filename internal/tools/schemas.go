@@ -152,7 +152,7 @@ func InSet(set config.Toolset, custom []string, name string) bool {
 	if set == "" {
 		set = config.ToolsetFull
 	}
-	if mcp.IsWire(name) || slices.Contains(catalogTools, name) {
+	if mcp.IsWire(name) {
 		return set == config.ToolsetFull || set == config.ToolsetCustom
 	}
 	if set == config.ToolsetCustom {

@@ -1649,3 +1649,16 @@ func TestPick(t *testing.T) {
 		t.Error("an unknown tool was accepted")
 	}
 }
+
+// A custom toolset sends tool_search and tool_call only when they were picked,
+// even with MCP servers configured.
+func TestACustomSetSendsTheCatalogPairOnlyWhenPicked(t *testing.T) {
+	picked := Offer{Set: config.ToolsetCustom, Custom: []string{"read", "grep"}, Mode: config.WorkExecute, MCPConfigured: true}
+	if picked.Sends("tool_search") || picked.Sends("tool_call") {
+		t.Errorf("custom set without the pair sent %v", Names(picked))
+	}
+	picked.Custom = []string{"read", "tool_search", "tool_call"}
+	if !picked.Sends("tool_search") || !picked.Sends("tool_call") {
+		t.Errorf("custom set with the pair sent %v", Names(picked))
+	}
+}

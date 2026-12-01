@@ -2218,7 +2218,7 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 					e.prelaunch(s, res.ToolCalls, i)
 				}
 			}
-			if s.inRoutine() && record.Decision == "auto" && !e.autoAllow(s, runner, e.toolPolicy(s, cfg.Mode), concrete.offered, record) {
+			if s.inRoutine() && (record.Decision == "auto" || record.Decision == "full") && !e.autoAllow(s, runner, e.toolPolicy(s, cfg.Mode), concrete.offered, record) {
 				decision, stopped = e.decide(ctx, s, cfg, a, runner, concrete, record)
 				if stopped {
 					e.stopWith(s, call, record, clock)

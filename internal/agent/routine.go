@@ -97,7 +97,15 @@ func (e *Engine) createRoutine(s *Session, r routines.Routine) (string, error) {
 	if e.routines == nil {
 		return "", errors.New("schedule: routines are not running in this harness")
 	}
-	r.Project = s.Project
+	// The routine runs in the conversation's project on the clock of the
+	// person who asked for it, so a project since removed refuses it.
+	s.mu.Lock()
+	r.Project, r.Zone = s.Project, s.calendarZone()
+	scratch := s.Scratch
+	s.mu.Unlock()
+	if scratch || !e.cfg.HasProject(r.Project) {
+		return "", errors.New("schedule: this conversation's folder is not a project, so a routine could not run in it")
+	}
 	saved, err := e.routines.Save(r)
 	if err != nil {
 		return "", fmt.Errorf("schedule: %w", err)
@@ -106,13 +114,36 @@ func (e *Engine) createRoutine(s *Session, r routines.Routine) (string, error) {
 }
 
 // toolPolicy is the permission mode a session's tools run under. A routine
-// runs in the mode set for it, but never above the one the user has set now.
-func (e *Engine) toolPolicy(s *Session, global config.Mode) config.Mode {
-	s.mu.Lock()
-	mode := s.RoutineMode
-	s.mu.Unlock()
-	if mode == "" || modeRank(global) < modeRank(mode) {
+// runs in the mode set for it and for the runs above it, but never above the
+// global mode as it stands now, so lowering either reaches a turn under way.
+func (e *Engine) toolPolicy(s *Session, fallback config.Mode) config.Mode {
+	mode := e.routineCeiling(s)
+	if mode == "" {
+		return fallback
+	}
+	if global := e.cfg.Config().Mode; modeRank(global) < modeRank(mode) {
 		return global
+	}
+	return mode
+}
+
+// routineCeiling is the lowest routine mode on a conversation and on the live
+// ones that launched it. Empty when no routine started any of them.
+func (e *Engine) routineCeiling(s *Session) config.Mode {
+	var mode config.Mode
+	for cur := s; cur != nil; {
+		cur.mu.Lock()
+		m, parent := cur.RoutineMode, cur.Parent
+		cur.mu.Unlock()
+		if m != "" && (mode == "" || modeRank(m) < modeRank(mode)) {
+			mode = m
+		}
+		if parent == "" {
+			break
+		}
+		e.mu.Lock()
+		cur = e.live[parent]
+		e.mu.Unlock()
 	}
 	return mode
 }

@@ -37,7 +37,7 @@
     {/if}
     <div class="flex min-w-0 items-baseline gap-3">
       <h1 class="max-w-[420px] truncate text-[15px] font-medium">{session?.title ?? "Session"}</h1>
-      {#if session?.routineMode && !session.parent}
+      {#if app.routineMode && !session?.parent}
         <span class="truncate text-[12px] text-muted">Routine</span>
       {:else if launcher}
         <span class="shrink-0 text-[12.5px] text-muted">Working for another agent</span>

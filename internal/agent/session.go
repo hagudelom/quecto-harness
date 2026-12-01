@@ -240,7 +240,7 @@ func fromDoc(d *store.Session) *Session {
 		Compactions:  d.Compactions,
 		Todos:        append([]store.Todo(nil), d.Todos...),
 		Memory:       d.Memory,
-		RoutineMode:  d.RoutineMode,
+		RoutineMode:  routineMode(d),
 		Scratch:      d.Scratch,
 		Folders:      slices.Clone(d.Folders),
 		ScratchID:    d.ScratchID,
@@ -1208,4 +1208,13 @@ func (s *Session) inRoutine() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.RoutineMode != ""
+}
+
+// routineMode is the mode of a conversation a routine started, read from the
+// earlier mark when the document predates RoutineMode.
+func routineMode(d *store.Session) config.Mode {
+	if d.RoutineMode == "" && d.EarlierRoutine != nil {
+		return d.EarlierRoutine.Mode
+	}
+	return d.RoutineMode
 }

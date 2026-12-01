@@ -37,8 +37,11 @@
     icon: Component;
   }[];
 
-  const ceiling = $derived(app.opened?.id === app.sessionId ? app.opened.routineMode : undefined);
-  const effective = $derived(ceiling === "ask" || permMode() === "ask" ? "ask" : ceiling ?? permMode());
+  // A routine's conversation runs in its own mode, but never above the global
+  // one, so the chip shows the lower of the two.
+  const RANK: Record<PermMode, number> = { ask: 0, allowlist: 1, full: 2 };
+  const global = $derived(app.config?.permissions ?? "ask");
+  const effective = $derived(app.routineMode && RANK[global] < RANK[app.routineMode] ? global : permMode());
   const current = $derived(modes.find((m) => m.value === effective) ?? modes[0]);
   const Icon = $derived(current.icon);
 
@@ -48,11 +51,6 @@
   }
 </script>
 
-{#if ceiling}
-  <span class="chip chip-bare" title="Limited by routine and global permissions">
-    <Icon /><span class="chip-perm-label">{current.label}</span>
-  </span>
-{:else}
 <div class="relative">
   <button class="chip chip-bare" aria-label={`Permissions: ${current.label}`} title={`Permissions: ${current.label}`} aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}>
     <Icon />
@@ -74,4 +72,3 @@
     </Popover>
   {/if}
 </div>
-{/if}

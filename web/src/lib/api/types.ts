@@ -84,7 +84,6 @@ export interface DeletionPreview {
 }
 
 export interface Session {
-  routineMode?: "ask" | "allowlist";
   id: string;
   project: string;
   model: string;

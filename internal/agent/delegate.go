@@ -132,9 +132,10 @@ func (e *Engine) briefFor(ctx context.Context, s *Session, cfg config.Config) br
 		}
 	}
 	// A routine runs with nobody to answer, so it asks nobody, schedules
-	// nothing and keeps to its project.
+	// nothing and keeps to its project. A conversation without a project has
+	// no folder a routine could run in.
 	b.offer = tools.Offer{Set: set, Custom: custom, Mode: mode, Ask: parent == "" && !routine,
-		Schedule: parent == "" && !routine, Message: !routine, Routine: routine, FixedProject: routine,
+		Schedule: parent == "" && !routine && !scratch, Message: !routine, Routine: routine, FixedProject: routine,
 		Search: cfg.Search.Enabled(), MCPConfigured: cfg.MCPConfigured}
 	if parent != "" {
 		// A subagent hands work to nobody and asks nobody, but it still
@@ -419,7 +420,7 @@ func (e *Engine) awaitAgent(ctx context.Context, call llm.ToolCall, l *launch) (
 	case text := <-l.done:
 		return tools.Result{Output: prompts.SubagentResult(l.agent, text), Meta: meta}, nil
 	case <-ctx.Done():
-		if l.child.RoutineMode != "" {
+		if l.child.inRoutine() {
 			_, _ = e.Stop(l.child.ID)
 			<-l.done
 		}
@@ -493,7 +494,8 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	child.Title = title
 	child.Named = true
 	child.waiter = waiter
-	if child.RoutineMode != "" {
+	routine := child.RoutineMode != ""
+	if routine {
 		if err := e.store.Save(child.doc()); err != nil {
 			return nil, config.Agent{}, err
 		}
@@ -501,7 +503,7 @@ func (e *Engine) startAgent(s *Session, call llm.ToolCall, waiter chan string) (
 	e.mu.Lock()
 	e.setLive(child)
 	e.mu.Unlock()
-	if child.RoutineMode == "" {
+	if !routine {
 		e.save(child)
 	}
 

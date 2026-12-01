@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/routines"
+	"github.com/jesdga95/quecto-harness/internal/store"
 )
 
 // A routine's run is an ordinary conversation that keeps its permission mode.
@@ -107,5 +109,71 @@ func TestRoutineRunCannotSchedule(t *testing.T) {
 	}
 	if n := len(store.List()); n != 0 {
 		t.Errorf("a routine's run saved %d routines", n)
+	}
+}
+
+// A routine runs in its own mode and in that of the runs above it, never above
+// the global mode as it stands, so lowering the global mode reaches a turn
+// already under way.
+func TestARoutineFollowsTheLowerMode(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeFull })
+	parent := h.session(t)
+	parent.mu.Lock()
+	parent.RoutineMode = config.ModeAllowlist
+	parent.mu.Unlock()
+	child := newSession("sess_child00000000000", parent.Project, "local", "demo", config.ToolsetFull)
+	child.Parent, child.RoutineMode = parent.ID, config.ModeFull
+	h.engine.mu.Lock()
+	h.engine.setLive(child)
+	h.engine.mu.Unlock()
+
+	if got := h.engine.toolPolicy(child, config.ModeFull); got != config.ModeAllowlist {
+		t.Errorf("child under an allowlist routine runs in %q", got)
+	}
+	h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeAsk })
+	if got := h.engine.toolPolicy(child, config.ModeFull); got != config.ModeAsk {
+		t.Errorf("after the global mode went to ask the child runs in %q", got)
+	}
+	plain := h.session(t)
+	if got := h.engine.toolPolicy(plain, config.ModeFull); got != config.ModeFull {
+		t.Errorf("an ordinary conversation runs in %q, want the turn's own", got)
+	}
+}
+
+// A routine's conversation is offered no plan tools, so it is not put in plan
+// mode.
+func TestARoutineConversationRefusesPlanMode(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	project := h.session(t).Project
+	id, err := h.engine.RunPrompt(project, "Nightly", "what is in this project", config.ModeAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.engine.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	if err := h.engine.SetMode(id, config.WorkPlan); err == nil {
+		t.Error("a routine's conversation went into plan mode")
+	}
+}
+
+// A conversation saved with the earlier routine mark keeps its mode.
+func TestTheEarlierRoutineMarkIsRead(t *testing.T) {
+	var doc store.Session
+	if err := json.Unmarshal([]byte(`{"id":"sess_old0000000000000","routine":{"mode":"ask"}}`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if s := fromDoc(&doc); s.RoutineMode != config.ModeAsk {
+		t.Fatalf("routine mode = %q, want ask", s.RoutineMode)
+	}
+	saved, err := json.Marshal(fromDoc(&doc).doc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), `"routine_mode":"ask"`) || strings.Contains(string(saved), `"routine":`) {
+		t.Errorf("saved as %s", saved)
 	}
 }
