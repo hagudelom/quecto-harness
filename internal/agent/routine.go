@@ -23,17 +23,19 @@ func (e *Engine) RunPrompt(project, title, prompt string, mode config.Mode) (str
 	return e.RunPromptAs(store.NewID(), project, title, prompt, mode)
 }
 
-// RunPromptAs is RunPrompt under an id chosen ahead. A conversation already
-// under that id was started by an earlier attempt, and is not started again.
+// RunPromptAs is RunPrompt under an id chosen ahead. A conversation under that
+// id that already has its prompt was started by an earlier attempt and is not
+// started again; one left empty is given its prompt.
 func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode) (string, error) {
-	if _, err := e.Get(id); err == nil {
-		return id, nil
-	} else if !errors.Is(err, ErrNotFound) {
-		return "", err
+	s, err := e.Get(id)
+	if errors.Is(err, ErrNotFound) {
+		s, err = e.createAs(id, project)
 	}
-	s, err := e.createAs(id, project)
 	if err != nil {
 		return "", err
+	}
+	if e.Began(id) {
+		return id, nil
 	}
 	s.mu.Lock()
 	s.RoutineMode, s.Title, s.Named = mode, store.Title(title), true
@@ -43,6 +45,17 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	}
 	e.save(s)
 	return s.ID, nil
+}
+
+// Began reports whether the conversation under id has a message to answer.
+func (e *Engine) Began(id string) bool {
+	s, err := e.Get(id)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastUserEntry() >= 0
 }
 
 // SetRoutineMode changes the mode of a conversation a routine started. Any

@@ -31,7 +31,8 @@ func (f *fake) RunPromptAs(id, _, name, _ string, mode config.Mode) (string, err
 	f.names, f.modes = append(f.names, name), append(f.modes, mode)
 	return id, nil
 }
-func (f *fake) Running(string) bool { return f.busy }
+func (f *fake) Running(string) bool  { return f.busy }
+func (f *fake) Began(id string) bool { return f.started[id] }
 
 // A Friday, after nine.
 var friday = time.Date(2026, 12, 4, 10, 0, 0, 0, time.Local)
@@ -453,6 +454,108 @@ func TestAMissedStartIsRecordedOnceTheFileCanBeWritten(t *testing.T) {
 	}
 	again.runDue(f)
 	if got := again.List()[0]; f.ran != 0 || len(got.Runs) != 1 || got.Runs[0].Error == "" || !got.Due.IsZero() {
+		t.Errorf("ran %d, runs %+v, due %v", f.ran, got.Runs, got.Due)
+	}
+}
+
+// reserved leaves a routine with a start taken off the schedule and not yet
+// recorded, as a harness that stopped in between would, and opens it again at
+// later.
+func reserved(t *testing.T, catchUp bool, later time.Duration) (*Store, Routine) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "routines.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := friday
+	s.now = func() time.Time { return now }
+	r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatDaily, Time: "11:00", Enabled: true, CatchUp: catchUp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = r.Next.Add(time.Minute)
+	s.moveOn()
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(later)
+	again.now = func() time.Time { return at }
+	return again, again.List()[0]
+}
+
+// A start whose conversation has its prompt is recorded with it when the
+// harness comes back, however late, and nothing starts again.
+func TestAStartThatRanIsRecordedLate(t *testing.T) {
+	s, r := reserved(t, false, time.Hour)
+	f := &fake{started: map[string]bool{r.DueSession: true}}
+	s.runDue(f)
+	got := s.List()[0]
+	if f.ran != 0 || len(got.Runs) != 1 || got.Runs[0].Session != r.DueSession || got.Runs[0].Error != "" {
+		t.Errorf("ran %d, runs %+v", f.ran, got.Runs)
+	}
+}
+
+// When the next run is due too, the start waiting to be recorded ends first
+// and keeps its conversation, and the next one starts on its own.
+func TestAWaitingStartEndsBeforeTheNext(t *testing.T) {
+	s, r := reserved(t, true, 24*time.Hour)
+	f := &fake{started: map[string]bool{r.DueSession: true}}
+	s.runDue(f)
+	got := s.List()[0]
+	if f.ran != 1 || len(got.Runs) != 2 || got.Runs[1].Session != r.DueSession || got.Runs[0].Session == r.DueSession {
+		t.Errorf("ran %d, runs %+v", f.ran, got.Runs)
+	}
+}
+
+// A start reserved before starts carried an id gets one on disk before it
+// runs, so a second recovery reuses it.
+func TestAnEarlierReservationGetsAnIDFirst(t *testing.T) {
+	s, r := reserved(t, true, time.Minute)
+	next := slices.Clone(s.list)
+	next[0].DueSession = ""
+	if err := s.write(next); err != nil {
+		t.Fatal(err)
+	}
+	s.recovered = []string{r.ID}
+	f := &fake{}
+	due := s.recover(f)
+	id := s.List()[0].DueSession
+	if len(due) != 1 || id == "" {
+		t.Fatalf("due %v, id %q", due, id)
+	}
+	again, err := Open(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.List()[0].DueSession != id {
+		t.Errorf("the id on disk is %q, want %q", again.List()[0].DueSession, id)
+	}
+}
+
+// A start whose record cannot be written is recorded on a later pass without
+// starting again.
+func TestAStartedRunIsRecordedOnceTheFileCanBeWritten(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	s, _ := reserved(t, true, time.Minute)
+	dir := filepath.Dir(s.path)
+	f := &fake{}
+	due := s.recover(f)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	s.startDue(due, f)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if f.ran != 1 || len(s.List()[0].Runs) != 0 {
+		t.Fatalf("ran %d, runs %+v before the file could be written", f.ran, s.List()[0].Runs)
+	}
+	s.runDue(f)
+	if got := s.List()[0]; f.ran != 1 || len(got.Runs) != 1 || got.Runs[0].Session == "" || !got.Due.IsZero() {
 		t.Errorf("ran %d, runs %+v, due %v", f.ran, got.Runs, got.Due)
 	}
 }

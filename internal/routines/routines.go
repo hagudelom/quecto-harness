@@ -74,11 +74,12 @@ type Run struct {
 }
 
 // Runner starts a conversation for a routine under the id given, and says
-// whether one is busy. A conversation already under that id is not started
-// again.
+// whether one is busy and whether one under an id has its prompt. A
+// conversation that has its prompt is not started again.
 type Runner interface {
 	RunPromptAs(id, project, title, prompt string, mode config.Mode) (string, error)
 	Running(session string) bool
+	Began(session string) bool
 }
 
 // Store holds the routines. Every change is written before it is answered.
@@ -334,31 +335,56 @@ func (s *Store) Watch(ctx context.Context, runner Runner) {
 // runDue moves each due routine on before starting it, so a harness that
 // stops in between does not start it twice.
 func (s *Store) runDue(runner Runner) {
-	due := s.recover()
-	s.startDue(append(due, s.moveOn()...), runner)
+	// A start still waiting to be recorded ends before the schedule takes the
+	// routine's next one.
+	s.startDue(s.recover(runner), runner)
+	s.startDue(s.moveOn(), runner)
 }
 
-// recover takes up the starts a stopped harness left due. One that is late
-// and does not catch up is recorded as missed instead.
-func (s *Store) recover() []string {
+// recover takes up the starts left due: by a harness that stopped, or by a
+// record that could not be written. One whose conversation has its prompt is
+// recorded, one late that does not catch up is recorded as missed, and the
+// rest start under the id reserved for them. Any that cannot be written wait
+// for the next pass.
+func (s *Store) recover(runner Runner) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ids := s.recovered
 	s.recovered = nil
 	now := s.now()
 	var due []string
+	retry := func(id string, err error) {
+		s.recovered = append(s.recovered, id)
+		fmt.Fprintln(os.Stderr, err)
+	}
 	for _, id := range ids {
 		i := s.index(id)
 		if i < 0 || s.list[i].Due.IsZero() {
 			continue
 		}
 		r := s.list[i]
+		if r.DueSession == "" {
+			// Reserved before starts carried an id: one is written before
+			// anything starts, so a second recovery reuses it.
+			next := slices.Clone(s.list)
+			next[i].DueSession = store.NewID()
+			if err := s.write(next); err != nil {
+				retry(id, err)
+				continue
+			}
+			r = s.list[i]
+		}
+		if runner.Began(r.DueSession) {
+			s.last[r.ID] = r.DueSession
+			if err := s.record(i, Run{At: now, Session: r.DueSession}, true); err != nil {
+				retry(id, err)
+			}
+			continue
+		}
 		behind := now.Sub(r.Due) > late
 		if behind && !r.CatchUp {
 			if err := s.record(i, Run{At: now, Error: "Missed: the harness stopped before it started"}, true); err != nil {
-				// Taken up again on the next pass.
-				s.recovered = append(s.recovered, id)
-				fmt.Fprintln(os.Stderr, err)
+				retry(id, err)
 			}
 			continue
 		}
@@ -394,6 +420,13 @@ func (s *Store) moveOn() []string {
 		changed = true
 		next[i].Next = r.after(now)
 		next[i].Enabled = !next[i].Next.IsZero()
+		// A start still waiting to be recorded keeps its place, so this one
+		// is passed over as a run that is still going would be.
+		if !r.Due.IsZero() {
+			runs := append([]Run{{At: now, Error: "Skipped: the last run is still going"}}, r.Runs...)
+			next[i].Runs = runs[:min(len(runs), maxRuns)]
+			continue
+		}
 		if r.CatchUp || now.Sub(r.Next) <= late {
 			due = append(due, r.ID)
 			behind[r.ID] = now.Sub(r.Next) > late
@@ -423,6 +456,9 @@ func (s *Store) startDue(due []string, runner Runner) {
 		if i := s.index(id); i >= 0 && ok {
 			delete(s.pending, id)
 			if _, err := s.start(i, runner, true); err != nil {
+				// The start stays reserved on disk, and the next pass
+				// records it without starting it again.
+				s.recovered = append(s.recovered, id)
 				fmt.Fprintln(os.Stderr, err)
 			}
 		}

@@ -1231,6 +1231,7 @@ interface OpenCall {
 const EVENT_NAMES = [
   "status",
   "mode",
+  "routine_mode",
   "plan_draft",
   "delta",
   "reasoning",

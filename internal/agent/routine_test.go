@@ -235,3 +235,32 @@ func TestARoutineModeChangeReachesItsRuns(t *testing.T) {
 		}
 	}
 }
+
+// A conversation reserved for a routine and left empty is given its prompt
+// under the same id, and one that has it is not started again.
+func TestARoutineRunUnderAnIDStartsOnce(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	project := h.session(t).Project
+	empty, err := h.engine.createAs("sess_routine000000000", project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.engine.Began(empty.ID) {
+		t.Fatal("an empty conversation began")
+	}
+	id, err := h.engine.RunPromptAs(empty.ID, project, "Nightly", "what is in this project", config.ModeAsk)
+	if err != nil || id != empty.ID {
+		t.Fatalf("id %q, %v", id, err)
+	}
+	waitIdle(t, empty)
+	if !h.engine.Began(id) || empty.doc().RoutineMode != config.ModeAsk {
+		t.Fatalf("began %v, mode %q", h.engine.Began(id), empty.doc().RoutineMode)
+	}
+	before := len(empty.doc().Entries)
+	if again, err := h.engine.RunPromptAs(id, project, "Nightly", "what is in this project", config.ModeAsk); err != nil || again != id {
+		t.Fatalf("again %q, %v", again, err)
+	}
+	if after := len(empty.doc().Entries); after != before {
+		t.Errorf("entries %d, then %d after a second start", before, after)
+	}
+}
