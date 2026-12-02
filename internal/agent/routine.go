@@ -51,6 +51,11 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	// that ran is seen to have begun.
 	s.mu.Lock()
 	s.RoutineMode, s.Title, s.Named = mode, store.Title(title), true
+	// The notes the turn starts with are read now, so the conversation saved
+	// ahead holds what the turn's own save writes.
+	if len(s.Entries) == 0 {
+		e.loadMemory(s)
+	}
 	doc := s.doc()
 	first := Steer{Text: prompt}.entry(s.Mode, false)
 	first.Meta[preparedKey] = true
