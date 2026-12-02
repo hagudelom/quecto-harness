@@ -994,6 +994,8 @@ func TestUpstreamErrorEndsTheTurnInFailed(t *testing.T) {
 	s := h.session(t)
 	h.engine.Send(s.ID, "go", nil)
 	waitIdle(t, s)
+	// The idle state is published after the session reads idle.
+	h.engine.wg.Wait()
 
 	errs := h.rec.ofType("error")
 	if len(errs) == 0 || !strings.Contains(errs[0].Fields["message"].(string), "context shift is disabled") {

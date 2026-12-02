@@ -285,3 +285,38 @@ func TestARoutineRunThatCannotBeSavedDoesNotStart(t *testing.T) {
 		t.Errorf("the model was asked %d times", n)
 	}
 }
+
+// A conversation that holds only the prompt saved ahead of its turn has not
+// begun, and is given its turn once under the same id.
+func TestAPreparedPromptIsNotATurn(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	project := h.session(t).Project
+	s, err := h.engine.createAs("sess_routine000000002", project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := Steer{Text: "what is in this project"}.entry(config.WorkExecute, false)
+	prepared.Meta[preparedKey] = true
+	s.mu.Lock()
+	s.Entries = append(s.Entries, prepared)
+	s.mu.Unlock()
+	if began, err := h.engine.Began(s.ID); began || err != nil {
+		t.Fatalf("a prepared prompt began: %v %v", began, err)
+	}
+	if _, err := h.engine.RunPromptAs(s.ID, project, "Nightly", "what is in this project", config.ModeAsk); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	users := 0
+	for _, e := range s.doc().Entries {
+		if e.Kind == "user" {
+			users++
+			if e.Meta[preparedKey] == true {
+				t.Error("the prepared prompt stayed")
+			}
+		}
+	}
+	if users != 1 || h.replay.Count() != 1 {
+		t.Errorf("user entries %d, model calls %d, want one each", users, h.replay.Count())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,9 +24,14 @@ func (e *Engine) RunPrompt(project, title, prompt string, mode config.Mode) (str
 	return e.RunPromptAs(store.NewID(), project, title, prompt, mode)
 }
 
+// preparedKey marks the prompt a routine's conversation is saved with before
+// its turn starts. The turn's own message replaces it.
+const preparedKey = "routine_prepared"
+
 // RunPromptAs is RunPrompt under an id chosen ahead. A conversation under that
-// id that already has its prompt was started by an earlier attempt and is not
-// started again; one left empty is given its prompt.
+// id whose turn started was started by an earlier attempt and is not started
+// again; one left empty, or holding only the prompt saved ahead, is given its
+// prompt.
 func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode) (string, error) {
 	s, err := e.Get(id)
 	if errors.Is(err, ErrNotFound) {
@@ -37,6 +43,9 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	if began, err := e.Began(id); err != nil || began {
 		return id, err
 	}
+	s.mu.Lock()
+	s.Entries = slices.DeleteFunc(s.Entries, func(en store.Entry) bool { return en.Meta[preparedKey] == true })
+	s.mu.Unlock()
 	// The conversation is on disk as a routine's, with its prompt, before
 	// the turn starts. A turn never runs in one that cannot be kept, and one
 	// that ran is seen to have begun.
@@ -44,6 +53,7 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	s.RoutineMode, s.Title, s.Named = mode, store.Title(title), true
 	doc := s.doc()
 	first := Steer{Text: prompt}.entry(s.Mode, false)
+	first.Meta[preparedKey] = true
 	s.mu.Unlock()
 	doc.Entries = append(doc.Entries, first)
 	if err := e.store.Save(doc); err != nil {
@@ -56,8 +66,9 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	return s.ID, nil
 }
 
-// Began reports whether the conversation under id has a message to answer.
-// One that is not there has not; one that cannot be read answers the error.
+// Began reports whether the turn of the conversation under id started: it
+// holds a message other than the prompt saved ahead of the turn. One that is
+// not there has not; one that cannot be read answers the error.
 func (e *Engine) Began(id string) (bool, error) {
 	s, err := e.Get(id)
 	if errors.Is(err, ErrNotFound) {
@@ -68,7 +79,8 @@ func (e *Engine) Began(id string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastUserEntry() >= 0, nil
+	i := s.lastUserEntry()
+	return i >= 0 && s.Entries[i].Meta[preparedKey] != true, nil
 }
 
 // SetRoutineMode changes the mode of a conversation a routine started. Any

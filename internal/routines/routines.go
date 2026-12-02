@@ -289,10 +289,10 @@ func (s *Store) Save(r Routine) (Routine, error) {
 		old := next[i]
 		r.Runs, r.Due, r.DueSession = old.Runs, old.Due, old.DueSession
 		next[i] = r
-		// A pause, a new schedule or time zone, or catch up turned off for a
-		// start that is late drops it. Any other edit applies to it.
+		// A pause, a new schedule, time zone or project, or catch up turned
+		// off for a start that is late drops it. Any other edit applies to it.
 		replan = !r.Enabled || r.Repeat != old.Repeat || r.Time != old.Time || r.Day != old.Day || r.Date != old.Date ||
-			r.Zone != old.Zone || (!r.CatchUp && s.pending[r.ID])
+			r.Zone != old.Zone || r.Project != old.Project || (!r.CatchUp && s.pending[r.ID])
 		if replan {
 			// An outcome not yet written goes in with the change that ends
 			// its start.

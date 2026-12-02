@@ -648,3 +648,15 @@ func TestAPauseKeepsAnUnwrittenRun(t *testing.T) {
 		t.Errorf("runs %+v, due %v", got.Runs, got.Due)
 	}
 }
+
+// Moving a routine to another project drops a start reserved in the old one.
+func TestANewProjectDropsAReservedStart(t *testing.T) {
+	s, r := reserved(t, true, time.Minute)
+	r.Project = "/elsewhere"
+	if _, err := s.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.List()[0]; !got.Due.IsZero() || got.DueSession != "" {
+		t.Errorf("due %v, session %q", got.Due, got.DueSession)
+	}
+}
