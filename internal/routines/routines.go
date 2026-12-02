@@ -36,6 +36,18 @@ const (
 
 var ErrNotFound = errors.New("No routine has that id: it may have been deleted")
 
+// ErrNotStarted marks a start that did nothing and can be tried again, such
+// as one whose conversation could not be saved.
+var ErrNotStarted = errors.New("the run did not start")
+
+// NotStarted marks err as a start that did nothing. Its text is err's.
+func NotStarted(err error) error { return notStarted{err} }
+
+type notStarted struct{ error }
+
+func (n notStarted) Is(target error) bool { return target == ErrNotStarted }
+func (n notStarted) Unwrap() error        { return n.error }
+
 // Routine is one scheduled prompt.
 type Routine struct {
 	ID      string `json:"id"`
@@ -282,6 +294,12 @@ func (s *Store) Save(r Routine) (Routine, error) {
 		replan = !r.Enabled || r.Repeat != old.Repeat || r.Time != old.Time || r.Day != old.Day || r.Date != old.Date ||
 			r.Zone != old.Zone || (!r.CatchUp && s.pending[r.ID])
 		if replan {
+			// An outcome not yet written goes in with the change that ends
+			// its start.
+			if run, ok := s.unrecorded[r.ID]; ok {
+				runs := append([]Run{run}, next[i].Runs...)
+				next[i].Runs = runs[:min(len(runs), maxRuns)]
+			}
 			next[i].Due, next[i].DueSession = time.Time{}, ""
 		}
 	}
@@ -477,9 +495,12 @@ func (s *Store) startDue(due []string, runner Runner) {
 		if i := s.index(id); i >= 0 && ok {
 			delete(s.pending, id)
 			if run, err := s.start(i, runner, true); err != nil {
-				// The start stays reserved on disk, and the next pass
-				// writes what happened without deciding again.
-				s.unrecorded[id] = run
+				// The start stays reserved on disk. One that did not start
+				// is tried again; for any other, the next pass writes what
+				// happened without deciding again.
+				if !errors.Is(err, ErrNotStarted) {
+					s.unrecorded[id] = run
+				}
 				s.recovered = append(s.recovered, id)
 				fmt.Fprintln(os.Stderr, err)
 			}
@@ -504,6 +525,10 @@ func (s *Store) start(i int, runner Runner, due bool) (Run, error) {
 		run.Error = "Skipped: the last run is still going"
 	} else {
 		session, err := runner.RunPromptAs(id, r.Project, r.Name, r.Prompt, r.Mode)
+		if due && errors.Is(err, ErrNotStarted) {
+			// The start stays reserved, to be tried on the next pass.
+			return run, err
+		}
 		run.Session = session
 		if session != "" {
 			s.last[r.ID] = session

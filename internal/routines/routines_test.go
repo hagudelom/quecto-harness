@@ -19,9 +19,14 @@ type fake struct {
 	started map[string]bool
 	// unreadable makes every conversation fail to read.
 	unreadable error
+	// unsaved makes a start fail before it does anything.
+	unsaved bool
 }
 
 func (f *fake) RunPromptAs(id, _, name, _ string, mode config.Mode) (string, error) {
+	if f.unsaved {
+		return "", NotStarted(os.ErrPermission)
+	}
 	if f.started[id] {
 		return id, nil
 	}
@@ -613,5 +618,33 @@ func TestRecordingAnEarlierStartKeepsTheLaterOne(t *testing.T) {
 	s.runDue(f)
 	if s.last[r.ID] != "manual" {
 		t.Errorf("last = %q, want the later start", s.last[r.ID])
+	}
+}
+
+// A start that did nothing stays reserved, and runs on a later pass.
+func TestAStartThatDidNothingStaysReserved(t *testing.T) {
+	s, r := reserved(t, true, time.Minute)
+	f := &fake{unsaved: true}
+	s.runDue(f)
+	if got := s.List()[0]; len(got.Runs) != 0 || got.DueSession != r.DueSession {
+		t.Fatalf("runs %+v, due session %q", got.Runs, got.DueSession)
+	}
+	f.unsaved = false
+	s.runDue(f)
+	if got := s.List()[0]; f.ran != 1 || len(got.Runs) != 1 || got.Runs[0].Session != r.DueSession {
+		t.Errorf("ran %d, runs %+v", f.ran, got.Runs)
+	}
+}
+
+// Pausing a routine writes a run whose record could not be written before.
+func TestAPauseKeepsAnUnwrittenRun(t *testing.T) {
+	s, r := reserved(t, true, time.Minute)
+	s.unrecorded[r.ID] = Run{At: s.now(), Session: r.DueSession}
+	r.Enabled = false
+	if _, err := s.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.List()[0]; len(got.Runs) != 1 || got.Runs[0].Session != r.DueSession || !got.Due.IsZero() {
+		t.Errorf("runs %+v, due %v", got.Runs, got.Due)
 	}
 }

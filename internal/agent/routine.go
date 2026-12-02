@@ -37,14 +37,17 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	if began, err := e.Began(id); err != nil || began {
 		return id, err
 	}
-	// The conversation is on disk as a routine's before its turn starts, so
-	// a turn never runs in one that cannot be kept.
+	// The conversation is on disk as a routine's, with its prompt, before
+	// the turn starts. A turn never runs in one that cannot be kept, and one
+	// that ran is seen to have begun.
 	s.mu.Lock()
 	s.RoutineMode, s.Title, s.Named = mode, store.Title(title), true
 	doc := s.doc()
+	first := Steer{Text: prompt}.entry(s.Mode, false)
 	s.mu.Unlock()
+	doc.Entries = append(doc.Entries, first)
 	if err := e.store.Save(doc); err != nil {
-		return "", fmt.Errorf("Save the routine's conversation: %w", err)
+		return "", routines.NotStarted(fmt.Errorf("Save the routine's conversation: %w", err))
 	}
 	if _, err := e.deliver(s, prompt, nil); err != nil {
 		return s.ID, err
