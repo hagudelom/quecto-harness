@@ -1677,6 +1677,8 @@ function onEvent(event: HarnessEvent): void {
     app.usage = event.transcript.usage;
     app.todos = event.transcript.todos;
     app.workMode = event.transcript.mode;
+    app.routineMode = event.transcript.routineMode ?? null;
+    app.launcherRoutineMode = event.transcript.launcherRoutineMode ?? null;
     app.draft = event.transcript.draft;
     app.steers = event.transcript.steers;
     queueEvents++;

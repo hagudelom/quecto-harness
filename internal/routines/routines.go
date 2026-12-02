@@ -79,7 +79,7 @@ type Run struct {
 type Runner interface {
 	RunPromptAs(id, project, title, prompt string, mode config.Mode) (string, error)
 	Running(session string) bool
-	Began(session string) bool
+	Began(session string) (bool, error)
 }
 
 // Store holds the routines. Every change is written before it is answered.
@@ -96,14 +96,17 @@ type Store struct {
 	// last is the conversation each routine last started, kept apart from
 	// the history so a skip cannot push it out and a failed write cannot lose it.
 	last map[string]string
-	// recovered are the starts a stopped harness left due, for the first
-	// pass to take up.
+	// recovered are the starts a stopped harness left due, or whose record
+	// could not be written, for the next pass to take up.
 	recovered []string
+	// unrecorded holds the outcome of a start whose record could not be
+	// written, so the next pass writes it rather than deciding again.
+	unrecorded map[string]Run
 }
 
 // Open reads the file. A missing one is no routines.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, now: time.Now, pending: map[string]bool{}, last: map[string]string{}}
+	s := &Store{path: path, now: time.Now, pending: map[string]bool{}, last: map[string]string{}, unrecorded: map[string]Run{}}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -287,6 +290,7 @@ func (s *Store) Save(r Routine) (Routine, error) {
 	}
 	if replan {
 		delete(s.pending, r.ID)
+		delete(s.unrecorded, r.ID)
 	}
 	return r, nil
 }
@@ -304,6 +308,7 @@ func (s *Store) Delete(id string) error {
 	}
 	delete(s.pending, id)
 	delete(s.last, id)
+	delete(s.unrecorded, id)
 	return nil
 }
 
@@ -362,6 +367,14 @@ func (s *Store) recover(runner Runner) []string {
 		if i < 0 || s.list[i].Due.IsZero() {
 			continue
 		}
+		if run, ok := s.unrecorded[id]; ok {
+			if err := s.record(i, run, true); err != nil {
+				retry(id, err)
+				continue
+			}
+			delete(s.unrecorded, id)
+			continue
+		}
 		r := s.list[i]
 		if r.DueSession == "" {
 			// Reserved before starts carried an id: one is written before
@@ -374,8 +387,16 @@ func (s *Store) recover(runner Runner) []string {
 			}
 			r = s.list[i]
 		}
-		if runner.Began(r.DueSession) {
-			s.last[r.ID] = r.DueSession
+		began, err := runner.Began(r.DueSession)
+		if err != nil {
+			retry(id, err)
+			continue
+		}
+		if began {
+			// A start since then stays the one a busy check looks at.
+			if s.last[r.ID] == "" {
+				s.last[r.ID] = r.DueSession
+			}
 			if err := s.record(i, Run{At: now, Session: r.DueSession}, true); err != nil {
 				retry(id, err)
 			}
@@ -455,9 +476,10 @@ func (s *Store) startDue(due []string, runner Runner) {
 		_, ok := s.pending[id]
 		if i := s.index(id); i >= 0 && ok {
 			delete(s.pending, id)
-			if _, err := s.start(i, runner, true); err != nil {
+			if run, err := s.start(i, runner, true); err != nil {
 				// The start stays reserved on disk, and the next pass
-				// records it without starting it again.
+				// writes what happened without deciding again.
+				s.unrecorded[id] = run
 				s.recovered = append(s.recovered, id)
 				fmt.Fprintln(os.Stderr, err)
 			}

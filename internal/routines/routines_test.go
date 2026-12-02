@@ -17,6 +17,8 @@ type fake struct {
 	modes []config.Mode
 	// started are the conversations begun, which survive a harness restart.
 	started map[string]bool
+	// unreadable makes every conversation fail to read.
+	unreadable error
 }
 
 func (f *fake) RunPromptAs(id, _, name, _ string, mode config.Mode) (string, error) {
@@ -31,8 +33,8 @@ func (f *fake) RunPromptAs(id, _, name, _ string, mode config.Mode) (string, err
 	f.names, f.modes = append(f.names, name), append(f.modes, mode)
 	return id, nil
 }
-func (f *fake) Running(string) bool  { return f.busy }
-func (f *fake) Began(id string) bool { return f.started[id] }
+func (f *fake) Running(string) bool           { return f.busy }
+func (f *fake) Began(id string) (bool, error) { return f.started[id], f.unreadable }
 
 // A Friday, after nine.
 var friday = time.Date(2026, 12, 4, 10, 0, 0, 0, time.Local)
@@ -557,5 +559,59 @@ func TestAStartedRunIsRecordedOnceTheFileCanBeWritten(t *testing.T) {
 	s.runDue(f)
 	if got := s.List()[0]; f.ran != 1 || len(got.Runs) != 1 || got.Runs[0].Session == "" || !got.Due.IsZero() {
 		t.Errorf("ran %d, runs %+v, due %v", f.ran, got.Runs, got.Due)
+	}
+}
+
+// A start whose conversation cannot be read stays reserved rather than
+// recorded as missed.
+func TestAnUnreadableStartStaysReserved(t *testing.T) {
+	s, r := reserved(t, false, time.Hour)
+	f := &fake{unreadable: os.ErrPermission}
+	s.runDue(f)
+	if got := s.List()[0]; len(got.Runs) != 0 || got.Due.IsZero() || got.DueSession != r.DueSession {
+		t.Errorf("runs %+v, due %v", got.Runs, got.Due)
+	}
+	f.unreadable = nil
+	f.started = map[string]bool{r.DueSession: true}
+	s.runDue(f)
+	if got := s.List()[0]; f.ran != 0 || len(got.Runs) != 1 || got.Runs[0].Session != r.DueSession {
+		t.Errorf("ran %d, runs %+v", f.ran, got.Runs)
+	}
+}
+
+// A skip whose record cannot be written is written on a later pass, and the
+// routine is not started in its place.
+func TestASkipIsRecordedNotStarted(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	s, _ := reserved(t, true, time.Minute)
+	s.last[s.List()[0].ID] = "busy"
+	f := &fake{busy: true}
+	due := s.recover(f)
+	dir := filepath.Dir(s.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	s.startDue(due, f)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.busy = false
+	s.runDue(f)
+	if got := s.List()[0]; f.ran != 0 || len(got.Runs) != 1 || got.Runs[0].Error == "" || !got.Due.IsZero() {
+		t.Errorf("ran %d, runs %+v, due %v", f.ran, got.Runs, got.Due)
+	}
+}
+
+// Recording an earlier start keeps the later one as the start a busy check
+// looks at.
+func TestRecordingAnEarlierStartKeepsTheLaterOne(t *testing.T) {
+	s, r := reserved(t, true, time.Minute)
+	s.last[r.ID] = "manual"
+	f := &fake{started: map[string]bool{r.DueSession: true}}
+	s.runDue(f)
+	if s.last[r.ID] != "manual" {
+		t.Errorf("last = %q, want the later start", s.last[r.ID])
 	}
 }

@@ -34,12 +34,18 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 	if err != nil {
 		return "", err
 	}
-	if e.Began(id) {
-		return id, nil
+	if began, err := e.Began(id); err != nil || began {
+		return id, err
 	}
+	// The conversation is on disk as a routine's before its turn starts, so
+	// a turn never runs in one that cannot be kept.
 	s.mu.Lock()
 	s.RoutineMode, s.Title, s.Named = mode, store.Title(title), true
+	doc := s.doc()
 	s.mu.Unlock()
+	if err := e.store.Save(doc); err != nil {
+		return "", fmt.Errorf("Save the routine's conversation: %w", err)
+	}
 	if _, err := e.deliver(s, prompt, nil); err != nil {
 		return s.ID, err
 	}
@@ -48,14 +54,18 @@ func (e *Engine) RunPromptAs(id, project, title, prompt string, mode config.Mode
 }
 
 // Began reports whether the conversation under id has a message to answer.
-func (e *Engine) Began(id string) bool {
+// One that is not there has not; one that cannot be read answers the error.
+func (e *Engine) Began(id string) (bool, error) {
 	s, err := e.Get(id)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastUserEntry() >= 0
+	return s.lastUserEntry() >= 0, nil
 }
 
 // SetRoutineMode changes the mode of a conversation a routine started. Any

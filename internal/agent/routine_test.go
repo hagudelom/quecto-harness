@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -245,16 +246,16 @@ func TestARoutineRunUnderAnIDStartsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.engine.Began(empty.ID) {
-		t.Fatal("an empty conversation began")
+	if began, err := h.engine.Began(empty.ID); began || err != nil {
+		t.Fatalf("an empty conversation began: %v %v", began, err)
 	}
 	id, err := h.engine.RunPromptAs(empty.ID, project, "Nightly", "what is in this project", config.ModeAsk)
 	if err != nil || id != empty.ID {
 		t.Fatalf("id %q, %v", id, err)
 	}
 	waitIdle(t, empty)
-	if !h.engine.Began(id) || empty.doc().RoutineMode != config.ModeAsk {
-		t.Fatalf("began %v, mode %q", h.engine.Began(id), empty.doc().RoutineMode)
+	if began, _ := h.engine.Began(id); !began || empty.doc().RoutineMode != config.ModeAsk {
+		t.Fatalf("began %v, mode %q", began, empty.doc().RoutineMode)
 	}
 	before := len(empty.doc().Entries)
 	if again, err := h.engine.RunPromptAs(id, project, "Nightly", "what is in this project", config.ModeAsk); err != nil || again != id {
@@ -262,5 +263,25 @@ func TestARoutineRunUnderAnIDStartsOnce(t *testing.T) {
 	}
 	if after := len(empty.doc().Entries); after != before {
 		t.Errorf("entries %d, then %d after a second start", before, after)
+	}
+}
+
+// A routine's conversation that cannot be written is not run, so no turn
+// happens in a conversation that would be lost.
+func TestARoutineRunThatCannotBeSavedDoesNotStart(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("permissions do not bind root")
+	}
+	h := newHarness(t, "stream_plain.txt")
+	project := h.session(t).Project
+	if err := os.Chmod(h.paths.Sessions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(h.paths.Sessions, 0o700)
+	if _, err := h.engine.RunPromptAs("sess_routine000000001", project, "Nightly", "what is in this project", config.ModeAsk); err == nil {
+		t.Fatal("a run that could not be saved started")
+	}
+	if n := h.replay.Count(); n != 0 {
+		t.Errorf("the model was asked %d times", n)
 	}
 }
