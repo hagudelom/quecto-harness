@@ -1,1 +1,1 @@
-Run a discovered tool. Pass its qualified name and an arguments object matching its input schema.
+Run a tool that tool_search returned in this conversation. Pass its qualified name and an arguments object matching its input schema. A tool named in a catalog update but not yet searched for is refused: search for it first.
