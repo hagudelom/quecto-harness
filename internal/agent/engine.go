@@ -679,7 +679,7 @@ func (e *Engine) startWithQueue(s *Session, a config.Agent, note string, message
 	}
 	queued := len(entries)
 	if queued > 0 {
-		e.publish(s.ID, ev("queued", steerFields(nil)))
+		e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
 	}
 	if message != nil {
 		add(*message)
@@ -795,35 +795,83 @@ func (e *Engine) absorb(s *Session, only string) bool {
 	return true
 }
 
-// ErrSteerGone is returned for a queued message the turn has already picked up.
-var ErrSteerGone = errors.New("The message was already sent: it is in the conversation now")
+var (
+	// ErrSteerGone means the message was delivered or removed from the queue.
+	ErrSteerGone = errors.New("The message is no longer queued")
+	// ErrSteerHeld means another editor holds the queued message.
+	ErrSteerHeld = errors.New("This message is being edited")
+	// ErrSteerEditExpired means the token no longer owns the queued message.
+	ErrSteerEditExpired = errors.New("This edit has expired: copy your changes before closing the editor")
+)
 
-// EditSteer replaces the text of a queued message. Attachments stay as they
-// were.
-func (e *Engine) EditSteer(id, steerID, text string) error {
+// HoldSteer opens an edit or renews it for the tab holding the token.
+func (e *Engine) HoldSteer(id, steerID, token string) (text, editToken string, err error) {
+	s, err := e.Get(id)
+	if err != nil {
+		return "", "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.steerLocked(steerID, token)
+	if err != nil {
+		return "", "", err
+	}
+	if token == "" {
+		token = rand.Text()
+		st.editToken = token
+		e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
+	} else {
+		st.editTimer.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Minute, func() {
+		s.mu.Lock()
+		if st.editToken != token || st.editTimer != timer {
+			s.mu.Unlock()
+			return
+		}
+		e.releaseSteerLocked(s, st)
+	})
+	st.editTimer = timer
+	return st.Text, token, nil
+}
+
+// EditSteer saves the replacement text, or releases the original when text is nil.
+func (e *Engine) EditSteer(id, steerID, token string, text *string) error {
 	s, err := e.Get(id)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	var found *Steer
-	for _, st := range s.steers {
-		if st.ID == steerID {
-			found = st
+	st, err := s.steerLocked(steerID, token)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if text != nil {
+		if strings.TrimSpace(*text) == "" && len(st.Attachments) == 0 {
+			s.mu.Unlock()
+			return ErrEmptyText
 		}
-	}
-	if found == nil {
+		st.Text = *text
+	} else if token == "" {
 		s.mu.Unlock()
-		return ErrSteerGone
+		return errors.New("There is no edit to cancel")
 	}
-	if strings.TrimSpace(text) == "" && len(found.Attachments) == 0 {
-		s.mu.Unlock()
-		return ErrEmptyText
+	e.releaseSteerLocked(s, st)
+	return nil
+}
+
+// releaseSteerLocked makes the message available and releases the session lock.
+func (e *Engine) releaseSteerLocked(s *Session, st *Steer) {
+	if st.editTimer != nil {
+		st.editTimer.Stop()
+		st.editTimer = nil
 	}
-	found.Text = text
+	st.editToken = ""
 	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
 	s.mu.Unlock()
-	return nil
+	e.flushSteer(s)
 }
 
 // DeleteSteer removes a queued message, and the stored copies of its files,
@@ -843,6 +891,10 @@ func (e *Engine) DeleteSteer(id, steerID string) (string, error) {
 		return "", ErrSteerGone
 	}
 	gone := s.steers[i]
+	if gone.Editing() {
+		s.mu.Unlock()
+		return "", ErrSteerHeld
+	}
 	s.steers = append(s.steers[:i:i], s.steers[i+1:]...)
 	e.publish(s.ID, ev("queued", steerFields(s.steersLocked())))
 	s.mu.Unlock()
@@ -879,12 +931,8 @@ func (e *Engine) SendNow(id, steerID string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	found := false
-	for _, st := range s.steers {
-		found = found || st.ID == steerID
-	}
-	if !found {
-		return false, ErrSteerGone
+	if _, err := s.steerLocked(steerID, ""); err != nil {
+		return false, err
 	}
 	if s.cutStream == nil {
 		return false, nil
@@ -911,19 +959,22 @@ func (e *Engine) flushSteer(s *Session) {
 	if err := e.lockForWork(s); err != nil {
 		return
 	}
-	for s.state == StateIdle && len(s.steers) > 0 {
-		head := s.steers[0]
+	for s.state == StateIdle && e.ctx.Err() == nil {
+		ready := s.readySteers()
+		if len(ready) == 0 {
+			break
+		}
 		var files []store.Attachment
-		for _, m := range s.steers {
+		for _, m := range ready {
 			files = append(files, m.Attachments...)
 		}
 		a, note, err := e.deliveryAgentLocked(s, files, false)
-		// A turn may have taken this batch while the media probe held no lock,
-		// and the queue may have changed: an idle session looks at it again.
-		if s.state != StateIdle || len(s.steers) == 0 {
+		// The media probe can drop the lock. Its result applies only to the
+		// rows still available for this turn.
+		if s.state != StateIdle || e.ctx.Err() != nil {
 			break
 		}
-		if s.steers[0] != head {
+		if !slices.Equal(ready, s.readySteers()) {
 			continue
 		}
 		if err == nil {
@@ -946,7 +997,7 @@ func (e *Engine) rejectQueued(s *Session, err error) {
 	errors.As(err, &refusal)
 	var kept []*Steer
 	for _, m := range s.steers {
-		if refusal != nil && !slices.ContainsFunc(m.Attachments, func(a store.Attachment) bool {
+		if m.Editing() || refusal != nil && !slices.ContainsFunc(m.Attachments, func(a store.Attachment) bool {
 			return a.Kind == refusal.kind && a.Refused == ""
 		}) {
 			kept = append(kept, m)
@@ -965,7 +1016,7 @@ func steerFields(held []Steer) map[string]any {
 	out := make([]map[string]any, 0, len(held))
 	for _, st := range held {
 		out = append(out, map[string]any{"id": st.ID, "text": st.Text, "from": st.From.Name,
-			"attachments": AttachmentFields(st.Attachments)})
+			"editing": st.Editing(), "attachments": AttachmentFields(st.Attachments)})
 	}
 	return map[string]any{"steers": out}
 }
@@ -2067,7 +2118,11 @@ func (e *Engine) run(ctx context.Context, s *Session, a config.Agent) {
 		if errors.As(err, &cutFor) {
 			// What was written stays in the reply; the message goes in after it.
 			e.keepPartial(s, rec)
-			e.absorb(s, cutFor.id)
+			if !e.absorb(s, cutFor.id) {
+				e.endTurn(s, StateIdle, "interrupted", iteration+1, clock)
+				e.flushSteer(s)
+				return
+			}
 			seen.reset()
 			skipAbsorb = true
 			continue

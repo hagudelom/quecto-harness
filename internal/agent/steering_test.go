@@ -385,7 +385,8 @@ func TestSteerEditAndDelete(t *testing.T) {
 	if len(sent.Steers) != 2 {
 		t.Fatalf("queue = %+v, want two", sent.Steers)
 	}
-	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, "uno"); err != nil {
+	replacement := "uno"
+	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, "", &replacement); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.engine.DeleteSteer(s.ID, sent.Steers[1].ID); err != nil {
@@ -394,7 +395,8 @@ func TestSteerEditAndDelete(t *testing.T) {
 	if _, err := h.engine.DeleteSteer(s.ID, sent.Steers[1].ID); err != ErrSteerGone {
 		t.Errorf("second delete = %v, want ErrSteerGone", err)
 	}
-	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, " "); err != ErrEmptyText {
+	empty := " "
+	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, "", &empty); err != ErrEmptyText {
 		t.Errorf("empty edit = %v, want ErrEmptyText", err)
 	}
 	waitIdle(t, s)
@@ -403,7 +405,8 @@ func TestSteerEditAndDelete(t *testing.T) {
 	if doc.Entries[2].Content != "uno" {
 		t.Errorf("third entry = %q, want the edited message alone", doc.Entries[2].Content)
 	}
-	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, "late"); err != ErrSteerGone {
+	late := "late"
+	if err := h.engine.EditSteer(s.ID, sent.Steers[0].ID, "", &late); err != ErrSteerGone {
 		t.Errorf("edit after pickup = %v, want ErrSteerGone", err)
 	}
 }
@@ -551,4 +554,199 @@ func TestDeletingAQueuedMessageSetsAsideAFileThatStays(t *testing.T) {
 	if got := h.rec.ofType("error"); len(got) != 0 {
 		t.Errorf("error events = %v, want none", got)
 	}
+}
+
+func TestSteerEditOutlivesTurn(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt", "stream_plain.txt")
+	release := h.replay.hold(h.agent.Model)
+	defer release()
+	s := h.session(t)
+	h.engine.Send(s.ID, "start", nil)
+	sent := queueDuringTurn(t, h, s, "original", filepath.Join(h.project, "file.txt"))
+	id := sent.Steers[0].ID
+	text, token, err := h.engine.HoldSteer(s.ID, id, "")
+	if err != nil || text != "original" || token == "" {
+		t.Fatalf("HoldSteer = %q, %q, %v", text, token, err)
+	}
+	if cut, err := h.engine.SendNow(s.ID, id); cut || err != ErrSteerHeld {
+		t.Fatalf("SendNow = %v, %v, want ErrSteerHeld without a cut", cut, err)
+	}
+	release()
+	waitIdle(t, s)
+	if got := s.Steers(); len(got) != 1 || !got[0].Editing() {
+		t.Fatalf("idle queue = %+v, want the reserved message", got)
+	}
+	text = "edited"
+	if err := h.engine.EditSteer(s.ID, id, token, &text); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	doc, _, _, _ := s.Snapshot()
+	var edits int
+	for _, entry := range doc.Entries {
+		switch entry.Content {
+		case "original":
+			t.Fatal("the original reached the transcript")
+		case text:
+			edits++
+			if len(entry.Attachments) != 1 || entry.Attachments[0] != sent.Steers[0].Attachments[0] {
+				t.Fatalf("attachments = %+v", entry.Attachments)
+			}
+		}
+	}
+	if edits != 1 || h.replay.Count() != 2 {
+		t.Fatalf("edited entries = %d, requests = %d", edits, h.replay.Count())
+	}
+	if err := h.engine.EditSteer(s.ID, id, token, &text); err != ErrSteerGone {
+		t.Errorf("repeated save = %v, want ErrSteerGone", err)
+	}
+}
+
+func TestIdleSteerEditExpires(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	s := h.session(t)
+	s.steers = []*Steer{{ID: "q1", Text: "original"}}
+	_, token, err := h.engine.HoldSteer(s.ID, "q1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, renewed, err := h.engine.HoldSteer(s.ID, "q1", token); err != nil || renewed != token {
+		t.Fatalf("renew = %q, %v", renewed, err)
+	}
+	s.mu.Lock()
+	s.steers[0].editTimer.Reset(time.Millisecond)
+	s.mu.Unlock()
+	waitForEntry(t, s, "original")
+	waitIdle(t, s)
+	if len(s.Steers()) != 0 || h.replay.Count() != 1 {
+		t.Errorf("queue = %+v, requests = %d", s.Steers(), h.replay.Count())
+	}
+}
+
+func TestFlushSteersAroundAnEdit(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt", "stream_plain.txt")
+	s := h.session(t)
+	s.steers = []*Steer{{ID: "q1", Text: "one"}, {ID: "q2", Text: "two"}, {ID: "q3", Text: "three"}}
+	_, token, err := h.engine.HoldSteer(s.ID, "q2", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.engine.absorb(s, "q2") {
+		t.Fatal("targeted absorption took the reserved message")
+	}
+	h.engine.flushSteer(s)
+	waitIdle(t, s)
+	waitForEntry(t, s, "one\nthree")
+	if got := s.Steers(); len(got) != 1 || got[0].ID != "q2" || !got[0].Editing() {
+		t.Fatalf("remaining queue = %+v", got)
+	}
+	events := h.rec.ofType("queued")
+	rows := events[len(events)-1].Fields["steers"].([]map[string]any)
+	if len(rows) != 1 || rows[0]["id"] != "q2" || rows[0]["editing"] != true {
+		t.Fatalf("queue event after flush = %v", rows)
+	}
+	if err := h.engine.EditSteer(s.ID, "q2", token, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForEntry(t, s, "two")
+	waitIdle(t, s)
+}
+
+func TestReserveAfterSendNow(t *testing.T) {
+	h := newHarness(t, "stream_hold_usage.txt", "stream_plain.txt")
+	s := h.session(t)
+	h.engine.Send(s.ID, "start", nil)
+	waitPaused(t, h)
+	sent := queueDuringTurn(t, h, s, "original")
+	id := sent.Steers[0].ID
+
+	// Keep the stream open until the edit has acquired the message.
+	s.mu.Lock()
+	cut := s.cutStream
+	s.cutStream = func() {}
+	s.mu.Unlock()
+	if accepted, err := h.engine.SendNow(s.ID, id); !accepted || err != nil {
+		t.Fatalf("SendNow = %v, %v", accepted, err)
+	}
+	_, token, err := h.engine.HoldSteer(s.ID, id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut()
+	waitIdle(t, s)
+	if h.replay.Count() != 1 {
+		t.Fatalf("requests after the cut = %d, want one", h.replay.Count())
+	}
+	text := "edited"
+	if err := h.engine.EditSteer(s.ID, id, token, &text); err != nil {
+		t.Fatal(err)
+	}
+	waitForEntry(t, s, text)
+	waitIdle(t, s)
+}
+
+func TestDeleteWaitsForReservedSteer(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	s := h.session(t)
+	file, _, err := h.engine.files.PutBytes(onePixelPNG())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.steers = []*Steer{{ID: "q1", Attachments: []store.Attachment{{File: file}}}}
+	_, token, err := h.engine.HoldSteer(s.ID, "q1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.Delete(s.ID); err != ErrBusy {
+		t.Fatalf("delete with a reserved row = %v, want ErrBusy", err)
+	}
+	if _, err := h.engine.files.Read(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.EditSteer(s.ID, "q1", token, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	h.engine.wg.Wait()
+	if err := h.engine.Delete(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.files.Read(file); !os.IsNotExist(err) {
+		t.Errorf("reading deleted attachment = %v, want a missing file", err)
+	}
+}
+
+func TestRoutineStartLeavesReservedSteerQueued(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt", "stream_plain.txt")
+	s := h.session(t)
+	from := sender{Name: "Worker", Session: "child", TimeZone: "America/Bogota"}
+	s.steers = []*Steer{{ID: "q1", Text: "Draft"}, {ID: "q2", Text: "Report", From: from}}
+	_, token, err := h.engine.HoldSteer(s.ID, "q1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.RunPromptAs(s.ID, h.project, "Daily", "Run the check", config.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	doc, _, _, _ := s.Snapshot()
+	var messages []store.Entry
+	for _, entry := range doc.Entries {
+		if entry.Kind == "user" {
+			messages = append(messages, entry)
+		}
+	}
+	if len(messages) != 2 || messages[0].Content != "Report" || messages[0].FromSession != from.Session ||
+		messages[0].TimeZone != from.TimeZone || messages[1].Content != "Run the check" || messages[1].Meta["joined"] != true {
+		t.Fatalf("routine messages = %+v", messages)
+	}
+	if got := s.Steers(); len(got) != 1 || got[0].ID != "q1" || !got[0].Editing() {
+		t.Fatalf("routine queue = %+v", got)
+	}
+	text := "Edited"
+	if err := h.engine.EditSteer(s.ID, "q1", token, &text); err != nil {
+		t.Fatal(err)
+	}
+	waitForEntry(t, s, text)
+	waitIdle(t, s)
 }

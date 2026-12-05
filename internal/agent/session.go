@@ -437,7 +437,33 @@ type Steer struct {
 	Text        string
 	Attachments []store.Attachment
 	// From is the agent that sent it, empty for the person.
-	From sender
+	From      sender
+	editToken string
+	editTimer *time.Timer
+}
+
+// Editing reports whether an editor holds the message in the queue.
+func (st *Steer) Editing() bool { return st.editToken != "" }
+
+// steerLocked finds the row available to the holder of token. An empty
+// token selects an unreserved row. The caller holds the session lock.
+func (s *Session) steerLocked(id, token string) (*Steer, error) {
+	if s.gone {
+		return nil, ErrNotFound
+	}
+	for _, st := range s.steers {
+		if st.ID != id {
+			continue
+		}
+		if st.editToken == token {
+			return st, nil
+		}
+		if token == "" {
+			return nil, ErrSteerHeld
+		}
+		return nil, ErrSteerEditExpired
+	}
+	return nil, ErrSteerGone
 }
 
 // Steers are the messages waiting for the running turn, oldest first.
@@ -475,14 +501,25 @@ func (s *Session) queue(from sender, text string, attachments []store.Attachment
 	return nil
 }
 
-// takeSteers removes the waiting messages, all of them or only the one named.
+// readySteers lists the rows a turn can take. The caller holds the lock.
+func (s *Session) readySteers() []*Steer {
+	var ready []*Steer
+	for _, st := range s.steers {
+		if !st.Editing() {
+			ready = append(ready, st)
+		}
+	}
+	return ready
+}
+
+// takeSteers removes the available messages, all of them or only the one named.
 // Consecutive messages from one sender join into one, so each sender's words
 // stay apart and in the order they arrived. The caller holds the lock.
 func (s *Session) takeSteers(only string) []Steer {
 	var taken []Steer
 	kept := s.steers[:0:0]
 	for _, st := range s.steers {
-		if only != "" && st.ID != only {
+		if st.Editing() || only != "" && st.ID != only {
 			kept = append(kept, st)
 			continue
 		}
