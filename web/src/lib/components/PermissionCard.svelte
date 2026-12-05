@@ -64,6 +64,7 @@
     }
   });
 
+  const replaces = $derived(item.command.startsWith("Replace:\n"));
   const forgets = $derived(item.command.startsWith("Forget: "));
 
   function cardTitle(tool: string, agent: string): string {
@@ -72,7 +73,10 @@
       const action = `use ${parts.tool} on ${parts.server}`;
       return agent ? `${agent} wants to ${action}` : `Wants to ${action}`;
     }
-    if (tool === "remember") return forgets ? "Remove this note from memory?" : "Save this note to memory?";
+    if (tool === "remember") {
+      if (replaces) return "Replace this memory note?";
+      return forgets ? "Remove this note from memory?" : "Save this note to memory?";
+    }
     if (tool === "schedule") return "Create this routine?";
     if (tool === "change_directory") {
       return agent ? `${agent} wants to move this conversation to a folder` : "Wants to move this conversation to a folder";
@@ -138,7 +142,7 @@
     <pre class="mono-block mx-4 mt-2.5">{shown}</pre>
     <div class="field-row flex-wrap px-4 py-3">
       <button class="chip chip-brand chip-tall" disabled={sent} onclick={() => send({ decision: "once" })}>
-        {item.tool === "remember" ? (forgets ? "Remove note" : "Save note") : item.tool === "schedule" ? "Create routine" : item.tool === "change_directory" ? "Move" : "Allow once"}
+        {item.tool === "remember" ? (replaces ? "Replace note" : forgets ? "Remove note" : "Save note") : item.tool === "schedule" ? "Create routine" : item.tool === "change_directory" ? "Move" : "Allow once"}
       </button>
       {#if canAlways}
         <button

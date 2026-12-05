@@ -249,7 +249,7 @@ func TestMCPNothingConfiguredChangesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "3651b7f11627c270352c8592aa2774dc203ffddb43d978eda5a51f62cc5200af" {
+		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != "701b46ed0620b8dfb58d0cf512e5bdaf1845c06b594ce02f4f8e8a6beef76960" {
 			t.Errorf("%s mcp.json: native tool definitions changed: %s", state, got)
 		}
 		system := rendered.systemMessage(h.agent, "linux", "2026-01-01", b)
