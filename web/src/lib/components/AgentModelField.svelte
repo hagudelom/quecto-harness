@@ -92,7 +92,7 @@
       placeholder="The model this agent answers with"
       bind:value={draft}
       oninput={(e) => type(e.currentTarget.value)}
-      onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.currentTarget.blur()}
       spellcheck="false"
       autocapitalize="off"
     />

@@ -47,7 +47,7 @@
         class="input"
         placeholder="Say what to change in the plan"
         bind:value={typed}
-        onkeydown={(e) => e.key === "Enter" && revise()}
+        onkeydown={(e) => e.key === "Enter" && !e.isComposing && revise()}
         use:focus
       />
       <button class="chip chip-tall" onclick={() => (revising = false)}>Cancel</button>

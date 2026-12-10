@@ -201,6 +201,7 @@
   }
 
   function commitKey(event: KeyboardEvent) {
+    if (event.isComposing) return;
     if (event.key === "Escape" && menu === "") {
       event.preventDefault();
       message.open = false;
@@ -264,7 +265,7 @@
   }
 
   function branchKey(event: KeyboardEvent) {
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
     if (canCreate && (startFrom || localMatches.length === 0)) void create();
     else if (localMatches[0]) void switchTo(localMatches[0].name);

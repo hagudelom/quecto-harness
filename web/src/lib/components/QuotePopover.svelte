@@ -113,7 +113,8 @@
   }
 
   function onnotekey(event: KeyboardEvent) {
-    if (event.key === "Enter" && !event.isComposing) {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
       event.preventDefault();
       quote();
     } else if (event.key === "Escape") {

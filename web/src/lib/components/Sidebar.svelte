@@ -63,7 +63,7 @@
   });
 
   function searchKey(e: KeyboardEvent): void {
-    if (e.key === "Escape") closeSearch();
+    if (e.key === "Escape" && !e.isComposing) closeSearch();
   }
   let renaming = $state("");
   let draft = $state("");
@@ -332,6 +332,7 @@
                     class="input mb-[3px]"
                     bind:value={draft}
                     onkeydown={(e) => {
+                      if (e.isComposing) return;
                       if (e.key === "Enter") {
                         renaming = "";
                         void renameSession(session.id, draft);

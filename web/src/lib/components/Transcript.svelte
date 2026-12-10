@@ -76,6 +76,7 @@
   // Enter sends, Shift and Enter makes a line, Escape leaves the message as
   // it was. The composer reads the same way.
   function onkeydown(event: KeyboardEvent, item: TranscriptItem) {
+    if (event.isComposing) return;
     if (event.key === "Escape") {
       editing = "";
       return;

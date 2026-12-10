@@ -117,7 +117,7 @@
         class="input"
         placeholder="Reason, optional"
         bind:value={reason}
-        onkeydown={(e) => e.key === "Enter" && send({ decision: "deny", reason: reason.trim() })}
+        onkeydown={(e) => e.key === "Enter" && !e.isComposing && send({ decision: "deny", reason: reason.trim() })}
       />
       <button
         class="chip chip-tall"

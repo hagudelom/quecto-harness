@@ -231,7 +231,7 @@
       bind:value={url}
       oninput={(e) => commitUrl(e.currentTarget.value)}
       onblur={() => void look(url.trim(), key, agent.protocol, false)}
-      onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.currentTarget.blur()}
       spellcheck="false"
       autocapitalize="off"
     />
@@ -245,7 +245,7 @@
       bind:value={key}
       oninput={(e) => commitKey(e.currentTarget.value)}
       onblur={() => void look(url.trim(), key, agent.protocol, false)}
-      onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.currentTarget.blur()}
     />
 
     <span class="label mt-4 mb-1.5 block">Protocol</span>
@@ -342,7 +342,7 @@
           bind:value={url}
           oninput={(e) => commitUrl(e.currentTarget.value)}
           onblur={() => void look(url.trim(), key, agent.protocol, false)}
-          onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.currentTarget.blur()}
           spellcheck="false"
           autocapitalize="off"
         />
@@ -356,7 +356,7 @@
           bind:value={key}
           oninput={(e) => commitKey(e.currentTarget.value)}
           onblur={() => void look(url.trim(), key, agent.protocol, false)}
-          onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.currentTarget.blur()}
         />
       </label>
     </div>
@@ -419,7 +419,7 @@
         bind:value={concurrency}
         oninput={(e) => commitConcurrency(e.currentTarget.value)}
         onblur={restoreConcurrency}
-        onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.currentTarget.blur()}
       />
     </div>
     <p class="-mt-1 text-[12px] text-muted">
