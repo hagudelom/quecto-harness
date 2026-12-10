@@ -2001,8 +2001,10 @@ func (e *Engine) endWithError(s *Session, err error, iteration int, clock turnCl
 // markStopped ends the turn on a stop. The calls it had already made keep their
 // cost: a call that streamed no report is counted as a call and named as one
 // that could not be counted, rather than left out of the numbers silently.
+// The calls of the last reply that the stop left unanswered are answered first.
 func (e *Engine) markStopped(s *Session, clock turnClock, rec *store.CallUsage) {
 	s.mu.Lock()
+	s.answerOpenCalls()
 	entry := s.appendEntry(store.Entry{Kind: "status", Content: "Stopped",
 		InContext: false, Visible: true, Usage: rec})
 	s.mu.Unlock()

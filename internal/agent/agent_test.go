@@ -1887,6 +1887,42 @@ func TestInterruptedCallsAreClosedOnLoad(t *testing.T) {
 	}
 }
 
+// A stop on the card of one call answers the calls after it before the
+// Stopped marker, so a session read back has nothing left to close.
+func TestAStopAnswersTheCallsItLeft(t *testing.T) {
+	h := newHarness(t, "stream_two_tools.txt", "stream_plain.txt")
+	h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeAsk })
+	s := h.session(t)
+	h.engine.Send(s.ID, "run them", nil)
+	waitForCard(t, h, s.ID)
+	if _, err := h.engine.Stop(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	h.engine.mu.Lock()
+	delete(h.engine.live, s.ID)
+	h.engine.mu.Unlock()
+	loaded, err := h.engine.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _, _, _ := loaded.Snapshot()
+	var tail []string
+	for _, e := range doc.Entries {
+		switch e.Kind {
+		case "tool":
+			tail = append(tail, e.ToolCallID+": "+e.Content)
+		case "status":
+			tail = append(tail, e.Content)
+		}
+	}
+	want := []string{"call_0: stopped by user", "call_1: " + prompts.NotRun(), "Stopped"}
+	if !reflect.DeepEqual(tail, want) {
+		t.Errorf("results and status = %q, want %q", tail, want)
+	}
+}
+
 func TestDeleteRequiresIdle(t *testing.T) {
 	h := newHarness(t, "stream_tool.txt")
 	s := h.session(t)

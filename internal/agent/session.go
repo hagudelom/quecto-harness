@@ -664,12 +664,23 @@ func (s *Session) restoreTodos() {
 	s.Todos = nil
 }
 
-// closeInterrupted answers every call of the last assistant entry that has no
-// result, and says so in the transcript. A call marked as started may have
-// done its work, so its result says to check before running it again. It
-// reports whether anything was added. The caller holds no lock and nothing
-// else holds the session yet.
+// closeInterrupted answers the calls of the last assistant entry that have no
+// result, and says so in the transcript. It reports whether anything was
+// added. The caller holds no lock and nothing else holds the session yet.
 func (s *Session) closeInterrupted() bool {
+	added := s.answerOpenCalls()
+	if added {
+		s.appendEntry(store.Entry{Kind: "status", Content: "Interrupted: the harness stopped while this turn was running",
+			InContext: false, Visible: true})
+	}
+	return added
+}
+
+// answerOpenCalls answers every call of the last assistant entry that has no
+// result. A call marked as started may have done its work, so its result says
+// to check before running it again. It reports whether anything was added.
+// The caller holds the lock.
+func (s *Session) answerOpenCalls() bool {
 	last := -1
 	for i := len(s.Entries) - 1; i >= 0; i-- {
 		if s.Entries[i].Kind == "assistant" {
@@ -706,10 +717,6 @@ func (s *Session) closeInterrupted() bool {
 			ToolName: c.Function.Name, Content: content, InContext: true, Visible: true,
 			Meta: map[string]any{"error": true}})
 		added = true
-	}
-	if added {
-		s.appendEntry(store.Entry{Kind: "status", Content: "Interrupted: the harness stopped while this turn was running",
-			InContext: false, Visible: true})
 	}
 	return added
 }
