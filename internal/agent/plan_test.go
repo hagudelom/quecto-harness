@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jesdga95/quecto-harness/internal/config"
+	"github.com/jesdga95/quecto-harness/internal/perms"
 	"github.com/jesdga95/quecto-harness/internal/prompts"
 	"github.com/jesdga95/quecto-harness/internal/search"
 	"github.com/jesdga95/quecto-harness/internal/store"
@@ -199,6 +200,44 @@ func TestPlanModeAnswersAWriteItDidNotSend(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.project, "out.txt")); !os.IsNotExist(err) {
 		t.Errorf("the file was written: %v", err)
+	}
+}
+
+// A plan approved in a turn that is stopped before its other calls are
+// answered is dropped with the turn. The next turn stays in plan mode.
+func TestAStoppedTurnDropsThePlanItApproved(t *testing.T) {
+	h := newHarness(t, "stream_write_plan.txt", "stream_exit_plan_mode_then_bash.txt",
+		"stream_two_tools.txt", "stream_plain.txt", "stream_plain.txt")
+	h.cfg.Update(func(c *config.Config) { c.Mode = config.ModeAsk })
+	s := h.session(t)
+	if err := h.engine.SetMode(s.ID, config.WorkPlan); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.Send(s.ID, "cache the list", nil)
+	q := waitForQuestion(t, h, s.ID)
+	if err := h.engine.Answer(q.ID, Answer{Options: []int{0}}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCard(t, h, s.ID)
+	if _, err := h.engine.Stop(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	h.engine.Send(s.ID, "something else", nil)
+	for range 2 {
+		h.broker.Resolve(waitForCard(t, h, s.ID), perms.Decision{Kind: perms.DecideDeny})
+	}
+	waitIdle(t, s)
+
+	doc, _, _, _ := s.Snapshot()
+	if doc.Mode != config.WorkPlan || doc.Plan != nil {
+		t.Errorf("mode = %q, plan = %+v, want plan mode and no plan", doc.Mode, doc.Plan)
+	}
+	for _, e := range doc.Entries {
+		if e.Kind == "user" && e.Meta["kickoff"] == true {
+			t.Errorf("a later turn started the plan approved in a stopped turn")
+		}
 	}
 }
 

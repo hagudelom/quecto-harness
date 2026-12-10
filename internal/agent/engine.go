@@ -1390,10 +1390,11 @@ func (e *Engine) finish(s *Session, next State, finishReason string, iterations 
 }
 
 func (e *Engine) run(ctx context.Context, s *Session) {
-	// A turn that was stopped part way through a run of subagent calls leaves
-	// launches nobody will wait on.
+	// A turn that was stopped part way through its tool calls leaves launches
+	// nobody will wait on, and a plan approval that never took effect.
 	s.mu.Lock()
 	s.launches = nil
+	s.approved = nil
 	s.mu.Unlock()
 	clock := turnClock{started: time.Now()}
 	a, err := e.ensureReady(ctx, s)
