@@ -177,8 +177,7 @@ func (s *Store) AddAllow(project, prefix string) error {
 			return nil
 		}
 	}
-	s.allow[project] = normalisePrefixes(append(s.allow[project], p))
-	return s.persistAllow()
+	return s.setAllow(project, normalisePrefixes(append(s.allow[project], p)))
 }
 
 func (s *Store) RemoveAllow(project, prefix string) error {
@@ -191,8 +190,20 @@ func (s *Store) RemoveAllow(project, prefix string) error {
 			keep = append(keep, existing)
 		}
 	}
-	s.allow[project] = keep
-	return s.persistAllow()
+	return s.setAllow(project, keep)
+}
+
+// setAllow replaces a project's rules and writes the allowlist. The caller
+// holds the lock. A failed write restores the old rules, so what is enforced
+// is what is on disk.
+func (s *Store) setAllow(project string, rules []string) error {
+	old := s.allow[project]
+	s.allow[project] = rules
+	if err := s.persistAllow(); err != nil {
+		s.allow[project] = old
+		return err
+	}
+	return nil
 }
 
 // NormaliseCommand collapses runs of spaces and tabs so a stored prefix and a

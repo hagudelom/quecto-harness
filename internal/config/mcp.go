@@ -226,7 +226,8 @@ func (s *Store) MCPServer(name string) (MCPServer, bool) {
 }
 
 // SetMCP replaces every server and writes mcp.json. Names must be unique.
-// It answers the servers as resolved, problems included.
+// It answers the servers as resolved, problems included. A failed write keeps
+// the servers in place and answers those.
 func (s *Store) SetMCP(servers []MCPServer) ([]MCPServer, error) {
 	seen := map[string]bool{}
 	for _, srv := range servers {
@@ -238,8 +239,10 @@ func (s *Store) SetMCP(servers []MCPServer) ([]MCPServer, error) {
 	resolved, notes := ResolveMCP(FileMCPFrom(servers))
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	oldMCP, oldNotes := s.mcp, s.mcpNotes
 	s.mcp, s.mcpNotes = resolved, notes
 	if err := s.persistMCP(); err != nil {
+		s.mcp, s.mcpNotes = oldMCP, oldNotes
 		return cloneServers(s.mcp), err
 	}
 	return cloneServers(s.mcp), nil
@@ -277,7 +280,11 @@ func (s *Store) AllowMCP(server, tool string) error {
 			return nil
 		}
 		s.mcp[i].Allow = normaliseTools(append(slices.Clone(srv.Allow), tool))
-		return s.persistMCP()
+		if err := s.persistMCP(); err != nil {
+			s.mcp[i].Allow = srv.Allow
+			return err
+		}
+		return nil
 	}
 	return fmt.Errorf("No MCP server is named %s: it may have been removed", server)
 }
