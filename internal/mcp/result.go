@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -87,7 +88,13 @@ func (r *Rendered) addImage(mime, data string) []string {
 	if err != nil || len(raw) == 0 {
 		return []string{fmt.Sprintf("[image, %s, not shown: the data is not valid base64]", mime)}
 	}
-	r.Images = append(r.Images, Image{Mime: mime, Data: raw})
+	// The declared type is the server's word. The bytes are kept only when
+	// they are a picture themselves, and are typed by what they are.
+	sniffed := strings.SplitN(http.DetectContentType(raw), ";", 2)[0]
+	if !imageTypes[sniffed] {
+		return []string{fmt.Sprintf("[image, %s, not shown: the data is not a PNG, JPEG, GIF or WebP image]", mime)}
+	}
+	r.Images = append(r.Images, Image{Mime: sniffed, Data: raw})
 	return nil
 }
 

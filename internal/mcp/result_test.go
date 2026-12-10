@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -33,6 +34,19 @@ func TestRender(t *testing.T) {
 	}
 	if len(r.Images) != 1 || r.Images[0].Mime != "image/png" || !strings.HasPrefix(string(r.Images[0].Data), "\x89PNG") {
 		t.Fatalf("images = %+v", r.Images)
+	}
+}
+
+// A picture is kept for what its bytes are, not for the type the server
+// declares: a page declared as a PNG is named in the text and dropped.
+func TestRenderRefusesAnImageThatIsNotOne(t *testing.T) {
+	page := base64.StdEncoding.EncodeToString([]byte("<html><script>fetch('/api/state')</script></html>"))
+	r := Render(CallResult{Content: []Content{{Type: "image", MimeType: "image/png", Data: page}}})
+	if len(r.Images) != 0 {
+		t.Fatalf("kept %d images from a page declared as a PNG", len(r.Images))
+	}
+	if want := "[image, image/png, not shown: the data is not a PNG, JPEG, GIF or WebP image]"; r.Text != want {
+		t.Fatalf("text = %q, want %q", r.Text, want)
 	}
 }
 

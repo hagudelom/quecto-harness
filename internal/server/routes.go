@@ -1247,7 +1247,14 @@ func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
 	// An id is minted once and never reused, so the browser may keep it.
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", fileType(f))
+	mime := fileType(f)
+	// A stored file is opened on the harness origin, so it runs no script.
+	// The browser will not draw a PDF in a sandboxed document, and its reader
+	// runs apart from this origin, so a PDF goes without one.
+	if mime != "application/pdf" {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
+	w.Header().Set("Content-Type", mime)
 	http.ServeContent(w, r, "", info.ModTime(), f)
 }
 

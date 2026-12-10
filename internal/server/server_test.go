@@ -2462,6 +2462,30 @@ func TestATurnFollowsTheAgentAddress(t *testing.T) {
 	t.Fatalf("the turn went to the old address, the new one saw %v", asked)
 }
 
+// TestFileRouteSandboxesAStoredPage asserts that a stored file opened on the
+// harness origin runs no script, and that a PDF goes without the sandbox the
+// browser will not draw it in.
+func TestFileRouteSandboxesAStoredPage(t *testing.T) {
+	f := newFixture(t)
+	page, _, err := f.files.PutBytes([]byte("<html><script>fetch('/api/state')</script></html>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.do(t, "GET", "/api/files/"+page, nil)
+	if got := w.Header().Get("Content-Security-Policy"); got != "sandbox" {
+		t.Errorf("page csp = %q", got)
+	}
+
+	pdf, _, err := f.files.PutBytes([]byte("%PDF-1.4\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = f.do(t, "GET", "/api/files/"+pdf, nil)
+	if w.Header().Get("Content-Type") != "application/pdf" || w.Header().Get("Content-Security-Policy") != "" {
+		t.Errorf("pdf type = %q, csp = %q", w.Header().Get("Content-Type"), w.Header().Get("Content-Security-Policy"))
+	}
+}
+
 // TestFileRouteServesAnAttachment asserts that an image is served back by its
 // id, typed from its own bytes, and that nothing else names a file.
 func TestFileRouteServesAnAttachment(t *testing.T) {
@@ -2490,6 +2514,9 @@ func TestFileRouteServesAnAttachment(t *testing.T) {
 	}
 	if !bytes.Equal(w.Body.Bytes(), png) {
 		t.Errorf("body = %d bytes, want %d", w.Body.Len(), len(png))
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != "sandbox" {
+		t.Errorf("csp = %q", got)
 	}
 
 	if w := f.do(t, "GET", "/api/files/file_nope", nil); w.Code != 404 {
