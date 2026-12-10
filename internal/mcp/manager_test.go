@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -298,5 +301,40 @@ func TestManagerRefusesAToolSwitchedOffDuringStart(t *testing.T) {
 	close(gate)
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "turned off") {
 		t.Fatalf("a tool switched off during the start answered %v", err)
+	}
+}
+
+// A server whose list reply is an event stream that ends without the answer
+// costs a turn the server's timeout, and the turn goes on without its tools.
+func TestManagerListEndsAtTheServerTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m message
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		switch m.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":%q}}`, m.ID, latestVersion)
+		case "tools/list":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Write([]byte(": nothing\n\n"))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newTestManager(t, Server{Name: "mute", Enabled: true, Transport: TransportHTTP,
+		URL: srv.URL, Timeout: 300 * time.Millisecond})
+	done := make(chan []string, 1)
+	go func() {
+		_, notes := m.Tools(context.Background(), "")
+		done <- notes
+	}()
+	select {
+	case notes := <-done:
+		if len(notes) != 1 || !strings.Contains(notes[0], "did not list its tools within 300ms") {
+			t.Fatalf("notes = %q", notes)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the list outlived the server's timeout")
 	}
 }

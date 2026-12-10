@@ -28,7 +28,8 @@ type Server struct {
 	Cwd       string
 	URL       string
 	Headers   map[string]string
-	// Timeout bounds one tool call. Zero takes the command timeout.
+	// Timeout bounds one tool call and one listing of the tools. Zero takes the
+	// command timeout for a call and the start timeout for a listing.
 	Timeout time.Duration
 	// ReadOnly is the user stating that no tool on this server changes
 	// anything. It is never taken from the server's own annotations.

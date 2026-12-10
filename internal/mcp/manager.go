@@ -237,7 +237,18 @@ func (m *Manager) listFor(ctx context.Context, s Server, project string) ([]Tool
 	in := m.instanceFor(s, project)
 	client, err := in.ensure(ctx, m)
 	if err == nil && (dirty || !known) {
-		fresh, _, lerr := client.ListTools(ctx)
+		// A server that never answers the list would hold the turn, so the
+		// list has the server's timeout, else the start timeout.
+		timeout := s.Timeout
+		if timeout <= 0 {
+			timeout = startTimeout
+		}
+		lctx, cancel := context.WithTimeout(ctx, timeout)
+		fresh, _, lerr := client.ListTools(lctx)
+		cancel()
+		if errors.Is(lerr, context.DeadlineExceeded) && ctx.Err() == nil {
+			lerr = fmt.Errorf("it did not list its tools within %s", timeout)
+		}
 		if lerr == nil {
 			m.keepTools(s.Name, fresh)
 			return fresh, nil
