@@ -158,7 +158,12 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!win) return createWindow();
+    // Before the server answers there is no window yet, and the one startup
+    // opens is the one this launch is asking for.
+    if (!win) {
+      if (serverURL) createWindow();
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.focus();
   });
