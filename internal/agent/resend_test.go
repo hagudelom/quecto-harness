@@ -119,6 +119,32 @@ func TestResendWithoutTextIsARetry(t *testing.T) {
 	}
 }
 
+// A message sent again keeps the mode it goes out in, so a plan-mode message
+// still carries plan mode's rules.
+func TestResendKeepsPlanMode(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt", "stream_plain.txt", "stream_plain.txt")
+	s := h.session(t)
+	if err := h.engine.SetMode(s.ID, config.WorkPlan); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.Send(s.ID, "look around", nil)
+	waitIdle(t, s)
+
+	if _, err := h.engine.Resend(s.ID, lastUserSeq(t, s), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	doc, _, _, _ := s.Snapshot()
+	if mode := doc.Entries[0].Meta["mode"]; mode != string(config.WorkPlan) {
+		t.Errorf("mode = %v, want plan", mode)
+	}
+	users := usersOf(h.replay.LastBody())
+	if len(users) == 0 || !strings.Contains(users[len(users)-1], "now in plan mode") {
+		t.Errorf("user messages = %q, want plan mode's rules ahead of the message", users)
+	}
+}
+
 func TestResendKeepsTheAttachment(t *testing.T) {
 	h := newHarness(t, "stream_plain.txt", "stream_plain.txt")
 	s := h.session(t)

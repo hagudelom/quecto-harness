@@ -803,7 +803,8 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 	// message in the discarded range is the one whose files carry over.
 	s.rewindTo(i)
 	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: content,
-		Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true})
+		Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true,
+		Meta: map[string]any{"mode": string(s.Mode)}})
 	// A session takes its name from its opening message, so a rewritten one
 	// renames it unless the name was typed.
 	if s.firstTurn() {
