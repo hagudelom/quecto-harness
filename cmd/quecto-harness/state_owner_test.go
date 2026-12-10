@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,5 +109,44 @@ func TestSessionsMayResolveToTheStateHome(t *testing.T) {
 	}
 	if owner, why := startStateOwner(t, home); owner == nil {
 		t.Fatal(why)
+	}
+}
+
+// A server asked for port 0 prints the port it was given, and a browser on
+// that URL is accepted as same-origin.
+func TestPortZeroPrintsThePortItGot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeStateHelper$")
+	cmd.Env = append(os.Environ(), "QUECTO_TEST_STATE_DIR="+t.TempDir())
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(strings.TrimSpace(line))
+	if err != nil || u.Port() == "" || u.Port() == "0" {
+		t.Fatalf("printed URL %q has no real port", line)
+	}
+	req, _ := http.NewRequest("GET", "http://"+u.Host+"/api/state", nil)
+	req.Header.Set("Authorization", "Bearer "+u.Query().Get("token"))
+	req.Header.Set("Origin", "http://"+u.Host)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("request from the printed origin = %d", res.StatusCode)
 	}
 }

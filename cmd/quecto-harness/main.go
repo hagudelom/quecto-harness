@@ -168,6 +168,13 @@ func serve(argv []string) error {
 		return fmt.Errorf("Listen on %s: %s: another process may be using the port, pass --listen to choose another", listen, err)
 	}
 	defer ln.Close()
+	// A port of 0 is chosen by the system. The URL and the origins the server
+	// accepts need the real one, with the host kept as it was written.
+	if host, _, err := net.SplitHostPort(listen); err == nil {
+		if _, port, err := net.SplitHostPort(ln.Addr().String()); err == nil {
+			listen = net.JoinHostPort(host, port)
+		}
+	}
 	if !isLoopback(listen) {
 		fmt.Fprintf(os.Stderr, "Listening on %s: the session token is the only access control, bind to 127.0.0.1 unless you meant this\n", listen)
 	}
