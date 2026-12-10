@@ -52,6 +52,9 @@ type Hub struct {
 	// shows which are working.
 	watchers    map[int64]chan []byte
 	nextWatcher int64
+	// closed is set once the server is shutting down. A stream opened after
+	// that gets a channel that is already closed.
+	closed bool
 }
 
 type channel struct {
@@ -169,9 +172,13 @@ func (h *Hub) tellWatchersLocked(sessionID string, fields map[string]any) {
 func (h *Hub) Watch() (<-chan []byte, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	ch := make(chan []byte, subscriberQ)
+	if h.closed {
+		close(ch)
+		return ch, func() {}
+	}
 	id := h.nextWatcher
 	h.nextWatcher++
-	ch := make(chan []byte, subscriberQ)
 	h.watchers[id] = ch
 	return ch, func() {
 		h.mu.Lock()
@@ -256,6 +263,13 @@ func (h *Hub) Subscribe(sessionID string, from int64) (<-chan frame, func(), []f
 	c := h.lock(sessionID)
 	defer c.mu.Unlock()
 	s := &subscriber{ch: make(chan frame, subscriberQ)}
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed {
+		close(s.ch)
+		return s.ch, func() {}, nil
+	}
 	id := c.nextID
 	c.nextID++
 	c.subs[id] = s
@@ -330,6 +344,25 @@ func (h *Hub) Drop(sessionID string) {
 	h.mu.Lock()
 	delete(h.sessions, sessionID)
 	h.mu.Unlock()
+}
+
+// Close ends every attached event source, so a server shutting down is not
+// held open by streams that only end when the browser goes away.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	h.closed = true
+	for id, ch := range h.watchers {
+		close(ch)
+		delete(h.watchers, id)
+	}
+	ids := make([]string, 0, len(h.sessions))
+	for id := range h.sessions {
+		ids = append(ids, id)
+	}
+	h.mu.Unlock()
+	for _, id := range ids {
+		h.Drop(id)
+	}
 }
 
 // drain empties a subscriber's queue without blocking.

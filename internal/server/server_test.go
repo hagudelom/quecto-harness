@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1745,6 +1746,56 @@ func TestSSEReplayAndResync(t *testing.T) {
 	got = f.readStream(t, "/api/events?session=s1&from=1", 1)
 	if len(got) != 1 || got[0]["type"] != "resync" {
 		t.Errorf("rolled ring = %v, want a resync", got)
+	}
+}
+
+// TestShutdownEndsOpenStreams asserts that a server shutting down with a tab
+// still streaming returns at once rather than waiting out its deadline.
+func TestShutdownEndsOpenStreams(t *testing.T) {
+	f := newFixture(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv := &http.Server{Handler: f.handler}
+	httpSrv.RegisterOnShutdown(f.hub.Close)
+	go httpSrv.Serve(ln)
+
+	for _, path := range []string{"/api/events?session=s1&from=0", "/api/events/sessions"} {
+		req, _ := http.NewRequest("GET", "http://"+ln.Addr().String()+path, nil)
+		req.Host = "127.0.0.1:7331"
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s = %d", path, res.StatusCode)
+		}
+		go io.Copy(io.Discard, res.Body)
+		t.Cleanup(func() { res.Body.Close() })
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := httpSrv.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown = %v after %v", err, time.Since(start))
+	}
+	if ch, _, _ := f.hub.Subscribe("s2", 0); !isClosed(ch) {
+		t.Error("a session stream opened after close was left open")
+	}
+	if ch, _ := f.hub.Watch(); !isClosed(ch) {
+		t.Error("a list stream opened after close was left open")
+	}
+}
+
+func isClosed[T any](ch <-chan T) bool {
+	select {
+	case _, open := <-ch:
+		return !open
+	default:
+		return false
 	}
 }
 

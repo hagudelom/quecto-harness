@@ -210,6 +210,7 @@ func serve(argv []string) error {
 	}
 
 	httpSrv := &http.Server{Handler: srv.Handler()}
+	httpSrv.RegisterOnShutdown(hub.Close)
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
 
