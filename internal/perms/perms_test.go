@@ -94,13 +94,14 @@ func TestEvaluateOperatorsAlwaysPrompt(t *testing.T) {
 }
 
 // A write under .git can run code on the next git command, so allowlist mode
-// asks about it, whether the path names .git or reaches it through a link.
+// asks about it, whether the path names .git in any case or reaches it through
+// a link.
 func TestEvaluateAsksAboutGit(t *testing.T) {
 	project := t.TempDir()
 	os.MkdirAll(filepath.Join(project, ".git", "hooks"), 0o755)
 	os.Symlink(filepath.Join(project, ".git"), filepath.Join(project, "meta"))
 	b := New(newStore(t), nil)
-	for _, path := range []string{".git/config", ".git/hooks/pre-commit", "sub/../.git/config", "meta/config"} {
+	for _, path := range []string{".git/config", ".git/hooks/pre-commit", "sub/../.git/config", "meta/config", ".GIT/hooks/pre-commit", ".Git/config"} {
 		if got := b.Evaluate(project, "write", "", path, false, config.ModeAllowlist); got != ActionPrompt {
 			t.Errorf("write to %s = %s, want prompt", path, got)
 		}

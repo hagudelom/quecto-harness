@@ -325,7 +325,8 @@ func without(ids []string, id string) []string {
 }
 
 // underGit reports whether a path, before or after its links are followed,
-// passes through a folder named .git.
+// passes through a folder named .git in any case, since a case-insensitive
+// file system puts .GIT/config in the same folder.
 func underGit(project, path string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
@@ -342,7 +343,7 @@ func underGit(project, path string) bool {
 	}
 	for _, c := range candidates {
 		for _, part := range strings.Split(c, string(filepath.Separator)) {
-			if part == ".git" {
+			if strings.EqualFold(part, ".git") {
 				return true
 			}
 		}
