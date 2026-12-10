@@ -181,6 +181,50 @@ func hunkText(h Hunk) string {
 	return b.String()
 }
 
+// A hunk of a file with CRLF endings stages, unstages and discards, and its
+// lines are shown without the carriage return.
+func TestHunksOfACRLFFileApply(t *testing.T) {
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	dir := newRepo(t)
+	put(t, dir, "a.txt", crlf(twenty(nil)))
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "First")
+	put(t, dir, "a.txt", crlf(twenty(map[int]string{2: "TWO", 19: "NINETEEN"})))
+
+	r := open(t, dir)
+	a, _ := find(status(t, r).Unstaged, "a.txt")
+	if len(a.Hunks) != 2 {
+		t.Fatalf("a.txt = %+v", a)
+	}
+	if text := hunkText(a.Hunks[0]); strings.Contains(text, "\r") {
+		t.Errorf("the hunk shows carriage returns: %q", text)
+	}
+	h := a.Hunks[0]
+	ref := HunkRef{Path: "a.txt", OldStart: h.OldStart, OldLines: h.OldLines, NewStart: h.NewStart, NewLines: h.NewLines}
+	if err := r.ApplyHunk(context.Background(), ref, HunkStage); err != nil {
+		t.Fatal(err)
+	}
+	staged, _ := find(status(t, r).Staged, "a.txt")
+	if len(staged.Hunks) != 1 {
+		t.Fatalf("staged a.txt = %+v", staged)
+	}
+	sh := staged.Hunks[0]
+	back := HunkRef{Path: "a.txt", Staged: true, OldStart: sh.OldStart, OldLines: sh.OldLines, NewStart: sh.NewStart, NewLines: sh.NewLines}
+	if err := r.ApplyHunk(context.Background(), back, HunkUnstage); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = find(status(t, r).Unstaged, "a.txt")
+	h = a.Hunks[1]
+	ref = HunkRef{Path: "a.txt", OldStart: h.OldStart, OldLines: h.OldLines, NewStart: h.NewStart, NewLines: h.NewLines}
+	if err := r.ApplyHunk(context.Background(), ref, HunkDiscard); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if string(data) != crlf(twenty(map[int]string{2: "TWO"})) {
+		t.Errorf("a.txt after discarding the second hunk = %q", data)
+	}
+}
+
 func TestHunkThatMovedIsRefused(t *testing.T) {
 	dir := newRepo(t)
 	put(t, dir, "a.txt", twenty(nil))

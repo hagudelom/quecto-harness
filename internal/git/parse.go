@@ -40,6 +40,7 @@ func parseDiff(out []byte) []File {
 
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	sc.Split(scanLF)
 	for sc.Scan() {
 		line := sc.Text()
 		switch {
@@ -80,6 +81,7 @@ func parseDiff(out []byte) []File {
 			continue
 		}
 		raw.WriteString(line + "\n")
+		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			// A blank context line loses its leading space in some pipelines.
 			hunk.Lines = append(hunk.Lines, diff.Line{Kind: diff.Context})
@@ -98,6 +100,18 @@ func parseDiff(out []byte) []File {
 	}
 	endFile()
 	return files
+}
+
+// scanLF splits on '\n' alone. A carriage return is part of the line in a
+// file with CRLF endings, and a hunk applied without it no longer matches.
+func scanLF(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
 }
 
 // parseHunkHeader reads "@@ -a,b +c,d @@ section". A count left out is one.
