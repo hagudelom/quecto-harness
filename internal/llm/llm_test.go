@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // fixtureServer answers the three read-only endpoints from the captures and
@@ -607,7 +608,33 @@ func TestChatMidStreamErrorObject(t *testing.T) {
 	if !strings.Contains(err.Error(), "context shift is disabled") {
 		t.Errorf("message = %q", err.Error())
 	}
+	if e := (*Error)(nil); !errors.As(err, &e) || e.Status != 500 {
+		t.Errorf("status of %v, want 500", err)
+	}
 	if res.Content != "ab" {
+		t.Errorf("content = %q", res.Content)
+	}
+}
+
+// The OpenAI API and the gateways that follow it name the error with a string
+// code. The error still ends the turn when [DONE] follows it.
+func TestChatMidStreamErrorWithAStringCode(t *testing.T) {
+	res, _, err := chatFrames(t, []string{
+		`data: {"choices":[{"delta":{"content":"a"}}]}`,
+		`data: {"error":{"code":"server_error","message":"upstream provider failed"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}`,
+		`data: [DONE]`,
+	})
+	if Kind(err) != KindUpstream {
+		t.Fatalf("kind = %q, err = %v", Kind(err), err)
+	}
+	if !strings.Contains(err.Error(), "upstream provider failed") {
+		t.Errorf("message = %q", err.Error())
+	}
+	var e *Error
+	if errors.As(err, &e) && e.Status != 0 {
+		t.Errorf("status = %d, want 0 for a code that is not a number", e.Status)
+	}
+	if res.Content != "a" {
 		t.Errorf("content = %q", res.Content)
 	}
 }
@@ -913,6 +940,17 @@ func TestErrorTaxonomy(t *testing.T) {
 				t.Errorf("message = %q, want it to mention %q", err.Error(), tc.says)
 			}
 		})
+	}
+}
+
+// A body that is not JSON is cut to a length, and the cut never splits a rune.
+func TestServerMessageCutsOnARune(t *testing.T) {
+	got := serverMessage(strings.Repeat("a", 299) + "é")
+	if !utf8.ValidString(got) {
+		t.Fatalf("message = %q, want valid UTF-8", got)
+	}
+	if got != strings.Repeat("a", 299) {
+		t.Errorf("message = %q, want the text before the split rune", got)
 	}
 }
 

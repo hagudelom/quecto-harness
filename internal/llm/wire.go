@@ -1,5 +1,7 @@
 package llm
 
+import "encoding/json"
+
 // deref reads a pointer field that may be absent. Absent is the zero value,
 // which callers must not confuse with a value the server actually sent.
 func deref[T any](p *T) T {
@@ -71,10 +73,22 @@ type timings struct {
 	PredictedPerSecond *float64 `json:"predicted_per_second"`
 }
 
+// Code is a number on llama.cpp and a string such as "server_error" on the
+// OpenAI API and the gateways that follow it, so it is kept undecoded.
 type apiErr struct {
-	Code    *int    `json:"code"`
-	Message *string `json:"message"`
-	Type    *string `json:"type"`
+	Code    json.RawMessage `json:"code"`
+	Message *string         `json:"message"`
+	Type    *string         `json:"type"`
+}
+
+// status reads the error code as an HTTP-like status, which only a numeric
+// code is. Any other code gives 0.
+func (e *apiErr) status() int {
+	var n int
+	if json.Unmarshal(e.Code, &n) != nil {
+		return 0
+	}
+	return n
 }
 
 func (u *usage) toUsage() *Usage {

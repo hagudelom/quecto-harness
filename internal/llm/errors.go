@@ -88,7 +88,7 @@ func serverMessage(body string) string {
 		}
 	}
 	if len(trimmed) > 300 {
-		return trimmed[:300]
+		return strings.ToValidUTF8(trimmed[:300], "")
 	}
 	return trimmed
 }

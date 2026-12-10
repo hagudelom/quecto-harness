@@ -421,7 +421,7 @@ func (s *streamState) dispatch(payload []byte, on func(Event) error) (bool, erro
 // content, tool-call fragments, finish reason, usage, timings.
 func (s *streamState) apply(ch *chunk, on func(Event) error) error {
 	if ch.Error != nil {
-		s.fail = &Error{Kind: KindUpstream, Op: "chat", Status: deref(ch.Error.Code),
+		s.fail = &Error{Kind: KindUpstream, Op: "chat", Status: ch.Error.status(),
 			Message: "The model server failed: " + fallback(deref(ch.Error.Message), "no reason given")}
 		return nil
 	}

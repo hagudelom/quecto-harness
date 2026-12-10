@@ -234,7 +234,6 @@ type responseEvent struct {
 	Item       *responseItem   `json:"item"`
 	Response   *responseObject `json:"response"`
 	Message    *string         `json:"message"`
-	Code       *string         `json:"code"`
 	OutputText *string         `json:"text"`
 }
 
@@ -255,7 +254,6 @@ type responseObject struct {
 	} `json:"incomplete_details"`
 	Error *struct {
 		Message *string `json:"message"`
-		Code    *string `json:"code"`
 	} `json:"error"`
 }
 

@@ -137,6 +137,19 @@ func TestResponsesReportsAFailedTurn(t *testing.T) {
 	}
 }
 
+// A server may send the error event's code as a number.
+func TestResponsesErrorEventWithANumericCode(t *testing.T) {
+	_, _, err := responsesFrames(t, []string{
+		`data: {"type":"error","code":500,"message":"backend crashed"}`,
+	})
+	if Kind(err) != KindUpstream {
+		t.Fatalf("kind = %v, want upstream: %v", Kind(err), err)
+	}
+	if !strings.Contains(err.Error(), "backend crashed") {
+		t.Errorf("message = %q, want the server's own sentence", err.Error())
+	}
+}
+
 func body(t *testing.T, req ChatRequest) map[string]any {
 	t.Helper()
 	raw, err := buildResponsesBody(req)
