@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 )
 
 // Uploads holds files that arrived as bytes rather than as a path, which is
@@ -50,7 +51,8 @@ func (u *Uploads) Save(name string, data []byte) (string, error) {
 }
 
 // trimName cuts a long name from the middle of its stem, so both the start of
-// the name and the extension survive.
+// the name and the extension survive. The cut falls between characters, since
+// a filesystem may refuse a name that is not valid UTF-8.
 func trimName(name string) string {
 	if len(name) <= maxUploadName {
 		return name
@@ -59,7 +61,11 @@ func trimName(name string) string {
 	if len(ext) > 8 {
 		ext = ""
 	}
-	return name[:maxUploadName-len(ext)] + ext
+	cut := maxUploadName - len(ext)
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut] + ext
 }
 
 // Prune drops what earlier pastes left behind. A directory that cannot be

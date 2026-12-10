@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jesdga95/quecto-harness/internal/llm"
 )
@@ -262,6 +263,24 @@ func TestUploadsPruneAndTrim(t *testing.T) {
 	}
 	name := filepath.Base(long)
 	if len(name) != maxUploadName || !strings.HasSuffix(name, ".txt") {
+		t.Errorf("trimmed name = %q (%d bytes)", name, len(name))
+	}
+}
+
+// A long name is cut between characters, so a name of multi-byte characters
+// is still valid UTF-8 and still saves.
+func TestUploadsTrimKeepsWholeCharacters(t *testing.T) {
+	uploads, err := OpenUploads(filepath.Join(t.TempDir(), "uploads"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The leading byte puts a byte-count cut inside a two-byte character.
+	path, err := uploads.Save("a"+strings.Repeat("é", 40)+".png", []byte("image"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(path)
+	if !utf8.ValidString(name) || len(name) > maxUploadName || !strings.HasSuffix(name, ".png") {
 		t.Errorf("trimmed name = %q (%d bytes)", name, len(name))
 	}
 }
