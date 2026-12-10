@@ -917,6 +917,9 @@ func userMessage(e store.Entry, images map[string]llm.Part, rules string, featur
 			// the picture itself is already in the message.
 			if part, ok := images[a.File]; ok {
 				parts = append(parts, part)
+			} else if a.Refused != "" {
+				b.WriteString("\n\n")
+				b.WriteString(prompts.NotSent(filepath.Base(a.Path), a.Refused))
 			}
 		case "document", "video":
 			// A document carries its own name. One the server is not sent is

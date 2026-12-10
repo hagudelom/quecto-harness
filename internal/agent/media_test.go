@@ -138,6 +138,125 @@ func TestRefusedDocumentIsNotSentAgain(t *testing.T) {
 	}
 }
 
+// A picture attached to a message for a server that reads none is marked,
+// and the next request names it rather than sending it again.
+func TestRefusedPictureIsNotSentAgain(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	h.replay.mu.Lock()
+	h.replay.NoVision = true
+	h.replay.mu.Unlock()
+	s := h.session(t)
+	png := writeFile(t, "shot.png", onePixelPNG())
+	if _, err := h.engine.Send(s.ID, "what is this", []string{png}); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	doc, _, _, _ := s.Snapshot()
+	if got := doc.Entries[0].Attachments[0].Refused; !strings.Contains(got, "Vision is disabled") {
+		t.Fatalf("refused = %q", got)
+	}
+
+	if _, err := h.engine.Send(s.ID, "then just say hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	body := h.replay.LastBody()
+	if carriesImage(body) {
+		t.Error("the refused picture was sent again")
+	}
+	msgs, _ := body["messages"].([]any)
+	first, _ := msgs[1].(map[string]any)
+	if text, _ := first["content"].(string); !strings.Contains(text, "shot.png was not sent: ") {
+		t.Errorf("first user message = %v", first["content"])
+	}
+	doc, _, _, _ = s.Snapshot()
+	if last := doc.Entries[len(doc.Entries)-1]; last.Kind != "assistant" {
+		t.Errorf("the turn ended on %s %q, want the model's reply", last.Kind, last.Content)
+	}
+}
+
+// A picture whose refusal arrives only once a newer message is sent is still
+// marked, since the refused request carried every message no reply followed.
+func TestPictureRefusedAfterANewerMessageIsMarked(t *testing.T) {
+	h := newHarness(t, "stream_plain.txt")
+	h.basalt(t, basaltDocs)
+	h.replay.mu.Lock()
+	h.replay.RefuseFiles = "document paper.pdf: password-protected"
+	h.replay.NoVision = true
+	h.replay.mu.Unlock()
+	s := h.session(t)
+	png := writeFile(t, "shot.png", onePixelPNG())
+	pdf := writeFile(t, "paper.pdf", []byte("%PDF-1.7\nbody"))
+	if _, err := h.engine.Send(s.ID, "read both", []string{png, pdf}); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	for _, text := range []string{"then just say hi", "hi again"} {
+		if _, err := h.engine.Send(s.ID, text, nil); err != nil {
+			t.Fatal(err)
+		}
+		waitIdle(t, s)
+	}
+
+	doc, _, _, _ := s.Snapshot()
+	for _, a := range doc.Entries[0].Attachments {
+		if a.Refused == "" {
+			t.Errorf("%s was not marked refused", a.Path)
+		}
+	}
+	if body := h.replay.LastBody(); carriesImage(body) || carriesPart(body, "file") {
+		t.Error("the last request carried a refused attachment")
+	}
+	if last := doc.Entries[len(doc.Entries)-1]; last.Kind != "assistant" {
+		t.Errorf("the turn ended on %s %q, want the model's reply", last.Kind, last.Content)
+	}
+}
+
+// A refusal that names no picture, by file name or by what a picture is,
+// leaves the picture to be sent again.
+func TestUnrelatedRefusalLeavesThePicture(t *testing.T) {
+	h := newHarness(t)
+	s := h.session(t)
+	s.mu.Lock()
+	s.appendEntry(store.Entry{Kind: "user", Content: "look", Attachments: []store.Attachment{
+		{Path: "/x/shot.png", Kind: "image", File: "file_aaaaaaaaaaaaaaaa"},
+	}})
+	s.mu.Unlock()
+	err := &llm.Error{Status: 400, Body: `{"error":{"message":"the request exceeds the available context size"}}`}
+	if h.engine.refuseMedia(s, err) {
+		t.Error("the refusal marked an attachment")
+	}
+	for _, reason := range []string{"image input is not supported", "Vision is disabled for this server"} {
+		err := &llm.Error{Status: 400, Body: `{"error":{"message":"` + reason + `"}}`}
+		if !h.engine.refuseMedia(s, err) {
+			t.Errorf("%q did not mark the picture", reason)
+		}
+		s.mu.Lock()
+		s.Entries[0].Attachments[0].Refused = ""
+		s.mu.Unlock()
+	}
+}
+
+// A newest message a reply already followed is matched by file name only, and
+// the fallback that marks every document leaves it alone.
+func TestAnsweredMessageIsMarkedOnlyByName(t *testing.T) {
+	h := newHarness(t)
+	s := h.session(t)
+	s.mu.Lock()
+	s.appendEntry(store.Entry{Kind: "user", Content: "read", Attachments: []store.Attachment{
+		{Path: "/x/paper.pdf", Kind: "document", File: "file_aaaaaaaaaaaaaaaa"},
+	}})
+	s.appendEntry(store.Entry{Kind: "assistant", Content: "reading"})
+	s.mu.Unlock()
+	if h.engine.refuseMedia(s, &llm.Error{Status: 400, Body: `{"error":{"message":"bad request"}}`}) {
+		t.Error("a refusal naming no file marked an answered document")
+	}
+	if !h.engine.refuseMedia(s, &llm.Error{Status: 400, Body: `{"error":{"message":"paper.pdf is encrypted"}}`}) {
+		t.Error("a refusal naming the document did not mark it")
+	}
+}
+
 // A session moved to a server that reads no documents names them instead.
 func TestDocumentNamedWhereTheServerReadsNone(t *testing.T) {
 	e := store.Entry{Kind: "user", Content: "look", Attachments: []store.Attachment{

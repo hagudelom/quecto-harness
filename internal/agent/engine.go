@@ -1557,8 +1557,8 @@ func (e *Engine) run(ctx context.Context, s *Session) {
 			e.dropLive(s)
 			continue
 		}
-		// A refused document or video ends the turn with the reason shown,
-		// and the next message goes without it.
+		// A refused attachment ends the turn with the reason shown, and the
+		// next message goes without it.
 		if llm.Kind(err) == llm.KindBadRequest {
 			e.refuseMedia(s, err)
 		}

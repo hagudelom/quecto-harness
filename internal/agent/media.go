@@ -104,37 +104,52 @@ func notSentReason(a store.Attachment, f llm.Features) string {
 	return "the file is no longer stored"
 }
 
-// refuseMedia marks the documents and videos of the newest message that a
-// refusal names, so the next request goes without them. A document is named
-// by its file name, a video by the word video. A refusal of the first request
-// to carry the message, naming none of them, marks them all: a body too large
-// for a proxy in front of the server names no file. It reports whether it
-// marked any.
+// refuseMedia marks the attachments a refusal names, in the newest message
+// and in every message no reply has followed: a file by its name, a picture
+// also by "image" or "vision", a video by "video". A refusal naming none marks
+// every unanswered document and video. It reports whether it marked any.
 func (e *Engine) refuseMedia(s *Session, err error) bool {
 	msg := llm.Reason(err)
 	if msg == "" {
 		return false
 	}
+	lower := strings.ToLower(msg)
 	s.mu.Lock()
-	i := s.lastUserEntry()
-	if i < 0 {
+	newest := s.lastUserEntry()
+	if newest < 0 {
 		s.mu.Unlock()
 		return false
 	}
+	start := unansweredFrom(s.Entries)
 	var pending []*store.Attachment
 	var named []*store.Attachment
-	for j := range s.Entries[i].Attachments {
-		a := &s.Entries[i].Attachments[j]
-		if a.Refused != "" || (a.Kind != "document" && a.Kind != "video") {
+	for i := min(newest, start); i < len(s.Entries); i++ {
+		if s.Entries[i].Kind != "user" || i < start && i != newest {
 			continue
 		}
-		pending = append(pending, a)
-		if strings.Contains(msg, filepath.Base(a.Path)) ||
-			a.Kind == "video" && strings.Contains(strings.ToLower(msg), "video") {
-			named = append(named, a)
+		for j := range s.Entries[i].Attachments {
+			a := &s.Entries[i].Attachments[j]
+			if a.Refused != "" {
+				continue
+			}
+			switch {
+			case a.Kind == "image":
+				if strings.Contains(msg, filepath.Base(a.Path)) ||
+					strings.Contains(lower, "image") || strings.Contains(lower, "vision") {
+					named = append(named, a)
+				}
+			case a.Kind == "document" || a.Kind == "video":
+				if i >= start {
+					pending = append(pending, a)
+				}
+				if strings.Contains(msg, filepath.Base(a.Path)) ||
+					a.Kind == "video" && strings.Contains(lower, "video") {
+					named = append(named, a)
+				}
+			}
 		}
 	}
-	if len(named) == 0 && !answeredSince(s.Entries, i) {
+	if len(named) == 0 {
 		named = pending
 	}
 	for _, a := range named {
@@ -149,13 +164,13 @@ func (e *Engine) refuseMedia(s *Session, err error) bool {
 	return true
 }
 
-// answeredSince reports whether a reply has landed after entry i, which means
-// a request carrying it was taken. The caller holds the lock.
-func answeredSince(entries []store.Entry, i int) bool {
-	for _, e := range entries[i+1:] {
-		if e.Kind == "assistant" {
-			return true
+// unansweredFrom is the index after the newest reply, where the entries no
+// request has been taken for begin. The caller holds the lock.
+func unansweredFrom(entries []store.Entry) int {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Kind == "assistant" {
+			return i + 1
 		}
 	}
-	return false
+	return 0
 }
