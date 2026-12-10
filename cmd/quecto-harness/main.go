@@ -100,9 +100,15 @@ Usage:
 Flags:
 `
 
+// paths resolves a state directory given as a flag to an absolute one, so no
+// path under it depends on the working directory.
 func paths(home string) (config.Paths, error) {
 	if home != "" {
-		return config.DiscoverPathsIn(home), nil
+		abs, err := filepath.Abs(home)
+		if err != nil {
+			return config.Paths{}, errors.New("Resolve --home " + home + ": give it an absolute path")
+		}
+		return config.DiscoverPathsIn(abs), nil
 	}
 	return config.DiscoverPaths()
 }
