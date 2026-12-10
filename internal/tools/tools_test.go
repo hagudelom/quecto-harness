@@ -1009,6 +1009,32 @@ func TestReadFileLongLine(t *testing.T) {
 	}
 }
 
+// TestReadFileClipsLineAtCharacter clips a long line before a character the
+// clip would split, and counts its bytes among those cut. A byte that was
+// already invalid in the file is kept.
+func TestReadFileClipsLineAtCharacter(t *testing.T) {
+	base := t.TempDir()
+	r := testRoot(t, base)
+	head := strings.Repeat("a", readLineClip-1)
+	for _, c := range []struct {
+		name, line, want string
+	}{
+		{"split.txt", head + "é", head + " ... 2 more bytes on this line"},
+		{"latin1.txt", head + "\xe9bc", head + "\xe9 ... 2 more bytes on this line"},
+	} {
+		if err := os.WriteFile(filepath.Join(base, c.name), []byte(c.line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := r.ReadFile(context.Background(), json.RawMessage(`{"path":"`+c.name+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "     1\t" + c.want + "\n"; res.Output != want {
+			t.Errorf("%s: output ends %q, want %q", c.name, tail(res.Output, 40), tail(want, 40))
+		}
+	}
+}
+
 // TestReadFileLineEndings keeps the reader on bufio.ScanLines behaviour.
 func TestReadFileLineEndings(t *testing.T) {
 	base := t.TempDir()

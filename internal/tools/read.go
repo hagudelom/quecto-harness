@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"unicode/utf8"
 )
 
 const maxReadableFile = 64 << 20
@@ -221,13 +222,33 @@ func readLine(rd *bufio.Reader, clip int, scratch *[]byte) (line []byte, over in
 }
 
 // appendClipped copies as much of chunk as the clip allows and counts the rest.
+// Where the clip falls inside a character, the bytes of it already kept are
+// dropped and counted too, so the line stays valid UTF-8.
 func appendClipped(buf, chunk []byte, over, clip int) ([]byte, int) {
-	if room := clip - len(buf); room > 0 {
+	if room := clip - len(buf); room > 0 && over == 0 {
 		if room > len(chunk) {
 			room = len(chunk)
 		}
 		buf = append(buf, chunk[:room]...)
 		chunk = chunk[room:]
 	}
+	if over == 0 && len(chunk) > 0 && len(buf) > 0 && !utf8.RuneStart(chunk[0]) {
+		buf, over = trimSplitRune(buf)
+	}
 	return buf, over + len(chunk)
+}
+
+// trimSplitRune drops a character head at the end of buf that is missing its
+// continuation bytes, and says how many bytes it dropped. Invalid bytes that
+// are not the start of a longer character are kept as they are.
+func trimSplitRune(buf []byte) ([]byte, int) {
+	for i := len(buf) - 1; i >= 0 && i > len(buf)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(buf[i]) {
+			if utf8.FullRune(buf[i:]) {
+				return buf, 0
+			}
+			return buf[:i], len(buf) - i
+		}
+	}
+	return buf, 0
 }
