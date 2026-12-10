@@ -62,6 +62,11 @@ func (r *Runner) ReadFile(ctx context.Context, raw json.RawMessage) (Result, err
 	if info.IsDir() {
 		return Result{}, fmt.Errorf("%s is a directory", args.Path)
 	}
+	// Opening a pipe or a device can wait forever for the other end, and its
+	// size says nothing about what it holds.
+	if !info.Mode().IsRegular() {
+		return Result{}, fmt.Errorf("%s is not a regular file, not read", args.Path)
+	}
 	if info.Size() > maxReadableFile {
 		return Result{}, fmt.Errorf("%s is %d MB, too large to read: use bash with sed -n to take a range of lines", args.Path, info.Size()/(1<<20))
 	}

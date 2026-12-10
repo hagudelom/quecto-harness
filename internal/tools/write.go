@@ -122,6 +122,11 @@ func (r *Runner) snapshot(path string) Snapshot {
 	if err != nil {
 		return s
 	}
+	// A pipe or a device is not opened, since that can wait forever.
+	if !info.Mode().IsRegular() {
+		s.State = SnapshotBinary
+		return s
+	}
 	if info.Size() > snapshotLimit {
 		s.State = SnapshotLarge
 		return s

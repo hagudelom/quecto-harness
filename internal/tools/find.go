@@ -155,6 +155,16 @@ func (f *finder) walk(ctx context.Context, base string) error {
 			}
 			return nil
 		}
+		// Opening a pipe or a device can wait forever for the other end, so
+		// only regular files are searched.
+		if t := d.Type(); !t.IsRegular() {
+			if t&fs.ModeSymlink == 0 {
+				return nil
+			}
+			if info, err := os.Stat(p); err != nil || !info.Mode().IsRegular() {
+				return nil
+			}
+		}
 		return f.scan(p)
 	})
 }

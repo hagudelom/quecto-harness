@@ -31,6 +31,7 @@ var (
 	ErrMissing   = errors.New("no such file")
 	ErrFolder    = errors.New("a folder")
 	ErrNotFolder = errors.New("not a folder")
+	ErrNotFile   = errors.New("not a regular file")
 )
 
 // viewImages are the image types a browser draws without running anything.
@@ -70,6 +71,10 @@ func ViewFile(root, p string, limit int64) (View, error) {
 	}
 	if info.IsDir() {
 		return v, ErrFolder
+	}
+	// Opening a pipe or a device can wait forever for the other end.
+	if !info.Mode().IsRegular() {
+		return v, ErrNotFile
 	}
 	v.Bytes = info.Size()
 

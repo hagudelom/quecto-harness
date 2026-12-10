@@ -594,6 +594,9 @@ func (s *Server) getProjectFile(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, tools.ErrFolder):
 		writeError(w, http.StatusBadRequest, v.Path+" is a folder, not a file")
 		return
+	case errors.Is(err, tools.ErrNotFile):
+		writeError(w, http.StatusBadRequest, v.Path+" is not a regular file")
+		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
