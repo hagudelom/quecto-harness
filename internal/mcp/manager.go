@@ -442,10 +442,16 @@ func (in *instance) start(ctx context.Context, m *Manager) (*Client, error) {
 	defer cancel()
 	spec := in.srv.Spec(in.key.project)
 	if spec.Stdio != nil {
-		in.openLog(m.logDir)
+		// stop closes the log under the lock once stopping is set, so a log
+		// opened after that would never be closed.
+		in.mu.Lock()
+		if !in.stopping {
+			in.openLog(m.logDir)
+		}
 		if in.log != nil {
 			spec.Stdio.Stderr = in.log
 		}
+		in.mu.Unlock()
 	}
 	name := in.key.server
 	c, err := Start(sctx, spec, Options{Version: m.version, OnNotify: func(method string, _ json.RawMessage) {

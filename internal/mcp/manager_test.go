@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -246,6 +247,39 @@ func TestManagerClose(t *testing.T) {
 	m.Close()
 	if _, err := m.Call(context.Background(), "", "fake", "echo", nil, time.Minute); err == nil {
 		t.Fatal("a call ran after close")
+	}
+}
+
+// A stop that lands while a server starts leaves no stderr log open.
+func TestManagerStopDuringStartClosesTheLog(t *testing.T) {
+	m := newTestManager(t)
+	for range 20 {
+		in := m.instanceFor(fakeServer("fake"), "")
+		started := make(chan struct{})
+		go func() {
+			defer close(started)
+			in.ensure(context.Background(), m)
+		}()
+		for {
+			in.mu.Lock()
+			st := in.state
+			in.mu.Unlock()
+			if st == StateStarting {
+				break
+			}
+			runtime.Gosched()
+		}
+		in.stop()
+		<-started
+		in.mu.Lock()
+		open := in.log != nil
+		in.mu.Unlock()
+		if open {
+			t.Fatal("the log is open after the instance stopped")
+		}
+		m.mu.Lock()
+		delete(m.inst, in.key)
+		m.mu.Unlock()
 	}
 }
 
