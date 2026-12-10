@@ -289,3 +289,59 @@ func TestANewZoneDropsAPendingStart(t *testing.T) {
 		t.Fatalf("started %d runs on the old zone", f.ran)
 	}
 }
+
+// An edit that leaves the schedule alone keeps a run that fell due before the
+// next tick, whether or not it is a run that catches up.
+func TestAnEditKeepsADueRun(t *testing.T) {
+	for _, catchUp := range []bool{false, true} {
+		s, err := Open(filepath.Join(t.TempDir(), "routines.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := friday
+		s.now = func() time.Time { return now }
+		r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatDaily, Time: "11:00", Enabled: true, CatchUp: catchUp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = friday.Add(time.Hour + time.Minute)
+		r.Prompt = "q"
+		if _, err := s.Save(r); err != nil {
+			t.Fatal(err)
+		}
+		f := &fake{}
+		s.runDue(f)
+		if f.ran != 1 {
+			t.Errorf("catch up %v: ran %d, want the run that was due", catchUp, f.ran)
+		}
+	}
+}
+
+// A routine resumed after a pause starts from now: a run that fell due while
+// it was paused is not started, even by one that catches up.
+func TestResumingSkipsWhatFellDueWhilePaused(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "routines.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := friday
+	s.now = func() time.Time { return now }
+	r, err := s.Save(Routine{Name: "n", Prompt: "p", Repeat: RepeatDaily, Time: "11:00", Enabled: true, CatchUp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Enabled = false
+	if r, err = s.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	now = friday.Add(time.Hour + time.Minute)
+	r.Enabled = true
+	if r, err = s.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	f := &fake{}
+	s.runDue(f)
+	if f.ran != 0 || !r.Next.Equal(friday.Add(25*time.Hour)) {
+		t.Errorf("ran %d, next %s, want nothing until tomorrow at 11:00", f.ran, r.Next)
+	}
+}

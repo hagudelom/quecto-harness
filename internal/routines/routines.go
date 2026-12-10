@@ -235,31 +235,40 @@ func (s *Store) Save(r Routine) (Routine, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	i := -1
+	var old Routine
+	if r.ID != "" {
+		if i = s.index(r.ID); i < 0 {
+			return r, ErrNotFound
+		}
+		old = s.list[i]
+	}
+	rescheduled := i < 0 || r.Repeat != old.Repeat || r.Time != old.Time || r.Day != old.Day || r.Date != old.Date ||
+		r.Zone != old.Zone
+	// An edit that leaves the schedule alone keeps the next run, even one
+	// that is due and not yet started. A routine resumed from a pause starts
+	// from now, so what fell due while it was paused stays missed.
 	r.Next, r.Runs = time.Time{}, nil
-	if r.Enabled {
+	if r.Enabled && !rescheduled && old.Enabled && !old.Next.IsZero() {
+		r.Next = old.Next
+	} else if r.Enabled {
 		if r.Next = r.after(s.now()); r.Next.IsZero() {
 			return r, errors.New("Choose a time in the future")
 		}
 	}
 	next := slices.Clone(s.list)
 	replan := false
-	if r.ID == "" {
+	if i < 0 {
 		b := make([]byte, 8)
 		rand.Read(b)
 		r.ID = hex.EncodeToString(b)
 		next = append(next, r)
 	} else {
-		i := s.index(r.ID)
-		if i < 0 {
-			return r, ErrNotFound
-		}
-		old := next[i]
 		r.Runs = old.Runs
 		next[i] = r
 		// A pause, a new schedule or time zone, or catch up turned off for a
 		// start that is late drops it. Any other edit applies to it.
-		replan = !r.Enabled || r.Repeat != old.Repeat || r.Time != old.Time || r.Day != old.Day || r.Date != old.Date ||
-			r.Zone != old.Zone || (!r.CatchUp && s.pending[r.ID])
+		replan = !r.Enabled || rescheduled || (!r.CatchUp && s.pending[r.ID])
 	}
 	if err := s.write(next); err != nil {
 		return r, err
