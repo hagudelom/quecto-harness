@@ -60,7 +60,8 @@ func parseDiff(out []byte) []File {
 		if hunk == nil && !strings.HasPrefix(line, "@@ ") {
 			switch {
 			case strings.HasPrefix(line, "+++ "):
-				if p := strings.TrimPrefix(line, "+++ "); p != "/dev/null" {
+				// git ends the line with a tab when the name holds a space.
+				if p := strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t"); p != "/dev/null" {
 					cur.Path = strip(unquote(p))
 				}
 			case strings.HasPrefix(line, "Binary files ") || line == "GIT binary patch":
@@ -141,8 +142,14 @@ func parseRange(s string) (start, count int, ok bool) {
 // name the same path and the line splits in the middle.
 func gitPath(s string) string {
 	if strings.HasPrefix(s, `"`) {
-		if i := strings.Index(s, `" `); i > 0 {
-			return strip(unquote(s[:i+1]))
+		// The closing quote is the first one no backslash escapes.
+		for i := 1; i < len(s); i++ {
+			switch s[i] {
+			case '\\':
+				i++
+			case '"':
+				return strip(unquote(s[:i+1]))
+			}
 		}
 	}
 	if n := len(s); n >= 5 && (n-5)%2 == 0 {

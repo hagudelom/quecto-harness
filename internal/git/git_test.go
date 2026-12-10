@@ -397,6 +397,45 @@ new file mode 100644
 	}
 }
 
+// A deleted file whose name holds a quote before a space is read by its
+// whole name, though git writes no "+++" line to correct the header with.
+func TestADeletedFileWithAQuoteKeepsItsName(t *testing.T) {
+	dir := newRepo(t)
+	name := `a" b.txt`
+	put(t, dir, name, "x\n")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "First")
+	if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := find(status(t, open(t, dir)).Unstaged, name)
+	if !ok || f.State != StateDeleted || f.Removed != 1 {
+		t.Errorf("deleted %q = %+v %v", name, f, ok)
+	}
+}
+
+// A modified file whose name holds a space keeps its hunks, though git ends
+// its "+++" line with a tab.
+func TestAModifiedFileWithASpaceKeepsItsHunks(t *testing.T) {
+	dir := newRepo(t)
+	names := []string{"a b.txt", `q" b.txt`}
+	for _, name := range names {
+		put(t, dir, name, "x\n")
+	}
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "First")
+	for _, name := range names {
+		put(t, dir, name, "x\ny\n")
+	}
+	st := status(t, open(t, dir))
+	for _, name := range names {
+		f, ok := find(st.Unstaged, name)
+		if !ok || f.Added != 1 || len(f.Hunks) != 1 {
+			t.Errorf("modified %q = %+v %v", name, f, ok)
+		}
+	}
+}
+
 func TestTrimKeepsCounts(t *testing.T) {
 	f := File{Added: 700}
 	for i := 0; i < 7; i++ {
