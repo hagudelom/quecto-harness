@@ -178,6 +178,28 @@ func TestAPlanIsRevisedThenApprovedAndCarriedOut(t *testing.T) {
 	}
 }
 
+// The turn that approves a plan counts the calls it made while planning as
+// well as those after the message that starts the work.
+func TestAnApprovingTurnCountsItsPlanningCalls(t *testing.T) {
+	h := newHarness(t, "stream_write_plan.txt", "stream_exit_plan_mode.txt",
+		"stream_plain.txt", "stream_plain.txt", "stream_plain.txt")
+	s := h.session(t)
+	if err := h.engine.SetMode(s.ID, config.WorkPlan); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.Send(s.ID, "cache the list", nil)
+	q := waitForQuestion(t, h, s.ID)
+	if err := h.engine.Answer(q.ID, Answer{Options: []int{0}}); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	done := h.rec.ofType("done")
+	if len(done) != 1 || done[0].Fields["requests"] != h.replay.Count() {
+		t.Errorf("done = %+v, want all %d requests counted", done, h.replay.Count())
+	}
+}
+
 // A plan turn has no write tools, and a call to one it copied from the
 // history is answered and not run.
 func TestPlanModeAnswersAWriteItDidNotSend(t *testing.T) {
