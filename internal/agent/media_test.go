@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jesdga95/quecto-harness/internal/config"
 	"github.com/jesdga95/quecto-harness/internal/llm"
 	"github.com/jesdga95/quecto-harness/internal/store"
 )
@@ -135,6 +136,20 @@ func TestRefusedDocumentIsNotSentAgain(t *testing.T) {
 	first, _ := msgs[1].(map[string]any)
 	if text, _ := first["content"].(string); !strings.Contains(text, "paper.pdf was not sent: document paper.pdf: password-protected") {
 		t.Errorf("first user message = %v", first["content"])
+	}
+}
+
+// A saved copy of the session keeps its own attachments, since a refusal marks
+// one under the lock while the copy is written out without it.
+func TestSavedCopyKeepsItsOwnAttachments(t *testing.T) {
+	s := newSession("sess_copy", "/p", "a", "m", config.ToolsetFull)
+	s.appendEntry(store.Entry{Kind: "user", Content: "read", Attachments: []store.Attachment{
+		{Path: "/x/paper.pdf", Kind: "document", Mime: "application/pdf", File: "file_aaaaaaaaaaaaaaaa"},
+	}})
+	doc := s.doc()
+	s.Entries[0].Attachments[0].Refused = "document paper.pdf: password-protected"
+	if got := doc.Entries[0].Attachments[0].Refused; got != "" {
+		t.Errorf("the copy changed with the session: refused = %q", got)
 	}
 }
 

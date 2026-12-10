@@ -246,6 +246,7 @@ func (s *Session) doc() *store.Session {
 			held := *e.Usage
 			e.Usage = &held
 		}
+		e.Attachments = append([]store.Attachment(nil), e.Attachments...)
 		entries[i] = e
 	}
 	return &store.Session{
