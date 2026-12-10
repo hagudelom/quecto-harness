@@ -516,6 +516,49 @@ func TestStoppedTurnCountsTheCallsItMade(t *testing.T) {
 	}
 }
 
+// A turn stopped while it waits to send a failed call again counts that call
+// once: on the note saying it will be sent again, and not on the stop marker.
+func TestAStopBeforeARetryCountsTheCallOnce(t *testing.T) {
+	h := newHarness(t, "stream_error.txt")
+	h.engine.retry = []time.Duration{time.Minute}
+	s := h.session(t)
+	h.engine.Send(s.ID, "go", nil)
+	noted := func() bool {
+		doc, _, _, _ := s.Snapshot()
+		for _, e := range doc.Entries {
+			if e.Kind == "status" && strings.Contains(e.Content, "Trying again") {
+				return true
+			}
+		}
+		return false
+	}
+	for deadline := time.Now().Add(5 * time.Second); !noted() && time.Now().Before(deadline); {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !noted() {
+		t.Fatal("no retry note")
+	}
+	if _, err := h.engine.Stop(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	doc, _, _, _ := s.Snapshot()
+	var counted []string
+	for _, e := range doc.Entries {
+		if e.Usage != nil {
+			counted = append(counted, e.Content)
+		}
+	}
+	if len(counted) != 1 || !strings.Contains(counted[0], "Trying again") {
+		t.Errorf("entries carrying a call = %q, want only the retry note", counted)
+	}
+	done := h.rec.ofType("done")
+	if len(done) != 1 || done[0].Fields["requests"] != 1 {
+		t.Errorf("done = %+v, want one request", done)
+	}
+}
+
 // A call the user cut short keeps whatever the server had already streamed,
 // usage included, and the turn counts it.
 func TestStoppedMidStreamCallKeepsItsUsage(t *testing.T) {

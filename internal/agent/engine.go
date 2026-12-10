@@ -1774,9 +1774,11 @@ func (e *Engine) request(ctx context.Context, s *Session, back Backend, req llm.
 		}
 		wait := e.retry[attempt]
 		e.noteRetry(s, err, wait, attempt+1, rec)
+		// The retry note carries the call's record, so a stop during the wait
+		// returns none for the stop marker to count again.
 		select {
 		case <-ctx.Done():
-			return res, rec, ctx.Err()
+			return res, nil, ctx.Err()
 		case <-time.After(wait):
 		}
 		e.setState(s, StateStreaming)
