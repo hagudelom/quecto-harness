@@ -450,7 +450,12 @@ func (s *streamState) apply(ch *chunk, on func(Event) error) error {
 					return err
 				}
 			}
-			for _, tc := range d.ToolCalls {
+			for i, tc := range d.ToolCalls {
+				// A whole message lists every call once and numbers none, so
+				// its position is its index.
+				if c.Delta == nil && tc.Index == nil {
+					tc.Index = &i
+				}
 				if err := s.applyToolCall(tc, on); err != nil {
 					return err
 				}
@@ -479,15 +484,22 @@ func (s *streamState) apply(ch *chunk, on func(Event) error) error {
 	return nil
 }
 
-// applyToolCall folds one fragment into the accumulator. An absent index
-// means the server streams a single call without them, so the last index
-// seen is reused.
+// applyToolCall folds one fragment into the accumulator. Without an index a
+// fragment continues the last call, unless it brings a name and an id other
+// than that call's, which opens the next one.
 func (s *streamState) applyToolCall(tc deltaToolCall, on func(Event) error) error {
 	idx := s.lastIdx
-	if tc.Index != nil {
+	switch {
+	case tc.Index != nil:
 		idx = *tc.Index
-	} else if idx < 0 {
+	case idx < 0:
 		idx = 0
+	default:
+		id, cur := deref(tc.ID), s.acc[idx].id.String()
+		named := tc.Function != nil && deref(tc.Function.Name) != ""
+		if named && id != "" && cur != "" && id != cur {
+			idx = s.nextIndex()
+		}
 	}
 	s.lastIdx = idx
 
@@ -506,6 +518,18 @@ func (s *streamState) applyToolCall(tc deltaToolCall, on func(Event) error) erro
 	}
 	return emit(on, Event{Kind: EventToolCall, Index: idx,
 		ID: p.id.String(), Name: p.name.String(), Arguments: args})
+}
+
+// nextIndex is one past the highest index seen, so a call opened without an
+// index never lands on one the server numbered.
+func (s *streamState) nextIndex() int {
+	next := 0
+	for _, idx := range s.order {
+		if idx >= next {
+			next = idx + 1
+		}
+	}
+	return next
 }
 
 // appendOnce skips a fragment that repeats the whole of what is there, which

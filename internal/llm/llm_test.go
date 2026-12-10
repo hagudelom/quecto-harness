@@ -508,6 +508,66 @@ func TestChatToolCallNameInPieces(t *testing.T) {
 	}
 }
 
+// Complete calls streamed without an index are told apart by their ids.
+func TestChatToolCallsWithoutIndex(t *testing.T) {
+	res, _, err := chatFrames(t, []string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	if len(res.ToolCalls) != 2 {
+		t.Fatalf("tool calls = %+v", res.ToolCalls)
+	}
+	if tc := res.ToolCalls[0]; tc.ID != "call_a" || tc.Function.Name != "read" || tc.Function.Arguments != `{"path":"a.txt"}` {
+		t.Errorf("first call = %+v", tc)
+	}
+	if tc := res.ToolCalls[1]; tc.ID != "call_b" || tc.Function.Name != "bash" || tc.Function.Arguments != `{"command":"ls"}` {
+		t.Errorf("second call = %+v", tc)
+	}
+}
+
+// A call streamed without an index that repeats its id on every fragment
+// stays one call.
+func TestChatToolCallWithoutIndexRepeatsID(t *testing.T) {
+	res, _, err := chatFrames(t, []string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"bash","arguments":"{\"comm"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"arguments":"and\":\"ls"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"arguments":"\"}"}}]}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	if len(res.ToolCalls) != 1 {
+		t.Fatalf("tool calls = %+v", res.ToolCalls)
+	}
+	if tc := res.ToolCalls[0]; tc.ID != "call_a" || tc.Function.Arguments != `{"command":"ls"}` {
+		t.Errorf("tool call = %+v", tc)
+	}
+}
+
+// A fragment without an index or a name continues the call it follows, even
+// when it carries a piece of an id.
+func TestChatToolCallWithoutIndexSplitsItsID(t *testing.T) {
+	res, _, err := chatFrames(t, []string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"call_","function":{"name":"bash","arguments":"{\"command\""}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"id":"x9","function":{"arguments":":\"ls\"}"}}]}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	if len(res.ToolCalls) != 1 || res.ToolCalls[0].Function.Arguments != `{"command":"ls"}` {
+		t.Fatalf("tool calls = %+v", res.ToolCalls)
+	}
+}
+
 func TestUnparsedToolCall(t *testing.T) {
 	carries := []string{
 		"Now the tests:\n\n<tool_call>\n<function=edit>\n</function>\n</tool_call>",
@@ -651,6 +711,31 @@ func TestChatNonStreamingReply(t *testing.T) {
 	}
 	if res.Content != "whole" || res.FinishReason != "stop" || res.Usage.TotalTokens != 3 {
 		t.Errorf("got %+v", res)
+	}
+}
+
+// A whole reply numbers none of its calls, and each one stays its own.
+func TestChatNonStreamingReplyWithToolCalls(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[`+
+			`{"id":"call_a","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}},`+
+			`{"id":"call_b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]},`+
+			`"finish_reason":"tool_calls"}]}`)
+	}))
+	defer srv.Close()
+	res, err := New(srv.URL, "", ProtocolLlama).stream(context.Background(), chatPath, sent, nil, "m", newStreamState(), nil)
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	if len(res.ToolCalls) != 2 {
+		t.Fatalf("tool calls = %+v", res.ToolCalls)
+	}
+	if tc := res.ToolCalls[0]; tc.ID != "call_a" || tc.Function.Name != "read" || tc.Function.Arguments != `{"path":"a.txt"}` {
+		t.Errorf("first call = %+v", tc)
+	}
+	if tc := res.ToolCalls[1]; tc.ID != "call_b" || tc.Function.Name != "bash" || tc.Function.Arguments != `{"command":"ls"}` {
+		t.Errorf("second call = %+v", tc)
 	}
 }
 
