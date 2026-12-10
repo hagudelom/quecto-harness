@@ -108,8 +108,10 @@ func UnitText(s Spec) (string, string, error) {
 	return "", "", fmt.Errorf("No service support on %s: run quecto-harness yourself", runtime.GOOS)
 }
 
+// args names the state directory explicitly, since the unit starts the
+// process without the flags or environment that chose it.
 func args(s Spec) []string {
-	out := []string{s.Binary, "--no-open"}
+	out := []string{s.Binary, "--no-open", "--home", s.Home}
 	if s.Listen != "" {
 		out = append(out, "--listen", s.Listen)
 	}

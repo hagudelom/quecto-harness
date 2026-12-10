@@ -76,6 +76,19 @@ func TestSystemdText(t *testing.T) {
 	}
 }
 
+// The unit runs on the state directory it was installed from, so a
+// --home other than the default is not lost when the service starts.
+func TestUnitRunsOnItsHome(t *testing.T) {
+	s := spec()
+	s.Home = "/srv/quecto state"
+	if body := systemdText(s); !strings.Contains(body, `--no-open --home "/srv/quecto state"`) {
+		t.Errorf("unit does not pass its home:\n%s", body)
+	}
+	if body := plistText(s); !strings.Contains(body, "<string>--home</string>\n\t\t<string>/srv/quecto state</string>") {
+		t.Errorf("plist does not pass its home:\n%s", body)
+	}
+}
+
 func TestSystemdQuotesAPathWithASpace(t *testing.T) {
 	s := spec()
 	s.Binary = "/home/jay/my tools/quecto-harness"
