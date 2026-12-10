@@ -631,9 +631,9 @@ func (e *Engine) answerOf(child *Session) string {
 	switch {
 	case cut:
 		return joinMessages(answer, "The task ran out of room: its last reply was cut off at the token limit.")
-	case child.state == StateStopped:
+	case child.ended == StateStopped:
 		return joinMessages(answer, "The task was stopped before it finished.")
-	case child.state == StateFailed:
+	case child.ended == StateFailed:
 		return joinMessages(answer, "The task failed and did not finish.")
 	case answer == "":
 		return "The task ended with nothing to report."

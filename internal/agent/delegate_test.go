@@ -408,6 +408,46 @@ func TestASilentSubagentStillReports(t *testing.T) {
 	waitIdle(t, s)
 }
 
+// A subagent stopped before it answered says so, rather than reading as one
+// that finished with nothing to report.
+func TestAStoppedSubagentReportsTheStop(t *testing.T) {
+	h, _ := launcher(t)
+	h.replay.forModel("Alpha-12B", "stream_subagent.txt", "stream_plain.txt", "stream_plain.txt")
+	h.replay.forModel("Beta-30B", "stream_sleep.txt")
+
+	s := h.session(t)
+	h.engine.Send(s.ID, "delegate it", nil)
+	child := childOf(t, h, s)
+	waitState(t, child, StateDeciding)
+	waitIdle(t, s)
+	if _, err := h.engine.Stop(child.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got := waitForEntryFrom(t, s, "Reviewer")
+	if got.Content != "The task was stopped before it finished." {
+		t.Errorf("the report = %q", got.Content)
+	}
+	waitIdle(t, s)
+}
+
+// A subagent whose request failed says so after what it had written, rather
+// than handing the partial reply back as its answer.
+func TestAFailedSubagentReportsTheFailure(t *testing.T) {
+	h, _ := launcher(t)
+	h.replay.forModel("Alpha-12B", "stream_subagent.txt", "stream_plain.txt", "stream_plain.txt")
+	h.replay.forModel("Beta-30B", "stream_error.txt", "stream_error.txt", "stream_error.txt")
+
+	s := h.session(t)
+	h.engine.Send(s.ID, "delegate it", nil)
+
+	got := waitForEntryFrom(t, s, "Reviewer")
+	if got.Content != "starting work\nThe task failed and did not finish." {
+		t.Errorf("the report = %q", got.Content)
+	}
+	waitIdle(t, s)
+}
+
 // The limit is the launcher's own, and it counts the subagents still working.
 func TestConcurrencyBoundsLiveChildren(t *testing.T) {
 	h, reviewer := launcher(t)

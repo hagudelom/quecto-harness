@@ -1378,6 +1378,7 @@ func (e *Engine) finish(s *Session, next State, finishReason string, iterations 
 	// the disk before the session reads as idle.
 	e.save(s)
 	s.mu.Lock()
+	s.ended = s.state
 	s.state = next
 	s.cancel = nil
 	s.mu.Unlock()

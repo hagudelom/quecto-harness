@@ -109,6 +109,10 @@ type Session struct {
 	// approved is a plan the user approved during the running turn, which the
 	// turn switches to execute mode on once its tool calls are answered.
 	approved *store.Plan
+	// ended is the state the last turn ended in, stopped or failed among them.
+	// It outlasts the return to idle, which a turn queued behind it may leave
+	// at once.
+	ended State
 
 	// seen is what this session has read, which write and edit check a file
 	// against. It is not in the document: after a restart a file is read again
