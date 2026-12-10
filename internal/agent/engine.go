@@ -799,8 +799,21 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 		s.mu.Unlock()
 		return 0, ErrEmptyText
 	}
-	// Nothing in the file store is left unreferenced by this: the only
-	// message in the discarded range is the one whose files carry over.
+	// The replaced message's files carry over. Any other file the discarded
+	// entries stored, such as a picture a tool read, has nothing left pointing
+	// at it, so it leaves the store with them.
+	kept := map[string]bool{}
+	for _, a := range previous.Attachments {
+		kept[a.File] = true
+	}
+	var dropped []string
+	for _, entry := range s.Entries[i+1:] {
+		for _, a := range entry.Attachments {
+			if a.File != "" && !kept[a.File] {
+				dropped = append(dropped, a.File)
+			}
+		}
+	}
 	s.rewindTo(i)
 	entry := s.appendEntry(store.Entry{Kind: "user", Role: "user", Content: content,
 		Attachments: previous.Attachments, Edited: edited, InContext: true, Visible: true})
@@ -814,6 +827,9 @@ func (e *Engine) Resend(id string, seq int, text *string) (int, error) {
 	s.cancel = cancel
 	s.mu.Unlock()
 
+	for _, f := range dropped {
+		e.files.Remove(f)
+	}
 	e.save(s)
 	// The transcript every browser holds ends in entries that are gone, so
 	// they refetch rather than being patched.

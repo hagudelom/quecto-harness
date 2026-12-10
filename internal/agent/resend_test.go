@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -146,6 +147,45 @@ func TestResendKeepsTheAttachment(t *testing.T) {
 	content, _ := first["content"].(string)
 	if !strings.Contains(content, text) || !strings.Contains(content, "one\ntwo") {
 		t.Errorf("the message sent again = %q, want the new words and the same file", content)
+	}
+}
+
+// A picture a tool stored in the turn being replaced leaves the file store
+// with it, and the files the message itself was sent with stay.
+func TestResendRemovesThePicturesItDrops(t *testing.T) {
+	h := newHarness(t, "stream_read_image.txt", "stream_plain.txt", "stream_plain.txt")
+	s := h.session(t)
+	if err := os.WriteFile(filepath.Join(h.project, "shot.png"), onePixelPNG(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.Send(s.ID, "look at it", []string{filepath.Join(h.project, "shot.png")}); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+
+	doc, _, _, _ := s.Snapshot()
+	var picture, sent string
+	for _, e := range doc.Entries {
+		if e.Kind == "tool" && len(e.Attachments) > 0 {
+			picture = e.Attachments[0].File
+		}
+		if e.Kind == "user" && len(e.Attachments) > 0 {
+			sent = e.Attachments[0].File
+		}
+	}
+	if picture == "" || sent == "" {
+		t.Fatalf("entries = %+v, want a stored picture and a stored attachment", doc.Entries)
+	}
+
+	if _, err := h.engine.Resend(s.ID, lastUserSeq(t, s), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	if _, err := h.engine.files.Read(picture); err == nil {
+		t.Error("the picture outlived the turn that stored it")
+	}
+	if _, err := h.engine.files.Read(sent); err != nil {
+		t.Errorf("the attachment the message carries over is gone: %v", err)
 	}
 }
 
