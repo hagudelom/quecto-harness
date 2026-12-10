@@ -736,6 +736,31 @@ func TestAddProject(t *testing.T) {
 	}
 }
 
+// Adding a project already in the list reads the configuration under the
+// lock, so it can run beside an update.
+func TestAddingADuplicateProjectDuringAnUpdate(t *testing.T) {
+	s := openStore(t)
+	proj := t.TempDir()
+	if _, err := s.AddProject(proj); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			s.Update(func(c *Config) { c.Mode = ModeAsk })
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := s.AddProject(proj); err == nil {
+				t.Error("adding the same project twice must fail")
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 func TestSearchDefaults(t *testing.T) {
 	d := Defaults()
 	if d.Search.Provider != "" || d.Search.MaxHits != DefaultSearchMaxHits ||

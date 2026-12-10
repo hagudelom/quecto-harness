@@ -264,8 +264,9 @@ func (s *Store) AddProject(path string) (Config, error) {
 	s.mu.Lock()
 	for _, p := range s.cfg.Projects {
 		if p == real {
+			cfg := s.cfg.clone()
 			s.mu.Unlock()
-			return s.cfg, fmt.Errorf("%s is already in the project list", real)
+			return cfg, fmt.Errorf("%s is already in the project list", real)
 		}
 	}
 	s.mu.Unlock()
