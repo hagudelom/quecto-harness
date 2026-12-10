@@ -798,6 +798,37 @@ func TestToolsStayOutOfLinksAndTheStateDir(t *testing.T) {
 	}
 }
 
+// On a file system that ignores letter case, the state directory spelled in
+// another case is the same folder and is refused the same way.
+func TestStateDirInAnyCaseIsRefused(t *testing.T) {
+	base := t.TempDir()
+	os.WriteFile(filepath.Join(base, "probe"), nil, 0o644)
+	if _, err := os.Stat(filepath.Join(base, "PROBE")); err != nil {
+		t.Skip("the temporary file system is case-sensitive")
+	}
+	state := filepath.Join(base, ".quecto-harness")
+	os.MkdirAll(state, 0o700)
+	os.WriteFile(filepath.Join(state, "token"), []byte("needle token\n"), 0o600)
+	r := testRoot(t, base)
+	r.Hide(state)
+	ctx := context.Background()
+
+	if _, err := r.WriteFile(ctx, json.RawMessage(`{"path":".QUECTO-HARNESS/allowlist.json","content":"{}"}`)); err == nil || !strings.Contains(err.Error(), "state folder") {
+		t.Errorf("write through another case = %v, want it refused", err)
+	}
+	upper := filepath.Join(strings.ToUpper(base), ".QUECTO-HARNESS", "token")
+	if r.Outside(upper) {
+		t.Errorf("Outside(%q) = true, want the state folder answered by resolve", upper)
+	}
+	res, err := r.Find(ctx, json.RawMessage(`{"text":"needle","path":"`+strings.ToUpper(base)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Output, "token") {
+		t.Errorf("grep from the root in another case = %q, want the state folder skipped", res.Output)
+	}
+}
+
 // With a read record, a file is changed only after it was read, and not once
 // it has changed since. A new file needs no read.
 func TestWritesNeedAFreshRead(t *testing.T) {

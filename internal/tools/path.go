@@ -40,7 +40,7 @@ func (r *Runner) resolve(p string) (string, error) {
 		real = prefix
 	}
 	resolved := filepath.Join(real, tail)
-	if r.Hidden != "" && within(r.Hidden, resolved) {
+	if r.hidden(resolved) {
 		return "", hiddenPath(arg)
 	}
 	return resolved, nil
@@ -76,7 +76,7 @@ func (r *Runner) Outside(p string) bool {
 		return false
 	case r.Spill != "" && within(r.Spill, real):
 		return false
-	case r.Hidden != "" && within(r.Hidden, real):
+	case r.hidden(real):
 		return false
 	}
 	return true
@@ -99,7 +99,33 @@ func (r *Runner) reachable(p string) bool {
 	if r.Spill != "" && within(r.Spill, p) {
 		return true
 	}
-	return r.Hidden == "" || !within(r.Hidden, p)
+	return !r.hidden(p)
+}
+
+// hidden reports whether p is the state directory or lies under it. A file
+// system that ignores letter case reaches it under other spellings, so each
+// existing ancestor is also compared by identity.
+func (r *Runner) hidden(p string) bool {
+	if r.Hidden == "" {
+		return false
+	}
+	if within(r.Hidden, p) {
+		return true
+	}
+	state, err := os.Stat(r.Hidden)
+	if err != nil {
+		return false
+	}
+	for {
+		if fi, err := os.Stat(p); err == nil && os.SameFile(fi, state) {
+			return true
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return false
+		}
+		p = parent
+	}
 }
 
 // realPath follows the links in the part of p that exists.
