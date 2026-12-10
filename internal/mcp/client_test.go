@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -23,6 +25,28 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	defer os.Exit(0)
+	switch mode {
+	case "linger":
+		// A write to a pipe the harness has closed ends this process, so it
+		// does not outlive the test.
+		for range 200 {
+			if _, err := os.Stderr.Write([]byte("\n")); err != nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return
+	case "detach":
+		// A child in a session of its own, holding this process's stdout and
+		// stderr, is out of reach of a signal to the server's group.
+		child := exec.Command(os.Args[0], os.Args[1:]...)
+		child.Env = append(os.Environ(), "MCP_FAKE=linger")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err != nil {
+			os.Exit(4)
+		}
+	}
 	var wmu sync.Mutex
 	emit := func(m message) {
 		raw, _ := json.Marshal(m)
@@ -238,6 +262,20 @@ func TestStdioCloseEndsCalls(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("call outlived close")
+	}
+}
+
+func TestStdioCloseLeavesDetachedChild(t *testing.T) {
+	c := start(t, stdioSpec("detach"), Options{})
+	closed := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close waited on a child outside the server's group")
 	}
 }
 

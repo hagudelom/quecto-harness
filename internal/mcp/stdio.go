@@ -27,9 +27,10 @@ type StdioSpec struct {
 }
 
 type stdio struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	tail  *tail
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	tail   *tail
 
 	in   chan message
 	done chan struct{}
@@ -53,6 +54,9 @@ func startStdio(spec StdioSpec) (*stdio, error) {
 	newProcessGroup(cmd)
 	t := &tail{to: spec.Stderr}
 	cmd.Stderr = t
+	// A descendant that left the process group can hold stderr open after
+	// the server exits; Wait stops copying it after this long.
+	cmd.WaitDelay = time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", spec.Command, err)
@@ -64,7 +68,7 @@ func startStdio(spec StdioSpec) (*stdio, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", spec.Command, err)
 	}
-	s := &stdio{cmd: cmd, stdin: stdin, tail: t, in: make(chan message, 64), done: make(chan struct{})}
+	s := &stdio{cmd: cmd, stdin: stdin, stdout: stdout, tail: t, in: make(chan message, 64), done: make(chan struct{})}
 	go s.read(stdout)
 	return s, nil
 }
@@ -119,7 +123,8 @@ func (s *stdio) Err() error {
 }
 
 // Close ends the process group: stdin first, then SIGTERM, then SIGKILL two
-// seconds later if it is still there.
+// seconds later if it is still there. A descendant in another session that
+// holds stdout open is not reached, so stdout is closed a second after that.
 func (s *stdio) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -136,7 +141,12 @@ func (s *stdio) Close() error {
 	case <-s.done:
 	case <-time.After(2 * time.Second):
 		_ = killGroup(pid, syscall.SIGKILL)
-		<-s.done
+		select {
+		case <-s.done:
+		case <-time.After(time.Second):
+			_ = s.stdout.Close()
+			<-s.done
+		}
 	}
 	return nil
 }
