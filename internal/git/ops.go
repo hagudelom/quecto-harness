@@ -492,7 +492,7 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 		if !ok || p == "" {
 			continue
 		}
-		f := r.untracked(local)
+		f, text, ok := r.readUntracked(local)
 		a, bb := quotePath("a/"+local), quotePath("b/"+local)
 		// A link is told as git stores it, its target as the content, and
 		// what it points to is never read.
@@ -505,35 +505,43 @@ func (r *Repo) Patch(ctx context.Context, stagedOnly bool) (string, error) {
 			if err != nil {
 				continue
 			}
-			// A final newline ends the last line rather than starting another,
-			// and git leaves a count of one out of the hunk header.
-			body, ended := strings.CutSuffix(target, "\n")
-			lines := strings.Split(body, "\n")
-			count := "1"
-			if len(lines) > 1 {
-				count += "," + strconv.Itoa(len(lines))
-			}
-			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 120000\n--- /dev/null\n+++ %s\n@@ -0,0 +%s @@\n", a, bb, bb, count)
-			for _, l := range lines {
-				b.WriteString("+" + l + "\n")
-			}
-			if !ended {
-				b.WriteString("\\ No newline at end of file\n")
-			}
+			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 120000\n", a, bb)
+			writeAdded(&b, bb, target)
 			continue
 		}
 		if f.Binary {
 			fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 100644\nBinary files /dev/null and %s differ\n", a, bb, bb)
 			continue
 		}
-		fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 100644\n--- /dev/null\n+++ %s\n@@ -0,0 +1,%d @@\n", a, bb, bb, f.Added)
-		for _, h := range f.Hunks {
-			for _, l := range h.Lines {
-				b.WriteString("+" + l.Text + "\n")
-			}
+		if !ok {
+			continue
 		}
+		fmt.Fprintf(&b, "diff --git %s %s\nnew file mode 100644\n", a, bb)
+		writeAdded(&b, bb, text)
 	}
 	return b.String(), nil
+}
+
+// writeAdded writes content as one hunk that adds every line of it, and
+// nothing for empty content. A final newline ends the last line rather than
+// starting another, and git leaves a count of one out of the hunk header.
+func writeAdded(b *strings.Builder, path, content string) {
+	if content == "" {
+		return
+	}
+	body, ended := strings.CutSuffix(content, "\n")
+	lines := strings.Split(body, "\n")
+	count := "1"
+	if len(lines) > 1 {
+		count += "," + strconv.Itoa(len(lines))
+	}
+	fmt.Fprintf(b, "--- /dev/null\n+++ %s\n@@ -0,0 +%s @@\n", path, count)
+	for _, l := range lines {
+		b.WriteString("+" + l + "\n")
+	}
+	if !ended {
+		b.WriteString("\\ No newline at end of file\n")
+	}
 }
 
 // quotePath writes a path in a patch header the way git does: as is, or in

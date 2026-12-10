@@ -521,3 +521,31 @@ func TestALinkPatchMatchesGit(t *testing.T) {
 		}
 	}
 }
+
+// A patch of an untracked file is read back by git as that file whole: one
+// longer than the panel shows, an empty one, and one without a final newline.
+func TestAnUntrackedPatchAppliesWhole(t *testing.T) {
+	long := strings.Repeat("x\n", fileLines+100)
+	for name, content := range map[string]string{"long.txt": long, "empty.txt": "", "open.txt": "a\nb"} {
+		dir := newRepo(t)
+		put(t, dir, name, content)
+		patch, err := open(t, dir).Patch(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := newRepo(t)
+		file := filepath.Join(t.TempDir(), "p.diff")
+		if err := os.WriteFile(file, []byte(patch), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "apply", file)
+		cmd.Dir = other
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: git apply: %v\n%s", name, err, out)
+			continue
+		}
+		if got, err := os.ReadFile(filepath.Join(other, name)); err != nil || string(got) != content {
+			t.Errorf("%s read back = %q, %v", name, got, err)
+		}
+	}
+}

@@ -232,31 +232,11 @@ func (r *Repo) diffArgs(staged bool, paths []string) []string {
 
 // untracked shows a file git does not know as wholly added.
 func (r *Repo) untracked(path string) File {
-	f := File{Path: path, State: StateUntracked, Hunks: []Hunk{}}
-	abs, err := r.inside(path)
-	if err != nil {
+	f, text, ok := r.readUntracked(path)
+	if !ok {
 		return f
 	}
-	// Lstat, so a link is not followed: what it points to may be any file
-	// on the machine, and its content would reach the panel and a draft.
-	info, err := os.Lstat(abs)
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		f.Link = true
-		return f
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > untrackedRead {
-		f.Binary = err == nil && info.Mode().IsRegular()
-		return f
-	}
-	data, err := os.ReadFile(abs)
-	if err != nil {
-		return f
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		f.Binary = true
-		return f
-	}
-	res := diff.Compute("", string(data), fileLines)
+	res := diff.Compute("", text, fileLines)
 	f.Added, f.Omitted = res.Added, res.Omitted
 	for _, h := range res.Hunks {
 		f.Hunks = append(f.Hunks, Hunk{OldStart: 0, NewStart: h.NewStart, NewLines: len(h.Lines), Lines: h.Lines})
@@ -265,4 +245,34 @@ func (r *Repo) untracked(path string) File {
 		f.Hunks[0].NewLines = res.Added
 	}
 	return f
+}
+
+// readUntracked reads a file git does not know. It reports the text only for
+// a regular text file small enough to show.
+func (r *Repo) readUntracked(path string) (File, string, bool) {
+	f := File{Path: path, State: StateUntracked, Hunks: []Hunk{}}
+	abs, err := r.inside(path)
+	if err != nil {
+		return f, "", false
+	}
+	// Lstat, so a link is not followed: what it points to may be any file
+	// on the machine, and its content would reach the panel and a draft.
+	info, err := os.Lstat(abs)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		f.Link = true
+		return f, "", false
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > untrackedRead {
+		f.Binary = err == nil && info.Mode().IsRegular()
+		return f, "", false
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return f, "", false
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		f.Binary = true
+		return f, "", false
+	}
+	return f, string(data), true
 }
