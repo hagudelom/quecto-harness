@@ -2053,11 +2053,15 @@ class HttpApi implements HarnessApi {
       stopDrain();
       try {
         const transcript = await this.getSession(session);
+        // A stream closed while the transcript was read belongs to a session
+        // no longer on screen, so nothing it fetched is delivered.
+        if (closed) return;
         calls.clear();
         for (const [index, open] of takeCalls(session)) calls.set(index, open);
         onEvent({ type: "resync", transcript });
         open();
       } catch (err) {
+        if (closed) return;
         const message = err instanceof Error ? err.message : String(err);
         onEvent({ type: "connection", connected: false, message });
       }

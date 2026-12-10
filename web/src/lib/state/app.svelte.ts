@@ -228,9 +228,14 @@ function markAnnounced(): void {
 }
 
 let unsubscribe: (() => void) | null = null;
+// A session read that returns after another session was opened, or the screen
+// cleared, is dropped. Only the newest read is applied.
+let sessionRead = 0;
 // The stream of the run the panel is showing. One at a time: a reader follows
 // one subagent, and the rest report their state on the launcher's own stream.
 let runStream: (() => void) | null = null;
+// Two opens of the same run both match its id, so only the newest is applied.
+let runRead = 0;
 
 /** Runs one call and reports failure once, in the bar at the top of the page. */
 async function guard<T>(work: () => Promise<T>): Promise<T | null> {
@@ -397,7 +402,11 @@ export function activeSession(): Session | undefined {
     cleared and left empty, as the new session page wants it. */
 export async function selectProject(path: string, openFirst = true): Promise<void> {
   app.projectPath = path;
-  app.allowlist = (await guard(() => api.listAllowlist(path))) ?? [];
+  const seq = ++sessionRead;
+  const allowlist = await guard(() => api.listAllowlist(path));
+  // A session or project opened while the allowlist was read is the one to keep.
+  if (seq !== sessionRead) return;
+  app.allowlist = allowlist ?? [];
   const first = sessionsOf(path)[0];
   if (openFirst && first) await selectSession(first.id);
   else clearSession();
@@ -406,6 +415,7 @@ export async function selectProject(path: string, openFirst = true): Promise<voi
 /** Empties the screen, leaving the project. Nothing is open, so what the last
     session was showing goes with it. */
 function clearSession(): void {
+  sessionRead++;
   unsubscribe?.();
   unsubscribe = null;
   app.sessionId = "";
@@ -446,15 +456,17 @@ export async function selectSession(id: string): Promise<void> {
   unsubscribe?.();
   unsubscribe = null;
   app.sessionId = id;
+  const seq = ++sessionRead;
   const t = await guard(() => api.getSession(id));
-  if (!t) return;
+  if (!t || seq !== sessionRead) return;
   // A session opened from another project's list makes that project the one
   // a new session, a file path and an @ search go to.
   const project = t.session.project;
   if (project && project !== app.projectPath) {
     app.projectPath = project;
-    app.allowlist = (await guard(() => api.listAllowlist(project))) ?? [];
-    if (app.sessionId !== id) return;
+    const allowlist = await guard(() => api.listAllowlist(project));
+    if (seq !== sessionRead) return;
+    app.allowlist = allowlist ?? [];
   }
   app.opened = t.session;
   app.items = t.items;
@@ -506,16 +518,12 @@ export function newSession(): void {
   void tick().then(() => window.dispatchEvent(new Event(COMPOSE_EVENT)));
 }
 
-/** Creates the session the empty screen has been standing in for. It is not
-    opened, since nothing is drawn from a session this screen already holds.
-    False when the harness refused it, which leaves the screen empty. */
-async function createSession(): Promise<boolean> {
-  if (!app.projectPath || !app.config) return false;
+/** Creates the session the empty screen has been standing in for, and answers
+    its id. It is not opened here. Empty when the harness refused it. */
+async function createSession(): Promise<string> {
+  if (!app.projectPath || !app.config) return "";
   const session = await guard(() => api.createSession(app.projectPath));
-  if (!session) return false;
-  app.sessionId = session.id;
-  unsubscribe = api.events(session.id, onEvent);
-  return true;
+  return session?.id ?? "";
 }
 
 /** Asks the host for a folder and adds it. Does nothing if the dialog is dismissed. */
@@ -632,7 +640,22 @@ export async function send(text: string, files: string[] = []): Promise<void> {
   if (!message && files.length === 0) return;
   // The empty screen holds a project and no session, so the first message is
   // what creates one.
-  if (!app.sessionId && !(await createSession())) return;
+  if (!app.sessionId) {
+    const project = app.projectPath;
+    const mode = app.workMode;
+    const effort = app.sessionEffort;
+    const created = await createSession();
+    if (!created) return;
+    // The screen moved on while the session was created, so the message goes
+    // into it unopened and its row is what shows it.
+    if (app.sessionId || app.projectPath !== project) {
+      await guard(() => api.sendMessage(created, message, files, mode, effort));
+      await loadSessions();
+      return;
+    }
+    app.sessionId = created;
+    unsubscribe = api.events(created, onEvent);
+  }
   const attached: Attached[] = files.map((path) => ({
     path,
     kind: looksLikeImage(path) ? "image" : "text",
@@ -1387,8 +1410,9 @@ export async function openRun(id: string): Promise<void> {
   runStream = null;
   app.runId = id;
   app.runItems = [];
+  const seq = ++runRead;
   const t = await guard(() => api.getSession(id));
-  if (!t || app.runId !== id) return;
+  if (!t || seq !== runRead || app.runId !== id) return;
   app.runItems = t.items;
   noteRun(id, t.status);
   runStream = api.events(id, onRunEvent);
