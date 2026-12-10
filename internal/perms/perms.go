@@ -351,8 +351,10 @@ func underGit(project, path string) bool {
 }
 
 // operators are the shell metacharacters that let one approved command start
-// another, or escape the process group the timeout relies on.
-var operators = []string{";", "&", "|", ">", "<", "`", "$(", "\n", "\r"}
+// another, or escape the process group the timeout relies on. A bare ( is one
+// because zsh glob qualifiers, =(cmd) and ${(e)...} run code, as does fish (cmd),
+// and $' is one because an ANSI-C string can spell any of them in escapes.
+var operators = []string{";", "&", "|", ">", "<", "`", "$(", "(", "$'", "\n", "\r"}
 
 func hasOperator(cmd string) bool {
 	for _, op := range operators {

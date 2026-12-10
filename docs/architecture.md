@@ -226,9 +226,11 @@ unanswered requests after a browser reconnect.
 - **MCP tools** prompt in `ask` mode and run free in `allowlist` mode only when the tool is
   on its server's `allow` list. "Allow always" on an MCP card adds the tool there, for every
   project. The server's own `readOnlyHint` is never read.
-- **Operators** are a substring scan, not a parse: `; & | > <` backtick, `$(`, newline,
-  CR. A quoted redirect still prompts. Over-prompting is the intended direction;
-  `${` is not on the list.
+- **Operators** are a substring scan, not a parse: `; & | > <` backtick, `$(`, `(`, `$'`,
+  newline, CR. Commands run under the user's shell, and in zsh a glob qualifier,
+  `=(cmd)` and `${(e)...}` run code, as does `(cmd)` in fish, so any `(` prompts, and an
+  ANSI-C `$'...'` string can spell those characters in escapes. A quoted redirect still
+  prompts. Over-prompting is the intended direction; `${` is not on the list.
 - **Prefix matching** normalises whitespace, matches whole-word (so `git status` does not
   allow `git statusfoo`), is per project, and is longest-first. The card offers the first
   two fields as an editable default.
@@ -528,7 +530,7 @@ The fourteen review questions, each settled and already folded into the sections
 | 5  | Manual compaction is idle-only; Stop the turn first. |
 | 6  | Stop cancels the session, not the model server; nothing in the HTTP protocol cancels work already started (a llama.cpp slot keeps going). |
 | 7  | Stopping a compaction is refused, with no deadline, since the prefill of a full context has no honest bound. |
-| 8  | The operator list is `; & \|` redirects backtick `$(` newline CR; `${` is not one. |
+| 8  | The operator list is `; & \|` redirects backtick `$(` `(` `$'` newline CR; `${` is not one. |
 | 9  | Concurrent turns are not serialised; llama.cpp queues. |
 | 10 | The active agent is what answers a conversation; selecting or editing it repoints every live conversation and clears what the previous tokenizer implied. A subagent run keeps the agent it was launched onto. |
 | 11 | An unknown context size is zero, and zero means no limit: nothing compacts against it and the meter has no denominator. |

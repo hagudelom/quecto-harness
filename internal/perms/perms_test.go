@@ -93,6 +93,22 @@ func TestEvaluateOperatorsAlwaysPrompt(t *testing.T) {
 	}
 }
 
+// Commands run under the user's shell, and zsh runs code from a glob
+// qualifier, a =( ) substitution and an (e) expansion flag, which an ANSI-C
+// string can also spell in escapes.
+func TestEvaluateZshSubstitutionsPrompt(t *testing.T) {
+	cfg := newStore(t)
+	cfg.AddAllow("/proj", "ls")
+	cfg.AddAllow("/proj", "cat")
+	b := New(cfg, nil)
+	for _, cmd := range []string{`ls *(e:touch\ x:)`, `cat =(touch x)`, `ls ${(e):-\$\(touch x\)}`,
+		`ls ${~:-$'*\x28e:touch x:\x29'}`} {
+		if got := b.Evaluate("/proj", "bash", cmd, "", false, config.ModeAllowlist); got != ActionPrompt {
+			t.Errorf("%q = %s, want prompt", cmd, got)
+		}
+	}
+}
+
 // A write under .git can run code on the next git command, so allowlist mode
 // asks about it, whether the path names .git or reaches it through a link.
 func TestEvaluateAsksAboutGit(t *testing.T) {
